@@ -86,7 +86,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
                 },
                 onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
                 onHistory = { bindingSpeaker = null; screen = 3 },
-                onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true })
+                onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark)
             else Scaffold(
                 topBar = {
                     Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {

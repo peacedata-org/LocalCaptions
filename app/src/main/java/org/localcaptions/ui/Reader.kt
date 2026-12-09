@@ -38,6 +38,9 @@ import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
 import org.localcaptions.core.SpeakerMode
 
+private val lightMarkers = listOf(0xFFFFD9C4, 0xFFCFE2FF, 0xFFD6EFCF, 0xFFE6D8FF, 0xFFFFD1E5, 0xFFFFEBAA, 0xFFBFEDE9, 0xFFE8D8C4).map { Color(it) }
+private val darkMarkers = listOf(0xFF5A2E1A, 0xFF1B3A66, 0xFF24452A, 0xFF41296A, 0xFF622B48, 0xFF51471A, 0xFF17494A, 0xFF514032).map { Color(it) }
+
 private tailrec fun Context.readerActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.readerActivity()
@@ -67,6 +70,7 @@ internal fun CaptionReader(
     state: AppUiState, actions: AppActions, names: MutableMap<String, String>, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
     onCloseSpeaker: () -> Unit, onCreateContact: (UiCaption) -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
+    dark: Boolean,
 ) {
     val list = rememberScrollState()
     val scope = rememberCoroutineScope()
@@ -106,13 +110,17 @@ internal fun CaptionReader(
     }) {
         Column(Modifier.fillMaxSize()) {
         val speakers = state.captions.asReversed().filter { it.speakerId != null }.distinctBy { it.speakerId }.asReversed()
+        val palette = if (dark) darkMarkers else lightMarkers
+        val markers = remember { mutableMapOf<String, Int>() }
+        fun marker(id: String): Color = palette[markers.getOrPut(id) { markers.size % palette.size }]
+        if (state.captions.isEmpty()) markers.clear()
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = openControls, modifier = Modifier.testTag("reader-menu").semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
             Text("${speakers.count { !it.isSelf }} · ", style = MaterialTheme.typography.labelMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 speakers.forEach { caption ->
                     Row(Modifier.clickable { onSpeaker(caption) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(9.dp).background(if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else Color(caption.color), CircleShape))
+                        Box(Modifier.size(9.dp).background(if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else marker(requireNotNull(caption.speakerId)), CircleShape))
                         Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
@@ -123,11 +131,9 @@ internal fun CaptionReader(
         val transcript = buildAnnotatedString {
             state.captions.forEachIndexed { index, caption ->
                 if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
-                val recent = (1f - (state.captions.lastIndex - index) * .025f).coerceAtLeast(.65f)
-                val strength = recent * if (caption.isFinal) 1f else .55f
                 pushStringAnnotation("caption", caption.id)
-                withStyle(SpanStyle(color = (if (caption.isSelf) gray else foreground).copy(alpha = strength),
-                    background = if (caption.isSelf) Color.Transparent else Color(caption.color).copy(alpha = .25f * strength))) { append(caption.text) }
+                withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground,
+                    background = if (caption.isSelf) Color.Transparent else caption.speakerId?.let(::marker) ?: Color.Transparent)) { append(caption.text) }
                 pop()
             }
         }
