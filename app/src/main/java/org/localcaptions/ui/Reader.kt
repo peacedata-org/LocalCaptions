@@ -17,7 +17,6 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -27,7 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -102,14 +100,14 @@ internal fun CaptionReader(
                 followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollTo(list.maxValue) } })
         }
     }) {
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding().testTag("caption-reader").semantics {
+    Box(Modifier.fillMaxSize().imePadding().testTag("caption-reader").semantics {
         contentDescription = "Лента субтитров"
         customActions = accessibilityActions
     }) {
         Column(Modifier.fillMaxSize()) {
-        val speakers = state.captions.filter { it.speakerId != null }.distinctBy { it.speakerId }
+        val speakers = state.captions.asReversed().filter { it.speakerId != null }.distinctBy { it.speakerId }.asReversed()
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = openControls, modifier = Modifier.semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
+            TextButton(onClick = openControls, modifier = Modifier.testTag("reader-menu").semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
             Text("${speakers.count { !it.isSelf }} · ", style = MaterialTheme.typography.labelMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 speakers.forEach { caption ->
@@ -121,13 +119,14 @@ internal fun CaptionReader(
             }
         }
         val foreground = MaterialTheme.colorScheme.onSurface
+        val gray = MaterialTheme.colorScheme.onSurfaceVariant
         val transcript = buildAnnotatedString {
             state.captions.forEachIndexed { index, caption ->
                 if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
                 val recent = (1f - (state.captions.lastIndex - index) * .025f).coerceAtLeast(.65f)
                 val strength = recent * if (caption.isFinal) 1f else .55f
                 pushStringAnnotation("caption", caption.id)
-                withStyle(SpanStyle(color = (if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else foreground).copy(alpha = strength),
+                withStyle(SpanStyle(color = (if (caption.isSelf) gray else foreground).copy(alpha = strength),
                     background = if (caption.isSelf) Color.Transparent else Color(caption.color).copy(alpha = .25f * strength))) { append(caption.text) }
                 pop()
             }

@@ -279,7 +279,7 @@ class CaptionsUiTest {
         compose.onNodeWithText("История").assertIsNotDisplayed()
     }
 
-    private fun openDrawer() = compose.onNodeWithContentDescription("Открыть управление разговором").performClick()
+    private fun openDrawer() = compose.onNodeWithTag("reader-menu").performClick()
 
     private fun summaryFixture(id: String) = ConversationSummary(id = id,
         startedAt = Instant.parse("2026-12-08T15:10:00Z").toEpochMilli(),
