@@ -143,12 +143,14 @@ internal fun CaptionReader(
                 pop()
             }
         }
-        ClickableText(transcript, Modifier.weight(1f).fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
+        ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
             .semantics { customActions = accessibilityActions },
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
             onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
                 state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
             } })
+        }
         if (speaker != null) ReaderSpeakerPanel(speaker, state.contacts, actions, onCloseSpeaker,
                 onName = { name -> speaker.speakerId?.let { if (name.isBlank()) names.remove(it) else names[it] = name } }, onCreate = { onCreateContact(speaker) })
         }
