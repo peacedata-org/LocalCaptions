@@ -6,8 +6,10 @@ import android.content.pm.PackageManager
 import android.media.*
 import android.os.Handler
 import android.os.Looper
+import org.localcaptions.BuildConfig
 import org.localcaptions.core.AudioChunk
 import java.io.Closeable
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
@@ -126,6 +128,40 @@ class AudioCapture(private val context: Context) : Closeable {
                 finally { running.set(false) }
             }, "captions-audio").also { it.start() }
         } catch (e: Exception) { r.release(); throw e }
+    }
+    @Synchronized fun startDebugWav(sessionId: String, path: String, startSample: Long, onChunk: (AudioChunk) -> Unit) {
+        check(BuildConfig.DEBUG)
+        check(!running.get())
+        val file = File(path).canonicalFile
+        require(file.toPath().startsWith(context.filesDir.canonicalFile.toPath()))
+        val samples = DiagnosticAudio.readMono16kPcmWav(file)
+        preferredId = null
+        onRoute("Отладка: файл ${file.name}")
+        running.set(true)
+        thread = Thread({
+            var offset = 0
+            var sample = startSample
+            var deadline = android.os.SystemClock.elapsedRealtime()
+            try {
+                while (running.get()) {
+                    deadline += 100
+                    android.os.SystemClock.sleep((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                    if (!running.get()) break
+                    val count = minOf(1600, samples.size - offset)
+                    val pcm = FloatArray(1600)
+                    samples.copyInto(pcm, 0, offset, offset + count)
+                    offset += count
+                    onChunk(AudioChunk(sessionId, sample, 16000, pcm))
+                    sample += pcm.size
+                    if ((sample - startSample) % 3200 == 0L) {
+                        val rms = sqrt(pcm.sumOf { (it * it).toDouble() } / pcm.size).toFloat()
+                        onLevel((rms * 8).coerceIn(0f, 1f))
+                    }
+                }
+            } catch (_: Exception) {
+                if (running.compareAndSet(true, false)) onInterrupted("Отладочное воспроизведение прервано")
+            } finally { running.set(false) }
+        }, "captions-audio").also { it.start() }
     }
     /** Stops recording immediately, without waiting for a model worker or joining the reader. */
     @Synchronized fun requestStop() {

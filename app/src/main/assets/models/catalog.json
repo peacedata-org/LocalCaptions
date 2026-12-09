@@ -136,7 +136,7 @@
     },
     {
       "id": "gigaam-v4",
-      "version": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96-stream160-e2e-fp32",
+      "version": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96-stream160-e2e-int8",
       "license": "MIT",
       "source": "https://huggingface.co/ai-sage/GigaAM-v4/tree/180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
       "runtime": "ONNX Runtime CPU streaming RNNT",
@@ -153,9 +153,9 @@
         {
           "path": "gigaam-v4/rnnt_dynamic_stream_step.onnx",
           "format": "ONNX",
-          "size": 948135266,
-          "sha256": "4667a003930a4efa640a510b418e21c0c6897b2987bbb656693c12fc21231980",
-          "localExport": "tools/gigaam_spike.py + tools/gigaam_mobile_metadata.py",
+          "size": 240140760,
+          "sha256": "edbf6dea84cdf5fc769026db8ea2ed9cdb095c30b06d9543576d8e7b28596d30",
+          "localExport": "tools/gigaam_spike.py + tools/gigaam_mobile_metadata.py + tools/quantize_gigaam.py (dynamic QInt8 MatMul/Gemm, onnxruntime 1.32.0)",
           "sourceRevision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96"
         },
         {
