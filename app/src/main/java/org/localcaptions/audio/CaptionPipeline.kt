@@ -164,7 +164,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             while (isActive) {
                 delay(250)
                 onChanged()
-                if (latestMs > 0) {
+                if (capturedSamples > 0) {
                     val rtf = metricsSnapshot().rtf
                     val audioNs = capturedSamples * (1e9 / 16000)
                     onMetrics(("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d" +
@@ -327,7 +327,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val vector: FloatArray
         val verifiedContact: String?
         try {
-            speechFraction = speechGate?.speechFraction(window) ?: 0f
+            speechFraction = measuredVad(window)
             if (speechFraction < .7f || window.size / 16 * speechFraction < 1500) {
                 rejectLiteWindow(clearWindow = false); return
             }
@@ -335,7 +335,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             if (!quality.evaluate(audio, listOf(SpeechSpan(audio.startMs, audio.endMs))).usableForProfile) {
                 rejectLiteWindow(clearWindow = true); return
             }
-            vector = embedding?.extract(window) ?: return
+            vector = measuredEmbedding(window) ?: return
             val check = checkLiteSubwindows(window, vector)
             if (!check.first) {
                 vector.fill(0f); rejectLiteWindow(clearWindow = true); return
@@ -403,17 +403,17 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     /** Overlapping subwindows are a consistency veto, never independent observations for matcher stability. */
     private fun checkLiteSubwindows(pcm: FloatArray, whole: FloatArray): Pair<Boolean, String?> {
         val engine = embedding ?: return false to null
-        val vad = speechGate ?: return false to null
+        if (speechGate == null) return false to null
         val firstPcm = pcm.copyOfRange(0, 24_000)
         val lastPcm = pcm.copyOfRange(pcm.size - 24_000, pcm.size)
         var first: FloatArray? = null
         var last: FloatArray? = null
         try {
-            val firstSpeech = vad.speechFraction(firstPcm)
-            val lastSpeech = vad.speechFraction(lastPcm)
+            val firstSpeech = measuredVad(firstPcm)
+            val lastSpeech = measuredVad(lastPcm)
             if (firstSpeech < .8f || lastSpeech < .8f) return false to null
-            val firstVector = engine.extract(firstPcm).also { first = it }
-            val lastVector = engine.extract(lastPcm).also { last = it }
+            val firstVector = measuredEmbedding(firstPcm)?.also { first = it } ?: return false to null
+            val lastVector = measuredEmbedding(lastPcm)?.also { last = it } ?: return false to null
             if (cosine(firstVector, lastVector) < .90 || cosine(firstVector, whole) < .90 || cosine(lastVector, whole) < .90) return false to null
             val strict = MatchThresholds(ordinarySimilarity = .80f, ordinaryMargin = .16f,
                 excludedSimilarity = .90f, excludedMargin = .22f,
