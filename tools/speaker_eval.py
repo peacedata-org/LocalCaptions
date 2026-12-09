@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Prepare deterministic Russian synthetic conversations; run shared JVM LITE logic in Docker."""
+import argparse
+import array
+import hashlib
+import json
+import random
+from datetime import datetime, timezone
+from statistics import median
+import subprocess
+import tarfile
+import urllib.request
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / 'eval-data/speaker'
+SOURCES = 'https://huggingface.co/datasets/acidcoma/ru_librispeech_for_speaker_separation/resolve/1f6df76a79efc4192be4f4f56f0d37b9aaae66b8/test/test_single_sources.tar.gz'
+SHA256 = {
+    'sources.tar.gz': '2d3663e1f712cba3c75af93a6f50e955f3e753a5bffec0dee6da3de732490cd7',
+    'sherpa-jvm.jar': 'ad69b6a54462ba3671782617b11d35975c8d6b7c84ae11765e3a06dd0c56c0e5',
+    'sherpa-native.jar': '42330fbcfe4f771386545397ebf8a8dd2176ff913a254331226c01ad87982e17',
+}
+RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/'
+
+
+def download(url, name):
+    path = DATA / name
+    if not path.exists():
+        partial = path.with_suffix(path.suffix + '.part')
+        with urllib.request.urlopen(url, timeout=60) as response, partial.open('wb') as target:
+            while block := response.read(1024 * 1024):
+                target.write(block)
+        partial.replace(path)
+    with path.open('rb') as source:
+        if hashlib.file_digest(source, 'sha256').hexdigest() != SHA256[name]:
+            raise ValueError(f'Wrong SHA-256: {path}; remove and download again')
+    return path
+
+
+def prepare():
+    DATA.mkdir(parents=True, exist_ok=True)
+    archive = download(SOURCES, 'sources.tar.gz')
+    print('Source SHA256:', SHA256[archive.name], flush=True)
+    groups = {}
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            name = Path(member.name).name
+            if not member.isfile() or not name.startswith('d_') or not name.endswith('.wav'):
+                continue
+            with wave.open(tar.extractfile(member)) as wav:
+                assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (16000, 1, 2)
+                if 48000 <= wav.getnframes() <= 128000:
+                    samples = array.array('h', wav.readframes(wav.getnframes()))
+                    groups.setdefault(name.split('_')[1], []).append((name, samples))
+    rng = random.Random(884)
+    speakers = sorted(groups)
+    for group in groups.values():
+        group.sort(key=lambda item: item[0])
+        rng.shuffle(group)
+    for index in range(8):
+        ids = [speakers[(index + offset) % len(speakers)] for offset in (0, 3, 0, 5)]
+        out = array.array('h')
+        rows = []
+        for speaker in ids:
+            name, samples = groups[speaker].pop()
+            start = len(out)
+            # Odd sessions model distant capture with reduced direct level and delayed reflection.
+            if index % 2:
+                samples = array.array('h', (int(.4 * v + (.16 * samples[i - 640] if i >= 640 else 0))
+                                           for i, v in enumerate(samples)))
+            out.extend(samples)
+            rows.append(f'{start}\t{len(out)}\t{speaker}\t{name}\n')
+            out.extend([0] * 16000)
+        with wave.open(str(DATA / f'conversation-{index}.wav'), 'wb') as wav:
+            wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(out.tobytes())
+        (DATA / f'conversation-{index}.tsv').write_text(''.join(rows))
+    download(RELEASE + 'sherpa-onnx-jvm-2.0.3.jar', 'sherpa-jvm.jar')
+    download(RELEASE + 'sherpa-onnx-native-lib-linux-x64-2.0.3.jar', 'sherpa-native.jar')
+
+
+def summarize(rows):
+    total, correct, wrong, plain = (sum(row[key] for row in rows) for key in ('total', 'correct', 'wrong', 'plain'))
+    labels = [n for row in rows for n in row['labels_per_speaker']]
+    latencies = [n for row in rows for n in row['first_label_ms']]
+    observed = [n for n in latencies if n >= 0]
+    return {'total_bins': total, 'correct_pct': 100 * correct / total, 'wrong_pct': 100 * wrong / total,
+            'plain_pct': 100 * plain / total, 'labels_per_speaker': sum(labels) / len(labels),
+            'speakers_labelled': sum(n > 0 for n in labels), 'fragmented_speakers': sum(n > 1 for n in labels),
+            'turns_labelled': len(observed), 'total_turns': len(latencies),
+            'median_first_label_ms': median(observed) if observed else None}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--label', default='LITE')
+    args = parser.parse_args()
+    prepare()
+    run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval'], cwd=ROOT, check=True,
+                         text=True, stdout=subprocess.PIPE)
+    print(run.stdout)
+    rows = []
+    for line in run.stdout.splitlines():
+        if line.startswith('SPEAKER\t'):
+            _, session, total, correct, wrong, plain, labels, latencies = line.split('\t')
+            rows.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
+                             labels_per_speaker=list(map(int, labels.split(','))), first_label_ms=list(map(int, latencies.split(',')))))
+    if len(rows) != 8:
+        raise RuntimeError('Expected eight conversation results')
+    summary = {'all': summarize(rows), 'near': summarize(rows[::2]), 'simulated_far': summarize(rows[1::2])}
+    result = dict(label=args.label, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+                  summary=summary, rows=rows)
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    path = DATA / f'result-{stamp}.json'
+    path.write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(summary, indent=2), '\nResults:', path)
