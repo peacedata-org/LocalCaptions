@@ -15,7 +15,15 @@ test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
+# Worktrees share the gitignored model weights of the main checkout (btrfs/xfs reflink: no extra space).
+sync_models() {
+  local main; main="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+  [[ "$main" != "$PWD" && -d "$main/app/src/main/assets/models" ]] || return 0
+  cp -rn --reflink=auto "$main/app/src/main/assets/models/." app/src/main/assets/models/
+}
+
 check() {
+  sync_models
   step "Model artifacts (SHA-256)"
   python3 tools/provision_models.py >/dev/null && echo ok
   step "Unit tests, lint, APKs (Docker)"
