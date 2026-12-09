@@ -154,7 +154,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                             configureSpeaker(SpeakerMode.LITE)
                             onModeChanged(currentMode)
                             onStatus("Телефон не успевает: включён режим «Знакомые голоса».")
-                            onError("FULL не успевает → «Знакомые голоса».")
+                            onError("Телефон не успевает за «Все собеседники» — включены «Знакомые голоса».")
                         }
                     }
                     catch (cancelled: CancellationException) { throw cancelled }
