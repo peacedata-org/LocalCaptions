@@ -11,9 +11,9 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
-data class AudioInput(val id: Int?, val name: String, val detail: String)
+data class AudioInput(val id: Int?, val name: String, val detail: String, val bluetooth: Boolean = false)
 
-/** Single microphone owner. Never changes communication mode, SCO or output routing. */
+/** Single microphone owner. Only an explicitly selected Bluetooth input changes communication routing. */
 class AudioCapture(private val context: Context) : Closeable {
     private val manager = context.getSystemService(AudioManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
@@ -21,6 +21,11 @@ class AudioCapture(private val context: Context) : Closeable {
     private var thread: Thread? = null
     private val running = AtomicBoolean(false)
     private var preferredId: Int? = null
+    private var communicationDeviceId: Int? = null
+    private var previousMode: Int? = null
+    private var resumeCapture: ((Int?) -> Unit)? = null
+    @Volatile private var nextSample = 0L
+    var onBluetoothFallback: () -> Unit = {}
     var onDevices: () -> Unit = {}
     var onRoute: (String) -> Unit = {}
     var onLevel: (Float) -> Unit = {}
@@ -31,8 +36,23 @@ class AudioCapture(private val context: Context) : Closeable {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
             onDevices()
             synchronized(this@AudioCapture) {
-                if (removedDevices.any { it.id == preferredId } && running.get()) {
+                if (removedDevices.any { it.id == preferredId || it.id == communicationDeviceId } && running.get()) {
                     val fallback = inputsRaw().firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+                    if (communicationDeviceId != null) {
+                        if (fallback == null) {
+                            requestStop()
+                            onInterrupted("Bluetooth-микрофон отключён; микрофон телефона недоступен.")
+                        } else {
+                            try {
+                                selectInput(fallback.id)
+                                onBluetoothFallback()
+                                onError("Bluetooth-микрофон отключён. Используется микрофон телефона; проверьте фактический вход.")
+                            } catch (_: Exception) {
+                                onInterrupted("Bluetooth-микрофон отключён. Не удалось открыть микрофон телефона.")
+                            }
+                        }
+                        return
+                    }
                     if (fallback == null) {
                         onInterrupted("Выбранный микрофон отключён; встроенный вход недоступен. Выберите доступный микрофон.")
                     } else {
@@ -63,13 +83,42 @@ class AudioCapture(private val context: Context) : Closeable {
     init { manager.registerAudioDeviceCallback(deviceCallback, handler) }
     private fun inputsRaw() = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }
     fun inputs(): List<AudioInput> = listOf(AudioInput(null, "Автоматически (системный)", "Выбор Android")) +
-        inputsRaw().map { AudioInput(it.id, label(it), "Доступный аудиовход · ${it.productName}") }.distinctBy { it.id }
+        inputsRaw().map { AudioInput(it.id, label(it), "Доступный аудиовход · ${it.productName}", isBluetooth(it)) }.distinctBy { it.id }
     fun builtInId(): Int? = inputsRaw().firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }?.id
     @Synchronized fun selectInput(id: Int?) {
         val device = if (id == null) null else inputsRaw().firstOrNull { it.id == id }
         if (id != null && device == null) { onError("Этот аудиовход недоступен"); return }
+        if (running.get() && (communicationDeviceId != null || isBluetooth(device))) {
+            if (id == preferredId) return
+            val resume = checkNotNull(resumeCapture)
+            stop()
+            resume(id)
+            return
+        }
         preferredId = id
         recorder?.let { if (!it.setPreferredDevice(device)) onError("Android не принял выбор микрофона. Проверьте фактический вход.") }
+    }
+    private fun isBluetooth(device: AudioDeviceInfo?) = device?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+        device?.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+    private fun routeBluetooth(input: AudioDeviceInfo) {
+        check(context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+            "Разрешите подключение Bluetooth"
+        }
+        val candidates = manager.availableCommunicationDevices.filter { it.type == input.type }
+        val output = candidates.singleOrNull { input.address.isNotBlank() && it.address == input.address }
+            ?: candidates.singleOrNull { it.productName == input.productName }
+            ?: error("Bluetooth-гарнитура недоступна для режима звонка")
+        previousMode = manager.mode
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+        check(manager.setCommunicationDevice(output)) { "Android не принял Bluetooth-гарнитуру" }
+        communicationDeviceId = output.id
+    }
+    private fun releaseCommunication() {
+        if (previousMode == null) return
+        runCatching { manager.clearCommunicationDevice() }
+        runCatching { if (manager.mode == AudioManager.MODE_IN_COMMUNICATION) manager.mode = previousMode!! }
+        previousMode = null
+        communicationDeviceId = null
     }
     fun start(sessionId: String, requestedInput: Int?, onChunk: (AudioChunk) -> Unit) = startAt(sessionId, requestedInput, 0, onChunk)
     @Synchronized fun startAt(sessionId: String, requestedInput: Int?, startSample: Long, onChunk: (AudioChunk) -> Unit) {
@@ -80,19 +129,27 @@ class AudioCapture(private val context: Context) : Closeable {
         val sampleRate = 16000
         val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minBytes > 0) { "Устройство не поддерживает запись 16 кГц" }
-        val r = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        val device = requestedInput?.let { id -> inputsRaw().firstOrNull { it.id == id } }
+        if (requestedInput != null && device == null) error("Выбранный микрофон недоступен")
+        val bluetooth = isBluetooth(device)
+        if (bluetooth) {
+            try { routeBluetooth(checkNotNull(device)) }
+            catch (e: Exception) { releaseCommunication(); throw e }
+        }
+        val r = try { AudioRecord.Builder().setAudioSource(if (bluetooth) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(maxOf(minBytes * 4, sampleRate * 2)).build()
+            .setBufferSizeInBytes(maxOf(minBytes * 4, sampleRate * 2)).build() }
+        catch (e: Exception) { releaseCommunication(); throw e }
         try {
             check(r.state == AudioRecord.STATE_INITIALIZED) { "Не удалось открыть микрофон" }
-            val device = requestedInput?.let { id -> inputsRaw().firstOrNull { it.id == id } }
-            if (requestedInput != null && device == null) error("Выбранный микрофон недоступен")
             if (!r.setPreferredDevice(device)) onError("Предпочтительный вход не принят Android")
             r.addOnRoutingChangedListener(routeListener, handler)
             r.registerAudioRecordingCallback(context.mainExecutor, recordingCallback)
             r.startRecording()
             check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Микрофон занят другим приложением" }
             recorder = r
+            nextSample = startSample
+            resumeCapture = { id -> startAt(sessionId, id, nextSample, onChunk) }
             running.set(true)
             val actual = r.routedDevice
             onRoute(if (actual == null) "Фактический вход определяется…" else if (requestedInput != null && actual.id != requestedInput)
@@ -110,6 +167,7 @@ class AudioCapture(private val context: Context) : Closeable {
                         val pcm = FloatArray(count) { data[it] / 32768f }
                         val chunk = AudioChunk(sessionId, sample, sampleRate, pcm)
                         sample += count
+                        nextSample = sample
                         onChunk(chunk) // MUST be non-blocking; caller uses bounded trySend.
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - previousLevelTime >= 200) {
@@ -125,12 +183,13 @@ class AudioCapture(private val context: Context) : Closeable {
                 }
                 finally { running.set(false) }
             }, "captions-audio").also { it.start() }
-        } catch (e: Exception) { r.release(); throw e }
+        } catch (e: Exception) { r.release(); releaseCommunication(); throw e }
     }
     /** Stops recording immediately, without waiting for a model worker or joining the reader. */
     @Synchronized fun requestStop() {
         running.set(false)
         runCatching { recorder?.stop() }
+        releaseCommunication()
     }
     @Synchronized fun stop() {
         running.set(false)
@@ -144,6 +203,8 @@ class AudioCapture(private val context: Context) : Closeable {
             r.release()
         }
         recorder = null
+        resumeCapture = null
+        releaseCommunication()
         onLevel(0f)
     }
     override fun close() { stop(); manager.unregisterAudioDeviceCallback(deviceCallback) }

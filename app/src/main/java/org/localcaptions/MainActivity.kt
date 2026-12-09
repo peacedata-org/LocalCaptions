@@ -18,6 +18,15 @@ import org.localcaptions.ui.CaptionsApp
 class MainActivity : ComponentActivity() {
     private val model: CaptionsViewModel by viewModels()
     private var pendingMicrophone: (() -> Unit)? = null
+    private var pendingBluetooth: (() -> Unit)? = null
+    private val requestBluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val pending = pendingBluetooth; pendingBluetooth = null
+        if (granted) pending?.invoke() else model.showError("Без разрешения на подключение Bluetooth нельзя использовать микрофон гарнитуры.")
+    }
+    private fun withBluetoothPermission(action: () -> Unit) {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) action()
+        else { pendingBluetooth = action; requestBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+    }
     private val request = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val pending = pendingMicrophone; pendingMicrophone = null
         if (granted) pending?.invoke() else model.showError("Без разрешения на микрофон субтитры не смогут услышать речь. Разрешение запрашивается только для записи.")
@@ -43,10 +52,14 @@ class MainActivity : ComponentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
-            CaptionsApp(state, model.actions { action ->
+            val actions = model.actions { action ->
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
-            })
+            }
+            CaptionsApp(state, actions.copy(onInput = { id ->
+                if (state.inputs.any { it.id == id && it.bluetooth }) withBluetoothPermission { actions.onInput(id) }
+                else actions.onInput(id)
+            }))
         }
     }
     override fun onResume() { super.onResume(); model.onForeground() }

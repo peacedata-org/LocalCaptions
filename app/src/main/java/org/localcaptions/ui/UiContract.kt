@@ -24,6 +24,7 @@ data class UiAudioInput(
     val name: String,
     val detail: String = "",
     val available: Boolean = true,
+    val bluetooth: Boolean = false,
 )
 
 data class UiModel(

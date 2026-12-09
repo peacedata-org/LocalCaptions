@@ -63,6 +63,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         capture.onLevel = { level -> update { it.copy(signalLevel = level,
             enrollment = it.enrollment?.takeIf { e -> e.recording }?.copy(signalLevel = level) ?: it.enrollment) } }
         capture.onError = { message -> update { it.copy(error = message) } }
+        capture.onBluetoothFallback = { preference { it.copy(preferredInputId = capture.builtInId(), preferBuiltInInput = true) } }
         capture.onInterrupted = { message ->
             if (state.value.listening) pause(message)
             else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
@@ -178,7 +179,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         refreshModels(); update { it.copy(busy = false) }
     } } }
     private fun refreshInputs() {
-        val inputs = capture.inputs().map { UiAudioInput(it.id, it.name, it.detail) }
+        val inputs = capture.inputs().map { UiAudioInput(it.id, it.name, it.detail, bluetooth = it.bluetooth) }
         update { it.copy(inputs = inputs) }
     }
     private fun asrModel(id: String) { viewModelScope.launch { operations.withLock {
@@ -271,6 +272,12 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         if (state.value.preferences.preferBuiltInInput) return checkNotNull(capture.builtInId()) {
             "Встроенный микрофон недоступен. Выберите аудиовход явно."
         }
+        val bluetooth = capture.inputs().any { it.id == id && it.bluetooth }
+        if (bluetooth && (!state.value.preferences.bluetoothInputAccepted ||
+                getApplication<Application>().checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+            showError("Выберите Bluetooth-микрофон в настройках и подтвердите доступ. Используется микрофон телефона.")
+            return checkNotNull(capture.builtInId())
+        }
         return if (id != null && capture.inputs().none { it.id == id }) {
             showError("Выбранный микрофон недоступен. Запрошен встроенный микрофон телефона; проверьте фактический вход.")
             checkNotNull(capture.builtInId()) { "Встроенный микрофон недоступен. Выберите аудиовход явно." }
@@ -336,9 +343,17 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private fun selectInput(id: Int?) { viewModelScope.launch { operations.withLock {
         if (state.value.enrollment?.recording == true) { showError("Сначала завершите запись образца"); return@withLock }
         if (id != null && capture.inputs().none { it.id == id }) { showError("Микрофон недоступен"); return@withLock }
-        capture.selectInput(id)
-        settings.update { it.copy(preferredInputId = id, preferBuiltInInput = id != null && id == capture.builtInId()) }
-        // Requesting a route does not change outputs. Engine epoch resets on the next verified route if needed.
+        val bluetooth = capture.inputs().any { it.id == id && it.bluetooth }
+        try { capture.selectInput(id) }
+        catch (failure: Exception) {
+            logFailure("VM.selectInput", failure)
+            if (state.value.listening) pause("Не удалось переключить микрофон. Выберите другой вход и продолжите разговор.")
+            else showError("Не удалось переключить микрофон")
+            return@withLock
+        }
+        settings.update { it.copy(preferredInputId = id, preferBuiltInInput = id != null && id == capture.builtInId(),
+            bluetoothInputAccepted = it.bluetoothInputAccepted || bluetooth) }
+        // Engine epoch resets on the next verified route if needed.
     } } }
     private fun startEnrollment(id: String) { viewModelScope.launch { operations.withLock {
         if (state.value.listening || state.value.paused || state.value.busy) { showError("Завершите разговор перед записью профиля"); return@withLock }

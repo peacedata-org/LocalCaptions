@@ -125,6 +125,11 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: () -> Unit) {
+    var confirmation by remember { mutableStateOf<UiAudioInput?>(null) }
+    fun select(input: UiAudioInput) {
+        if (input.bluetooth && !state.preferences.bluetoothInputAccepted) confirmation = input
+        else { actions.onInput(input.id); onClose() }
+    }
     ModalBottomSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -133,10 +138,10 @@ internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: ()
             Text("Выбор запрашивает маршрут у Android. После начала записи проверяем реальный вход.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.inputs.isEmpty()) Text("Доступных входов пока нет. Дайте разрешение на микрофон при начале разговора и обновите список.")
             state.inputs.forEach { input ->
-                Row(Modifier.fillMaxWidth().clickable(enabled = input.available) { actions.onInput(input.id); onClose() }.padding(vertical = 8.dp),
+                Row(Modifier.fillMaxWidth().clickable(enabled = input.available) { select(input) }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RadioButton(selected = state.preferences.preferredInputId == input.id,
-                        onClick = { actions.onInput(input.id); onClose() }, enabled = input.available,
+                        onClick = { select(input) }, enabled = input.available,
                         modifier = Modifier.semantics { contentDescription = input.name })
                     Column(Modifier.weight(1f)) {
                         Text(input.name, style = MaterialTheme.typography.titleMedium)
@@ -147,6 +152,17 @@ internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: ()
             }
             OutlinedButton(onClick = actions.onRefreshInputs, modifier = Modifier.fillMaxWidth()) { Text("Обновить список входов") }
             TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Готово") }
+        }
+        confirmation?.let { input ->
+            AlertDialog(
+                onDismissRequest = { confirmation = null },
+                title = { Text("Использовать Bluetooth-микрофон?") },
+                text = { Text("Гарнитура переключится в режим звонка (hands-free). Пока работают субтитры, звук в наушниках станет хуже, а слуховые аппараты могут перестать получать звук телефона. Микрофон может передавать речь в узкой полосе (8–16 кГц), поэтому распознавание может быть хуже, чем с микрофоном телефона.") },
+                confirmButton = { TextButton(onClick = {
+                    confirmation = null; actions.onInput(input.id); onClose()
+                }) { Text("Использовать") } },
+                dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Отмена") } },
+            )
         }
     }
 }

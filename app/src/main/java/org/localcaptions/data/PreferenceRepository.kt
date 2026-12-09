@@ -37,6 +37,7 @@ class PreferenceRepository(context: Context) {
             values[SCREEN] = next.keepScreenOn
             values[BUILT_IN] = next.preferBuiltInInput
             values[SUMMARIES] = next.saveSummaries
+            values[BLUETOOTH] = next.bluetoothInputAccepted
             values[ASR] = next.asrModel
             val inputId = next.preferredInputId
             if (inputId == null) values.remove(INPUT) else values[INPUT] = inputId
@@ -54,6 +55,7 @@ class PreferenceRepository(context: Context) {
         asrModel = p[ASR] ?: "t-one",
         preferBuiltInInput = p[BUILT_IN] ?: true,
         saveSummaries = p[SUMMARIES] ?: true,
+        bluetoothInputAccepted = p[BLUETOOTH] ?: false,
     )
 
     private companion object {
@@ -67,5 +69,6 @@ class PreferenceRepository(context: Context) {
         val ASR = stringPreferencesKey("asr_model")
         val BUILT_IN = booleanPreferencesKey("prefer_built_in_input")
         val SUMMARIES = booleanPreferencesKey("save_summaries")
+        val BLUETOOTH = booleanPreferencesKey("bluetooth_input_accepted")
     }
 }

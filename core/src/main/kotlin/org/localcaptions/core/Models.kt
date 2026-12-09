@@ -130,4 +130,5 @@ data class AppPreferences(
     /** Android device IDs are transient; this policy survives reconnects and distinguishes Auto. */
     val preferBuiltInInput: Boolean = true,
     val saveSummaries: Boolean = true,
+    val bluetoothInputAccepted: Boolean = false,
 )
