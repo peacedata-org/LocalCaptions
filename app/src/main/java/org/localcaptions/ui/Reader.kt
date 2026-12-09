@@ -116,6 +116,7 @@ internal fun CaptionReader(
         if (state.captions.isEmpty()) markers.clear()
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = openControls, modifier = Modifier.testTag("reader-menu").semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
+            if (speakers.any { !it.isSelf }) {
             Text("${speakers.count { !it.isSelf }} · ", style = MaterialTheme.typography.labelMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 speakers.forEach { caption ->
@@ -124,6 +125,7 @@ internal fun CaptionReader(
                         Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
             }
         }
         val foreground = MaterialTheme.colorScheme.onSurface
