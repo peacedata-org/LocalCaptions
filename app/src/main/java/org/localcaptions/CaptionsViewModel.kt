@@ -472,14 +472,15 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     override fun onCleared() {
         power.removeThermalStatusListener(thermalListener)
-        capture.close()
+        capture.requestStop()
         summaryBuffer.clear(); conversationStartedAt = null
         probeTimer?.cancel(); probeTarget = null; probeRing.clear(); probeEvaluator?.close(); probeEvaluator = null
         val oldEnrollment = enrollment; enrollment = null
         // Complete native cleanup on the owning workers, even when another engine reports an error.
         CoroutineScope(Dispatchers.Default).launch {
-            try { pipeline.stop() }
-            finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() }
+            try { capture.close() }
+            finally { try { pipeline.stop() }
+                finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() } }
         }
     }
 }
