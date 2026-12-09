@@ -62,7 +62,7 @@ Android-тесты выполняют настоящий JNI/LiteRT inference: p
 
 ## GigaAM-v4: настоящий мобильный streaming RNNT
 
-[Официальная модель](https://huggingface.co/ai-sage/GigaAM-v4/tree/180301a192bb45bc2b2ca122e0d4aab24ffe7a96) закреплена на revision `180301a192bb45bc2b2ca122e0d4aab24ffe7a96`, MIT. `GigaAMV4Asr` реализует `StreamingAsr`; `gigaam/GigaAmEngine.java` выполняет четыре настоящих ONNX-графа в **ONNX Runtime 1.32.0 CPU**, e2e head, future context 160 ms, FP32. Вход — последовательные mono 16 kHz PCM float packets. Сохраняются четыре frontend caches, 54 encoder caches, position/valid, PCM/mel хвосты, RNNT hidden/cell/label/prediction. Native model не сбрасывается между логическими финальными субтитрами. После публикации engine удаляет подтверждённый префикс token/frame/text ledger; предыдущая метка, RNNT h/c/prediction и absolute frameOffset сохраняются. Частично опубликованный token остаётся с точным UTF-16 char offset. Необработанный текст ограничен 4096 tokens как защитой от потребителя, который не подтверждает префиксы; обычный 5-секундный сегмент существенно меньше.
+[Официальная модель](https://huggingface.co/ai-sage/GigaAM-v4/tree/180301a192bb45bc2b2ca122e0d4aab24ffe7a96) закреплена на revision `180301a192bb45bc2b2ca122e0d4aab24ffe7a96`, MIT. `GigaAMV4Asr` реализует `StreamingAsr`; `gigaam/GigaAmEngine.java` выполняет четыре настоящих ONNX-графа в **ONNX Runtime 1.32.0 CPU**, e2e head, future context 160 ms; потоковый step-граф квантован в **int8** (остальные графы FP32). Вход — последовательные mono 16 kHz PCM float packets. Сохраняются четыре frontend caches, 54 encoder caches, position/valid, PCM/mel хвосты, RNNT hidden/cell/label/prediction. Native model не сбрасывается между логическими финальными субтитрами. После публикации engine удаляет подтверждённый префикс token/frame/text ledger; предыдущая метка, RNNT h/c/prediction и absolute frameOffset сохраняются. Частично опубликованный token остаётся с точным UTF-16 char offset. Необработанный текст ограничен 4096 tokens как защитой от потребителя, который не подтверждает префиксы; обычный 5-секундный сегмент существенно меньше.
 
 Frontend использует исходные torchaudio periodic Hann 320 / hop 160, 64 HTK mel filters; точные float32 window/filterbank экспортируются вместе с 1024 SentencePiece e2e pieces/types в `gigaam-mobile.bin`. Java DFT не требует стороннего FFT/JNI. Для официального русского 6,36-секундного fixture **все 25 token IDs и все 25 token emission frames совпали с pinned upstream OnnxGigaAMStreaming** на 100-ms PCM packets. Среднее абсолютное расхождение log-mel с torch FFT 0,00012, максимум 0,02104 в тихих bins; frontend не объявляется побитово идентичным. Greedy RNNT — максимум 10 symbols/frame, blank 1024, LSTM state переносится между packets. Android не исполняет удалённый Python и не вызывает SpeechRecognizer.
 
@@ -141,3 +141,17 @@ JAR SHA-256 закреплён в tool; `--compare-upstream` требует ок
 
 
 Проверка bounded ledger на реальной локальной TV-записи 75 секунд: все 342 token IDs, все emission frames и SHA полного UTF-8 текста совпали с pinned upstream при удалении подтверждённого префикса после каждого packet. Максимум оставалось 5 tokens. Для public fixture максимум 7 tokens, те же 25 IDs/frames/text. Технический отчёт public fixture хранится в `third_party/gigaam/export-reports/java-bounded-ledger-parity.json`; private recording/report остаются в gitignored `artifacts/diagnostics`.
+
+
+### GigaAM-v4 int8
+
+Step-граф `rnnt_dynamic_stream_step.onnx` (948 МБ FP32) квантован динамически в int8 — только веса MatMul/Gemm:
+
+```bash
+.venv-quant/bin/pip install onnx==1.23.2 onnxruntime==1.32.0   # версии из tools/gigaam-requirements.txt
+.venv-quant/bin/python tools/quantize_gigaam.py <fp32-dir> <out-dir>
+```
+
+Результат: 240 140 760 байт, SHA-256 `edbf6dea84cdf5fc769026db8ea2ed9cdb095c30b06d9543576d8e7b28596d30` (закреплён в `catalog.json`). Остальные четыре файла GigaAM не меняются.
+
+Замер golos-quick (600 клипов, docs/evaluation.md): WER 11,24 → 11,77 %, farfield 7,44 → 7,96 %, без цифр 6,71 → 7,39 %. Pixel 7 Pro, 100 клипов: RTF 1,06 → 0,47, загрузка 6,3 → 2,4 с. FP32 не успевал за реальным временем.
