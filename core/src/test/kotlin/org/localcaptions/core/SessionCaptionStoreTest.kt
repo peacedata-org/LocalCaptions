@@ -94,6 +94,14 @@ class SessionCaptionStoreTest {
         s.replaceSegment("seg", listOf(c("seg:0")))
         assertEquals(listOf("seg:0"), s.allCaptions().map { it.id })
     }
+    @Test fun segmentLookupPreservesOrderingAndManualOverrides() {
+        val s = SessionCaptionStore(maxCaptions = 4)
+        s.upsert(c("seg:20", end = 2000)); s.upsert(c("seg2")); s.upsert(c("seg:10")); s.upsert(c("seg"))
+        s.bindManual("one", mother.id)
+        assertEquals(s.allCaptions().filter { it.id == "seg" || it.id.startsWith("seg:") }, s.segmentCaptions("seg"))
+        s.replaceSegment("other", listOf(c("other", end = 3000)))
+        assertEquals(s.allCaptions().filter { it.id == "seg" || it.id.startsWith("seg:") }, s.segmentCaptions("seg"))
+    }
     @Test fun epochChangeDoesNotEquateDifferentEngineSpeakerLabels() {
         val ids = SpeakerIdRegistry("session")
         val old = ids.resolve("0")

@@ -32,12 +32,14 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     val effectiveMode: SpeakerMode get() = currentMode
     private var sessionId = ""
     private var registry = SpeakerIdRegistry("")
+    @Volatile private var voiceTraits = VoiceTraits()
     val store = SessionCaptionStore()
     private val aligner = CaptionAligner()
     private val lock = Any()
     private val activities = mutableListOf<SpeakerActivity>()
     private val results = linkedMapOf<String, AsrResult>()
     private val firstSeen = mutableMapOf<String, Long>()
+    private val audioLock = Any()
     private val recentAudio = ArrayDeque<AudioChunk>()
     private val matchers = mutableMapOf<String, ContactMatcher>()
     private var liteWindow = ArrayDeque<Float>()
@@ -78,9 +80,11 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         stop()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
+        voiceTraits = VoiceTraits()
         store.clear()
+        synchronized(audioLock) { recentAudio.clear() }
         synchronized(lock) {
-            activities.clear(); results.clear(); firstSeen.clear(); recentAudio.clear()
+            activities.clear(); results.clear(); firstSeen.clear()
             liteVoiceEvidence.clear(); liteAutoEvidence.clear()
             fullAutoEvidence.clear()
         }
@@ -127,7 +131,10 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             try {
                 for (chunk in sq) {
                     val t = System.nanoTime()
-                    try { processSpeaker(chunk) }
+                    try {
+                        processSpeaker(chunk)
+                        updateVoiceTraits(chunk.endMs)
+                    }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
                         logFailure("Pipeline.speaker", failure)
@@ -157,14 +164,14 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         if (!active) return
         latestMs = chunk.endMs
         capturedSamples += chunk.pcm.size
-        synchronized(lock) {
+        synchronized(audioLock) {
             recentAudio.addLast(chunk)
             while (recentAudio.isNotEmpty() && chunk.endMs - recentAudio.first().startMs > 30_000) recentAudio.removeFirst()
         }
         if (asrQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
         if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
     }
-    private fun reportDrop() = synchronized(lock) {
+    private fun reportDrop() = synchronized(audioLock) {
         if (!active) return@synchronized
         dropped++
         if (dropped == 1 || dropped % 50 == 0) onError("Часть звука пропущена: вычисления не успевают. Попробуйте экономный режим.")
@@ -550,7 +557,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val engine = checkNotNull(embedding) { "Модель голоса недоступна. Запишите образец отдельно." }
         val vad = checkNotNull(speechGate) { "Проверка речи недоступна. Запишите образец отдельно." }
         // A 30 s volatile ring cannot justify distant or mixed material. Do not splice separate runs.
-        val earliest = synchronized(lock) { recentAudio.firstOrNull()?.startMs } ?: latestMs
+        val earliest = synchronized(audioLock) { recentAudio.firstOrNull()?.startMs } ?: latestMs
         val run = cleanFullRuns(speakerId, earliest, .8f).lastOrNull { it.endMs - it.startMs >= 20_000 }
             ?: error("Недостаточно 20 секунд непрерывной чистой речи одного собеседника. Запишите образец отдельно в контактах.")
         val start = maxOf(run.startMs, run.endMs - 25_000)
@@ -588,7 +595,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             accepted.toList()
         } finally { pcm.fill(0f); reference?.fill(0f) }
     }
-    private fun samples(startMs: Long, endMs: Long): FloatArray? = synchronized(lock) {
+    private fun samples(startMs: Long, endMs: Long): FloatArray? = synchronized(audioLock) {
         val chunks = recentAudio.filter { it.endMs > startMs && it.startMs < endMs }
         if (chunks.isEmpty() || chunks.first().startMs > startMs || chunks.last().endMs < endMs) return@synchronized null
         val start = startMs * 16; val end = endMs * 16
@@ -622,7 +629,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun realign() {
         synchronized(lock) {
             for (result in results.values) {
-                val previous = store.allCaptions().filter { it.id == result.segmentId || it.id.startsWith("${result.segmentId}:") }
+                val previous = store.segmentCaptions(result.segmentId)
                 val aligned = aligner.align(result, activities).map { fresh ->
                     val prior = previous.firstOrNull { it.id == fresh.id }
                         ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
@@ -663,7 +670,22 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     fun metricsSnapshot(): PipelineMetrics = PipelineMetrics(
         if (capturedSamples == 0L) 0.0 else (asrComputeNs + speakerComputeNs) / 1e9 / (capturedSamples / 16000.0),
         dropped, store.allCaptions().size, latestMs)
-    fun speakerName(id: String) = registry.label(id)
+    /** Use aligned final text and its single-speaker PCM interval, never provisional text or overlap. */
+    private fun updateVoiceTraits(nowMs: Long) {
+        val candidates = synchronized(lock) {
+            results.values.filter { it.isFinal && it.endMs >= nowMs - 30_000 && it.endMs <= nowMs - 1000 }
+                .flatMap { store.segmentCaptions(it.segmentId) }.sortedBy { it.startMs }
+        }
+        for (caption in candidates) {
+            val id = caption.speakerId ?: continue
+            if (!caption.isFinal || caption.overlap || caption.uncertain || caption.contactId != null ||
+                store.binding(id)?.contactId != null || !voiceTraits.needsEvidence(id, caption.startMs)) continue
+            val pcm = samples(caption.startMs, caption.endMs) ?: continue
+            try { voiceTraits.observe(id, caption.startMs, caption.endMs, pcm, caption.text) }
+            finally { pcm.fill(0f) }
+        }
+    }
+    fun speakerName(id: String) = voiceTraits.label(id) ?: registry.label(id)
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }
@@ -675,7 +697,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { asr?.close(); asr = null }
         withContext(speakerWorker) { releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY }
-        synchronized(lock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear(); results.clear(); activities.clear(); firstSeen.clear() }
+        synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
+        synchronized(lock) { results.clear(); activities.clear(); firstSeen.clear() }
         liteWindow.clear()
         liteAnchorVector?.fill(0f); liteAnchorVector = null
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
