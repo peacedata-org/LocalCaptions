@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
@@ -142,7 +143,7 @@ internal fun CaptionReader(
             state.captions.forEachIndexed { index, caption ->
                 if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
                 pushStringAnnotation("caption", caption.id)
-                withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground,
+                withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
                     background = if (caption.isSelf) Color.Transparent else caption.speakerId?.let(::marker) ?: Color.Transparent)) { append(caption.text) }
                 pop()
             }
