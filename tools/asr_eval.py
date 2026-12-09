@@ -236,7 +236,7 @@ def main():
     for name, fn in (("run", run), ("score", score)):
         a = sub.add_parser(name); a.set_defaults(fn=fn)
         a.add_argument("--set", default="golos-quick")
-        a.add_argument("--engine", nargs="+", default=["tone", "gigaam-v4"], choices=["tone", "gigaam-v4"])
+        a.add_argument("--engine", nargs="+", default=["gigaam-v4"], choices=["tone", "gigaam-v4"])
         a.add_argument("--label", help="free-form note stored with the result, e.g. 'int8 encoder'")
         a.add_argument("--tag", help="result name for a variant, e.g. gigaam-v4-int8 (default: engine id)")
         if name == "run":

@@ -22,7 +22,7 @@ Do not install a JDK or Android SDK on the host. The host needs only Docker, `ad
 ```bash
 scripts/ci.sh                    # models SHA-256, unit tests, lint, debug APK + androidTest APK
 scripts/ci.sh device <serial>    # + install on phone + instrumented tests
-scripts/ci.sh eval   <serial>    # + Golos WER/CER for tone and gigaam-v4
+scripts/ci.sh eval   <serial>    # + Golos WER/CER for gigaam-v4 (priority engine)
 scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-build image
 ```
 
@@ -32,7 +32,7 @@ scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-buil
 
 ## Measuring changes
 
-Every ASR change (model, quantization, chunking, streaming state) needs a before/after run on the phone:
+Every ASR change (model, quantization, chunking, streaming state) needs a before/after run on the phone. GigaAM-v4 is the priority engine (far-field speech is the main use case); T-one is on hold — pass `--engine tone` only when explicitly needed.
 
 ```bash
 python3 tools/asr_eval.py run --set golos-quick --serial <serial> --label "what changed"
