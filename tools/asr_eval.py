@@ -2,14 +2,16 @@
 """ASR quality evaluation on public labelled Russian corpora (Golos test). Standard library only.
 
   prep   Build a deterministic subset from Golos test.tar into eval-data/<set>/ (WAV + refs.jsonl + list.txt).
-  run    Push the subset to a phone, run AsrEvalBenchmark for an engine, pull hypotheses back.
+  run    Run GigaAM on the PC (--host), or push the subset to a phone and pull hypotheses back.
   score  Compute WER/CER per domain, store a result file, compare with the previous one.
 
 Audio and hypotheses stay in gitignored eval-data/. See docs/evaluation.md.
 """
 import argparse
+import array
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,12 +21,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "eval-data"
-DEVICE_BASE = "/sdcard/Android/data/org.localcaptions/files/eval"
+PACKAGE = "org.localcaptions"
+# App-internal storage: files adb-pushed into /sdcard/Android/data are not readable by the app (EACCES).
+DEVICE_BASE = f"/data/user/0/{PACKAGE}/files/eval"
 RUNNER = "org.localcaptions.test/androidx.test.runner.AndroidJUnitRunner"
 TEST = "org.localcaptions.ml.AsrEvalBenchmark"
 
 
 # ---------- prep ----------
+
+def pcm16(wav):
+    """Golos farfield is IEEE-float WAV; the device reader takes mono PCM16 16 kHz only. Convert, keep others as-is."""
+    if wav[20:22] != b"\x03\x00":
+        return wav
+    data = wav.index(b"data") + 8
+    floats = array.array("f", wav[data:data + int.from_bytes(wav[data - 4:data], "little")])
+    pcm = array.array("h", (max(-32768, min(32767, round(x * 32767))) for x in floats)).tobytes()
+    header = (b"RIFF" + (36 + len(pcm)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little")
+              + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16000).to_bytes(4, "little")
+              + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+              + b"data" + len(pcm).to_bytes(4, "little"))
+    return header + pcm
+
 
 def prep(args):
     tar_path = Path(args.tar)
@@ -36,6 +54,7 @@ def prep(args):
         for domain in quotas:
             member = tar.getmember(f"test/{domain}/manifest.jsonl")
             rows = [json.loads(line) for line in tar.extractfile(member).read().decode().splitlines() if line.strip()]
+            rows = [r for r in rows if r["text"].strip()]  # a few clips have empty references (noise only)
             # Deterministic, content-independent sample: order by hash of the clip id.
             rows.sort(key=lambda r: hashlib.sha256(r["id"].encode()).hexdigest())
             limit = quotas[domain]
@@ -48,7 +67,7 @@ def prep(args):
                 continue
             domain, row = hit
             name = f"{domain}-{row['id']}.wav"
-            (out / name).write_bytes(tar.extractfile(member).read())
+            (out / name).write_bytes(pcm16(tar.extractfile(member).read()))
             refs.append({"id": name, "domain": domain, "text": row["text"], "duration": row["duration"]})
     refs.sort(key=lambda r: r["id"])
     with (out / "refs.jsonl").open("w") as f:
@@ -66,27 +85,71 @@ def adb(serial, *cmd, **kw):
     return subprocess.run(base + list(cmd), check=True, text=True, **kw)
 
 
+def host(args):
+    if args.serial or args.engine not in (None, ["gigaam-v4"]):
+        sys.exit("--host supports only gigaam-v4, without --serial")
+    tag = args.tag or "gigaam-v4-host"
+    local = DATA / args.set
+    models = Path(args.model_dir).resolve() if args.model_dir else ROOT / "app/src/main/assets/models/gigaam-v4"
+    if not args.model_dir and not (models / "rnnt_dynamic_stream_step.onnx").exists():
+        main = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, text=True).strip()
+        models = Path(main).parent / "app/src/main/assets/models/gigaam-v4"
+    if not models.is_dir() or not (local / "list.txt").is_file():
+        sys.exit("Missing model directory or prepared eval set")
+    # Container paths are fixed so symlinked worktree data and external weights work too.
+    if not re.fullmatch(r"[\w.-]+", tag):
+        sys.exit("Invalid tag")
+    env = dict(os.environ, ASR_EVAL_DATA=str(local.resolve()), ASR_EVAL_MODELS=str(models.resolve()))
+    cli_args = f"/eval-data {tag} /eval-models" + (f" {args.limit}" if args.limit is not None else "")
+    started = time.monotonic()
+    subprocess.run([str(ROOT / "scripts/docker-gradle.sh"), ":eval:run", f"--args={cli_args}"], cwd=ROOT, env=env, check=True)
+    print(f"  host done in {time.monotonic() - started:.0f} s")
+    score_one(args.set, tag, label=args.label)
+
+
+def app_shell(serial, script, **kw):
+    return adb(serial, "exec-out", "run-as", PACKAGE, "sh", "-c", script, **kw)
+
+
+def push_files(serial, files, remote):
+    """Stream files into app-internal storage as the app user (tar over adb exec-in)."""
+    files = list(files)
+    for i in range(0, len(files), 200):
+        batch = files[i:i + 200]
+        tar = subprocess.run(["tar", "-c", "-C", str(batch[0].parent), *[f.name for f in batch]], check=True, capture_output=True).stdout
+        base = ["adb"] + (["-s", serial] if serial else [])
+        subprocess.run(base + ["exec-in", "run-as", PACKAGE, "sh", "-c", f"mkdir -p {remote} && tar -x -C {remote}"], input=tar, check=True)
+
+
+def pull_file(serial, remote, local):
+    local.write_bytes(adb_bytes(serial, "exec-out", "run-as", PACKAGE, "cat", remote))
+
+
+def adb_bytes(serial, *cmd):
+    return subprocess.run(["adb"] + (["-s", serial] if serial else []) + list(cmd), check=True, capture_output=True).stdout
+
+
 def run(args):
+    if args.host:
+        return host(args)
+    args.engine = args.engine or ["gigaam-v4"]
     local = DATA / args.set
     remote = f"{DEVICE_BASE}/{args.set}"
     names = (local / "list.txt").read_text().split()
-    have = adb(args.serial, "shell", f"ls {remote} 2>/dev/null || true", capture_output=True).stdout.split()
+    have = app_shell(args.serial, f"ls {remote} 2>/dev/null || true", capture_output=True).stdout.split()
     missing = [n for n in names + ["list.txt"] if n not in have]
     if missing:
         print(f"pushing {len(missing)} files to {remote}")
-        adb(args.serial, "shell", "mkdir", "-p", remote)
-        for i in range(0, len(missing), 200):
-            adb(args.serial, "push", *[str(local / n) for n in missing[i:i + 200]], remote + "/", capture_output=True)
-    adb(args.serial, "push", str(local / "list.txt"), remote + "/", capture_output=True)
+        push_files(args.serial, [local / n for n in missing if n != "list.txt"], remote)
+    push_files(args.serial, [local / "list.txt"], remote)
     model_remote = None
     if args.model_dir:
         if len(args.engine) != 1 or not args.tag:
             sys.exit("--model-dir needs exactly one --engine and a --tag")
         model_remote = f"{DEVICE_BASE}/models/{args.tag}"
         print(f"pushing {args.model_dir} -> {model_remote}")
-        adb(args.serial, "shell", "rm", "-rf", model_remote)
-        adb(args.serial, "shell", "mkdir", "-p", model_remote)
-        adb(args.serial, "push", *[str(f) for f in sorted(Path(args.model_dir).iterdir()) if f.is_file()], model_remote + "/", capture_output=True)
+        app_shell(args.serial, f"rm -rf {model_remote}")
+        push_files(args.serial, [f for f in sorted(Path(args.model_dir).iterdir()) if f.is_file()], model_remote)
     for engine in args.engine:
         tag = args.tag or engine
         print(f"running {tag} ({engine}) on {len(names)} clips ...", flush=True)
@@ -99,11 +162,11 @@ def run(args):
             cmd += ["-e", "asrEvalTag", tag]
         if args.limit:
             cmd += ["-e", "asrEvalLimit", str(args.limit)]
-        log = adb(args.serial, *cmd, capture_output=True).stdout
+        log = adb(args.serial, *cmd, RUNNER, capture_output=True).stdout
         if "OK (" not in log:
             sys.exit(f"instrumentation failed:\n{log[-3000:]}")
         for name in (f"hyp-{tag}.jsonl", f"summary-{tag}.json"):
-            adb(args.serial, "pull", f"{remote}/{name}", str(local / name), capture_output=True)
+            pull_file(args.serial, f"{remote}/{name}", local / name)
         print(f"  done in {time.time() - started:.0f} s")
         score_one(args.set, tag, label=args.label)
 
@@ -146,7 +209,8 @@ def score_one(set_name, engine, label=None):
         rw, hw = normalize(r["text"]), normalize(h["text"])
         rc, hc = " ".join(rw), " ".join(hw)
         we, ce = edits(rw, hw), edits(rc, hc)
-        for g in ("all", r["domain"]):
+        # Golos spells numbers out; GigaAM writes digits. "nodigits" scores only clips without that format mismatch.
+        for g in ("all", r["domain"]) + (() if any(c.isdigit() for c in hc) else ("nodigits",)):
             s = groups.setdefault(g, {"clips": 0, "words": 0, "wordErrors": 0, "chars": 0, "charErrors": 0, "empty": 0, "digits": 0})
             s["clips"] += 1; s["words"] += len(rw); s["wordErrors"] += we
             s["chars"] += len(rc); s["charErrors"] += ce
@@ -198,10 +262,11 @@ def main():
     for name, fn in (("run", run), ("score", score)):
         a = sub.add_parser(name); a.set_defaults(fn=fn)
         a.add_argument("--set", default="golos-quick")
-        a.add_argument("--engine", nargs="+", default=["tone", "gigaam-v4"], choices=["tone", "gigaam-v4"])
+        a.add_argument("--engine", nargs="+", default=None if name == "run" else ["gigaam-v4"], choices=["tone", "gigaam-v4"])
         a.add_argument("--label", help="free-form note stored with the result, e.g. 'int8 encoder'")
         a.add_argument("--tag", help="result name for a variant, e.g. gigaam-v4-int8 (default: engine id)")
         if name == "run":
+            a.add_argument("--host", action="store_true", help="run GigaAM on the PC in Docker (no phone)")
             a.add_argument("--serial", help="adb serial, e.g. 192.168.50.31:43935")
             a.add_argument("--limit", type=int)
             a.add_argument("--model-dir", help="local dir with experimental weights to push and use instead of installed ones")

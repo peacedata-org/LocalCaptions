@@ -16,7 +16,7 @@ def main():
  with a.ort_jar.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==ORT_SHA256,'Unexpected ORT JAR SHA256'
  a.report.parent.mkdir(parents=True,exist_ok=True)
  with tempfile.TemporaryDirectory(prefix='gigaam-java-smoke-') as td:
-  subprocess.run([a.javac,'--release','17','-cp',str(a.ort_jar),'-d',td,str(ROOT/'app/src/main/java/org/localcaptions/ml/gigaam/GigaAmEngine.java'),str(ROOT/'tools/gigaam/GigaAmHostSmoke.java')],check=True)
+  subprocess.run([a.javac,'--release','17','-cp',str(a.ort_jar),'-d',td,str(ROOT/'asr/src/main/java/org/localcaptions/ml/gigaam/GigaAmEngine.java'),str(ROOT/'tools/gigaam/GigaAmHostSmoke.java')],check=True)
   subprocess.run([a.java,'-Xmx4g','-cp',str(a.ort_jar)+':'+td,'GigaAmHostSmoke',str(a.model_dir),str(a.wav),str(a.report),('ack' if a.ack_prefix else 'whole')],check=True)
  report=json.loads(a.report.read_text());report['upstreamRevision']='180301a192bb45bc2b2ca122e0d4aab24ffe7a96'
  if a.compare_upstream:

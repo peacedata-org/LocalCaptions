@@ -10,6 +10,7 @@
 ## Layout
 
 - `core/`: pure Kotlin logic and contracts (unit-tested on the JVM). Put testable logic here.
+- `asr/`: shared JVM streaming GigaAM and ASR benchmark. `eval/`: desktop CLI.
 - `app/src/main/java/org/localcaptions/`: `audio/` (capture, pipeline), `ml/` (T-one, GigaAM-v4, CAM++, Silero, Nemotron), `data/` (Room plus Keystore encryption), `ui/` (Compose).
 - `app/src/androidTest/`: device tests and benchmarks; `AsrEvalBenchmark` measures ASR quality.
 - `tools/`: Python helpers using only the standard library (`provision_models.py`, `asr_eval.py`); `quantize_gigaam.py` needs `.venv-quant`.
@@ -22,7 +23,7 @@ Do not install a JDK or Android SDK on the host. The host needs only Docker, `ad
 ```bash
 scripts/ci.sh                    # models SHA-256, unit tests, lint, debug APK + androidTest APK
 scripts/ci.sh device <serial>    # + install on phone + instrumented tests
-scripts/ci.sh eval   <serial>    # + Golos WER/CER for tone and gigaam-v4
+scripts/ci.sh eval   <serial>    # + Golos WER/CER for gigaam-v4 (priority engine)
 scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-build image
 ```
 
@@ -32,11 +33,13 @@ scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-buil
 
 ## Measuring changes
 
-Every ASR change (model, quantization, chunking, streaming state) needs a before/after run on the phone:
+Every ASR change (model, quantization, chunking, streaming state) needs a before/after accuracy run on the same corpus; use the host by default. GigaAM-v4 is the priority engine (far-field speech is the main use case); T-one is on hold:
 
 ```bash
-python3 tools/asr_eval.py run --set golos-quick --serial <serial> --label "what changed"
-python3 tools/asr_eval.py run --engine gigaam-v4 --tag <variant> --model-dir <dir> --serial <serial>
+python3 tools/asr_eval.py run --host --set golos-quick --label "what changed"
+python3 tools/asr_eval.py run --host --tag <variant> --model-dir <dir>
+# Device RTF, thermal, app and microphone behaviour; T-one accuracy:
+python3 tools/asr_eval.py run --set golos-quick --serial <serial>
 ```
 
 Results go to `eval-data/results/` and the printed Δ compares with the previous run. Quote WER/CER/RTF numbers in the PR. Details: `docs/evaluation.md`.
