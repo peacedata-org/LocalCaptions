@@ -66,7 +66,7 @@ internal fun ReaderImmersion(enabled: Boolean) {
 /** Reader has no persistent chrome. Panels are siblings of the list, so they cannot cover its text. */
 @Composable
 internal fun CaptionReader(
-    state: AppUiState, actions: AppActions, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
+    state: AppUiState, actions: AppActions, names: MutableMap<String, String>, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
     onCloseSpeaker: () -> Unit, onCreateContact: (UiCaption) -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
 ) {
@@ -75,8 +75,6 @@ internal fun CaptionReader(
     val drawer = rememberDrawerState(DrawerValue.Closed)
     var followTail by rememberSaveable { mutableStateOf(true) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
-    val names = remember { mutableStateMapOf<String, String>() }
-    LaunchedEffect(state.listening, state.paused) { if (!state.listening && !state.paused) names.clear() }
     val openControls: () -> Unit = { onCloseSpeaker(); scope.launch { drawer.open() } }
     val accessibilityActions = listOf(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
 
@@ -117,7 +115,7 @@ internal fun CaptionReader(
                 speakers.forEach { caption ->
                     Row(Modifier.clickable { onSpeaker(caption) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(9.dp).background(if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else Color(caption.color), CircleShape))
-                        Text(if (caption.isSelf) "Я" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+                        Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -139,9 +137,9 @@ internal fun CaptionReader(
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
             onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
                 state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
-            } ?: openControls() })
+            } })
         if (speaker != null) ReaderSpeakerPanel(speaker, state.contacts, actions, onCloseSpeaker,
-                onName = { name -> speaker.speakerId?.let { names[it] = name } }, onCreate = { onCreateContact(speaker) })
+                onName = { name -> speaker.speakerId?.let { if (name.isBlank()) names.remove(it) else names[it] = name } }, onCreate = { onCreateContact(speaker) })
         }
     }
     }
@@ -230,7 +228,7 @@ private fun ReaderSpeakerPanel(
             Button(onClick = {
                 caption.speakerId?.let { id ->
                     actions.onBindSpeaker(id, selected)
-                    if (selected == null) onName(name.trim()) else onName(name)
+                    onName(if (selected == null) name.trim() else "")
                     if (consent && !caption.overlap) selected?.let { actions.onRememberSpeaker(id, it) }
                 }
                 onClose()

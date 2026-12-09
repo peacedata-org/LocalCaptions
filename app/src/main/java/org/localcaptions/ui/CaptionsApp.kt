@@ -85,14 +85,15 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
         var microphoneVisible by rememberSaveable { mutableStateOf(false) }
         var enrollmentConsent by remember { mutableStateOf<Contact?>(null) }
         var pendingSpeaker by rememberSaveable { mutableStateOf<String?>(null) }
+        val names = remember { mutableStateMapOf<String, String>() }
         val sessionActive = state.listening || state.paused
         val reading = screen == 0
         ReaderImmersion(reading && !editVisible && !microphoneVisible && state.enrollment == null)
         BackHandler(enabled = screen != 0) { screen = 0 }
-        LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
+        LaunchedEffect(sessionActive) { if (!sessionActive) { bindingSpeaker = null; names.clear() } }
 
         Surface(Modifier.fillMaxSize()) {
-            if (reading) CaptionReader(state, actions,
+            if (reading) CaptionReader(state, actions, names,
                 speaker = bindingSpeaker,
                 onSpeaker = { bindingSpeaker = it }, onCloseSpeaker = { bindingSpeaker = null },
                 onCreateContact = { caption ->
@@ -140,15 +141,6 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
             } else null,
             profileCount = state.profileCounts[editingContact?.id] ?: 0)
 
-        bindingSpeaker?.takeIf { !reading }?.let { caption ->
-            SpeakerSheet(caption, state.contacts, actions, onClose = { bindingSpeaker = null },
-                onCreate = {
-                    pendingSpeaker = caption.speakerId
-                    bindingSpeaker = null
-                    editingContact = null
-                    editVisible = true
-                })
-        }
         if (microphoneVisible) MicrophoneSheet(state, actions) { microphoneVisible = false }
         enrollmentConsent?.let { contact ->
             ConsentDialog(contact, onDismiss = { enrollmentConsent = null }, onConfirm = {
@@ -162,217 +154,6 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
             text = { Text(state.error, modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())
                 .semantics { liveRegion = LiveRegionMode.Assertive }) },
             confirmButton = { TextButton(onClick = actions.onDismissError) { Text("Понятно") } })
-    }
-}
-
-@Composable
-private fun ConversationScreen(
-    state: AppUiState, actions: AppActions, onModels: () -> Unit, onMicrophone: () -> Unit,
-    onSpeaker: (UiCaption) -> Unit, onOwnVoice: () -> Unit,
-) {
-    val list = rememberLazyListState()
-    var followTail by rememberSaveable { mutableStateOf(true) }
-    val userDragging by list.interactionSource.collectIsDraggedAsState()
-    var toolsVisible by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.captions.isEmpty(), state.listening) {
-        if (state.captions.isEmpty() && !state.listening) { list.scrollToItem(0); followTail = true }
-    }
-    LaunchedEffect(userDragging) { if (userDragging) followTail = false }
-    LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collectLatest { (scrolling, more) ->
-            if (!scrolling && !more) followTail = true
-        }
-    }
-    LaunchedEffect(state.captions.size, state.captions.lastOrNull()?.text, followTail) {
-        if (followTail && state.captions.isNotEmpty()) list.scrollToItem(state.captions.size + 1)
-    }
-    Column(Modifier.fillMaxSize()) {
-        ConversationToolbar(state, actions, onMicrophone, onControls = { toolsVisible = true })
-        LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item(key = "controls") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
-                        if (state.preferences.speakerMode == SpeakerMode.TEXT_ONLY) "В режиме «Только текст» голоса не различаются: видна вся речь"
-                        else "При неуверенном определении речь остаётся видимой")
-                    if (state.canUndoBinding) OutlinedButton(onClick = actions.onUndoBinding, modifier = Modifier.fillMaxWidth()) { Text("Отменить последнее назначение имени") }
-                    HorizontalDivider()
-                    Text("РАЗГОВОР", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state.captions.isEmpty()) {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(if (state.listening) "Слушаю. Скажите что-нибудь…" else if (state.paused) "Разговор приостановлен" else "Понимать друг друга проще", style = MaterialTheme.typography.headlineSmall)
-                                Text(if (state.paused) "Микрофон выключен. Нажмите «Продолжить разговор», когда будете готовы."
-                                    else "Нажмите «Начать разговор». Здесь появится речь собеседников крупным текстом. Звук обрабатывается локально.")
-                                if (state.contacts.none { it.isSelf }) TextButton(onClick = onOwnVoice) { Text("Настроить «Мой голос»") }
-                            }
-                        }
-                    }
-                }
-            }
-            items(state.captions, key = { it.id }) { caption -> CaptionCard(caption, state.preferences.textSizeSp, onSpeaker) }
-            item(key = "ephemeral") {
-                // Keep the tail beside actual words; a large-font footer can otherwise fill the viewport.
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-        if (!followTail && state.captions.isNotEmpty()) TextButton(onClick = { followTail = true }, modifier = Modifier.fillMaxWidth()) { Text("↓ К новым репликам") }
-        Text("Во время разговора — только текст. Коснитесь экрана, чтобы открыть управление.",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        Text(if (state.preferences.saveSummaries) "После завершения сохраним краткий итог на этом телефоне." else "Краткие итоги не сохраняются.",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
-        if (state.savingSummary) Text("Готовим итог завершённого разговора…",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.bodySmall)
-        Surface(tonalElevation = 2.dp) {
-            Button(onClick = if (state.listening) actions.onStop else actions.onStart,
-                enabled = !state.busy || state.listening,
-                colors = if (state.listening) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).heightIn(min = 60.dp),
-                shape = RoundedCornerShape(18.dp), contentPadding = PaddingValues(16.dp)) {
-                Text(if (state.listening) "■  Остановить разговор" else if (state.busy) "Подготовка…" else if (state.paused) "Продолжить разговор" else "Начать разговор",
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            }
-        }
-        if (state.paused) TextButton(onClick = actions.onStop, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Завершить разговор") }
-    }
-    if (toolsVisible) ConversationTools(state, actions, onMicrophone = { toolsVisible = false; onMicrophone() },
-        onModels = { toolsVisible = false; onModels() }, onClose = { toolsVisible = false })
-}
-
-private fun modeName(mode: SpeakerMode) = when (mode) {
-    SpeakerMode.LITE -> "Знакомые голоса"
-    SpeakerMode.FULL -> "Все собеседники"
-    SpeakerMode.TEXT_ONLY -> "Только текст"
-}
-
-@Composable
-private fun ConversationToolbar(state: AppUiState, actions: AppActions, onMicrophone: () -> Unit, onControls: () -> Unit) {
-    val compact = hasCompactHeight()
-    val largeText = LocalDensity.current.fontScale >= 1.5f
-    val shortStatus = when {
-        state.busy -> "Подготовка…"
-        state.listening -> "● Запись"
-        state.paused -> "Пауза"
-        else -> "Готово"
-    }
-    val route = if (state.actualInput.startsWith("Маршрут определится") || state.actualInput.startsWith("Фактический вход определяется") ||
-        state.actualInput.startsWith("Фактический вход пока")) "Вход пока не определён" else state.actualInput
-    Surface(tonalElevation = 2.dp) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-            if (!compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onMicrophone, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
-                    Column(Modifier.fillMaxWidth()) {
-                        val status = if (largeText) shortStatus else state.status
-                        Text(if (state.preferences.speakerMode == SpeakerMode.TEXT_ONLY) "Только текст · $status" else status,
-                            style = MaterialTheme.typography.labelMedium, modifier = Modifier.semantics {
-                                liveRegion = LiveRegionMode.Polite
-                                contentDescription = state.status
-                            })
-                        Text(if (largeText) route else "Микрофон: $route", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                FontSizeButtons(state, actions)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!compact) {
-                    listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники").forEach { (mode, label) ->
-                        FilterChip(selected = state.preferences.speakerMode == mode, onClick = { actions.onMode(mode) },
-                            enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable),
-                            label = { Text(label) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
-                    }
-                }
-                OutlinedButton(onClick = onControls, modifier = (if (compact) Modifier.weight(.6f) else Modifier).heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Режим: ${modeName(state.preferences.speakerMode)}. Изменить настройки разговора" }, contentPadding = PaddingValues(8.dp)) {
-                    Text(if (compact) when (state.preferences.speakerMode) {
-                        SpeakerMode.LITE -> "Близкие"
-                        SpeakerMode.FULL -> "Все"
-                        SpeakerMode.TEXT_ONLY -> "Текст"
-                    } else "Ещё", style = MaterialTheme.typography.labelLarge)
-                }
-                if (compact) TextButton(onClick = onMicrophone, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                    Column {
-                        Text(shortStatus, style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.semantics { contentDescription = state.status })
-                        Text(route, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (compact) FontSizeButtons(state, actions)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FontSizeButtons(state: AppUiState, actions: AppActions) {
-    OutlinedButton(onClick = { actions.onTextSize((state.preferences.textSizeSp - 2).coerceAtLeast(18)) },
-        enabled = state.preferences.textSizeSp > 18, contentPadding = PaddingValues(8.dp), modifier = Modifier.widthIn(min = 48.dp)
-            .semantics { contentDescription = "Уменьшить размер субтитров" }) { Text("A−") }
-    OutlinedButton(onClick = { actions.onTextSize((state.preferences.textSizeSp + 2).coerceAtMost(42)) },
-        enabled = state.preferences.textSizeSp < 42, contentPadding = PaddingValues(8.dp), modifier = Modifier.widthIn(min = 48.dp)
-            .semantics { contentDescription = "Увеличить размер субтитров" }) { Text("A+") }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ConversationTools(state: AppUiState, actions: AppActions, onMicrophone: () -> Unit, onModels: () -> Unit, onClose: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Управление разговором", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(state.status)
-            ModeSelector(state, actions)
-            Text("Шум и одновременная речь ухудшают определение голосов. При сомнении речь остаётся видимой.")
-            if (state.preferences.speakerMode == SpeakerMode.LITE && state.profileCounts.values.sum() == 0)
-                Text("Для узнавания близких добавьте голосовые образцы в контактах.")
-            if (state.preferences.speakerMode == SpeakerMode.LITE && !state.liteModeAvailable)
-                Text("Модель узнавания голосов ещё не установлена. Без неё доступен текст.")
-            OutlinedButton(onClick = onMicrophone, modifier = Modifier.fillMaxWidth()) { Text("Микрофон: ${state.actualInput}") }
-            if (state.listening) SignalMeter(state.signalLevel)
-            ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
-                if (state.preferences.speakerMode == SpeakerMode.TEXT_ONLY) "В режиме «Только текст» видна вся речь" else "Неуверенные и смешанные реплики остаются видимыми")
-            if (!state.fullModeAvailable) TextButton(onClick = onModels) { Text("Доступность моделей и режима «Все собеседники»") }
-            TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Готово") }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ModeSelector(state: AppUiState, actions: AppActions) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-            FilterChip(selected = state.preferences.speakerMode == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
-                enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable),
-                modifier = Modifier.heightIn(min = 48.dp))
-        }
-    }
-    Text(when (state.preferences.speakerMode) {
-        SpeakerMode.LITE -> "Экономный режим · узнавание знакомых голосов"
-        SpeakerMode.FULL -> "Максимум · различение знакомых и новых собеседников"
-        SpeakerMode.TEXT_ONLY -> "Распознавание речи без определения собеседников"
-    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
-private fun CaptionCard(caption: UiCaption, textSize: Int, onSpeaker: (UiCaption) -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(10.dp).background(Color(caption.color), CircleShape))
-                TextButton(onClick = { onSpeaker(caption) }, enabled = caption.speakerId != null,
-                    contentPadding = PaddingValues(horizontal = 0.dp), modifier = Modifier.weight(1f)) {
-                    Text(caption.speakerName, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                if (caption.timeLabel.isNotBlank()) Text(caption.timeLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (caption.overlap) Text("Говорят одновременно", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            else if (caption.uncertain) Text("Голос определён неуверенно", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(caption.text, fontSize = textSize.sp, lineHeight = (textSize * 1.35f).sp,
-                color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth())
-            if (!caption.isFinal) Text("Речь продолжается…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 }
 
