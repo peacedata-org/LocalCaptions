@@ -86,9 +86,9 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
         var enrollmentConsent by remember { mutableStateOf<Contact?>(null) }
         var pendingSpeaker by rememberSaveable { mutableStateOf<String?>(null) }
         val sessionActive = state.listening || state.paused
-        val reading = sessionActive && screen == 0
+        val reading = screen == 0
         ReaderImmersion(reading && !editVisible && !microphoneVisible && state.enrollment == null)
-        BackHandler(enabled = sessionActive && screen != 0) { screen = 0 }
+        BackHandler(enabled = screen != 0) { screen = 0 }
         LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
 
         Surface(Modifier.fillMaxSize()) {
@@ -104,33 +104,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
             else Scaffold(
                 topBar = {
                     Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
-                        if (sessionActive) TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
-                        else Text("Рядом", style = if (compactChrome) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        if (!compactChrome && !sessionActive) Text("Живые субтитры · на вашем телефоне", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                },
-                bottomBar = {
-                    if (sessionActive) { /* Settings return directly to the running reader. */ }
-                    else if (compactChrome) Surface(tonalElevation = 3.dp) {
-                        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Разговор", "Контакты", "Настройки", "История").forEachIndexed { index, label ->
-                                TextButton(onClick = { screen = index }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    .semantics { selected = screen == index }) {
-                                    Text(label, style = if (largeText) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (screen == index) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (screen == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    } else {
-                        NavigationBar {
-                            listOf("Разговор", "Контакты", "Настройки", "История").forEachIndexed { index, label ->
-                                NavigationBarItem(selected = screen == index, onClick = { screen = index },
-                                    icon = { Text(listOf("Аа", "Люди", "⋯", "Итоги")[index], fontWeight = FontWeight.Bold) },
-                                    label = { Text(label) }, alwaysShowLabel = true)
-                            }
-                        }
+                        TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
                     }
                 },
             ) { inset ->
@@ -145,10 +119,6 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
                         }
                     }
                     when (screen) {
-                        0 -> ConversationScreen(state, actions, onModels = { screen = 2 },
-                            onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true },
-                            onSpeaker = { bindingSpeaker = it },
-                            onOwnVoice = { editingContact = Contact(name = "Мой голос", isSelf = true, type = ContactType.EXCLUDED); editVisible = true })
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
                             onEdit = { editingContact = it; editVisible = true }, onEnroll = { enrollmentConsent = it })
                         2 -> SettingsScreen(state, actions, onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, onHistory = { screen = 3 })

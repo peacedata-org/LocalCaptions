@@ -72,19 +72,19 @@ internal fun CaptionReader(
 ) {
     val list = rememberScrollState()
     val scope = rememberCoroutineScope()
-    var controls by rememberSaveable { mutableStateOf(false) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
     var followTail by rememberSaveable { mutableStateOf(true) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     val names = remember { mutableStateMapOf<String, String>() }
     LaunchedEffect(state.listening, state.paused) { if (!state.listening && !state.paused) names.clear() }
-    val openControls = { onCloseSpeaker(); controls = true }
+    val openControls: () -> Unit = { onCloseSpeaker(); scope.launch { drawer.open() } }
     val accessibilityActions = listOf(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
 
     BackHandler {
         when {
             speaker != null -> onCloseSpeaker()
-            controls -> controls = false
-            else -> controls = true
+            drawer.isOpen -> scope.launch { drawer.close() }
+            else -> openControls()
         }
     }
     LaunchedEffect(dragging) { if (dragging) followTail = false }
@@ -97,11 +97,17 @@ internal fun CaptionReader(
         if (followTail && state.captions.isNotEmpty()) list.scrollTo(list.maxValue)
     }
 
+    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+        ModalDrawerSheet {
+            ReaderControlsPanel(state, actions, Modifier.fillMaxHeight(),
+                onClose = { scope.launch { drawer.close() } }, onSettings = onSettings, onContacts = onContacts, onHistory = onHistory, onMicrophone = onMicrophone,
+                followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollTo(list.maxValue) } })
+        }
+    }) {
     BoxWithConstraints(Modifier.fillMaxSize().imePadding().testTag("caption-reader").semantics {
         contentDescription = "Лента субтитров"
         customActions = accessibilityActions
     }) {
-        val panelHeight = maxHeight * .45f
         Column(Modifier.fillMaxSize()) {
         val speakers = state.captions.filter { it.speakerId != null }.distinctBy { it.speakerId }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -134,14 +140,10 @@ internal fun CaptionReader(
             onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
                 state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
             } ?: openControls() })
-        when {
-            speaker != null -> ReaderSpeakerPanel(speaker, state.contacts, actions, onCloseSpeaker,
+        if (speaker != null) ReaderSpeakerPanel(speaker, state.contacts, actions, onCloseSpeaker,
                 onName = { name -> speaker.speakerId?.let { names[it] = name } }, onCreate = { onCreateContact(speaker) })
-            controls -> ReaderControlsPanel(state, actions, Modifier.heightIn(max = panelHeight),
-                onClose = { controls = false }, onSettings = onSettings, onContacts = onContacts, onHistory = onHistory, onMicrophone = onMicrophone,
-                followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollTo(list.maxValue) }; controls = false })
         }
-        }
+    }
     }
 }
 
@@ -159,11 +161,11 @@ private fun ReaderControlsPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(state.status, style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { if (state.paused) actions.onStart() else actions.onPause(); onClose() },
+                    Button(onClick = { if (!state.listening) actions.onStart() else actions.onPause(); onClose() },
                         enabled = state.listening || !state.busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text(if (state.paused) "Продолжить разговор" else "Приостановить")
+                        Text(if (state.paused) "Продолжить разговор" else if (state.listening) "Приостановить" else "Начать разговор")
                     }
-                    OutlinedButton(onClick = actions.onStop, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Завершить разговор") }
+                    OutlinedButton(onClick = { actions.onStop(); onClose() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Завершить разговор") }
                 }
                 if (!followTail) OutlinedButton(onClick = onLatest, modifier = Modifier.fillMaxWidth()) { Text("К новым репликам") }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

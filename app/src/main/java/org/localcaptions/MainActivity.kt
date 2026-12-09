@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.view.WindowCompat
 import org.localcaptions.core.ThemeMode
@@ -43,10 +44,15 @@ class MainActivity : ComponentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
-            CaptionsApp(state, model.actions { action ->
+            val actions = model.actions { action ->
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
-            })
+            }
+            var started by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                if (!started) { started = true; actions.onStart() }
+            }
+            CaptionsApp(state, actions)
         }
     }
     override fun onResume() { super.onResume(); model.onForeground() }
