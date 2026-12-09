@@ -68,6 +68,19 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     @Volatile private var dropped = 0
     @Volatile private var asrComputeNs = 0L
     @Volatile private var speakerComputeNs = 0L
+    @Volatile private var nemotronNs = 0L
+    @Volatile private var embeddingNs = 0L
+    @Volatile private var vadNs = 0L
+
+    private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
+        val start = System.nanoTime()
+        return try { embedding?.extract(pcm) } finally { embeddingNs += System.nanoTime() - start }
+    }
+
+    private fun measuredVad(pcm: FloatArray): Float {
+        val start = System.nanoTime()
+        return try { speechGate?.speechFraction(pcm) ?: 0f } finally { vadNs += System.nanoTime() - start }
+    }
     var onChanged: () -> Unit = {}
     var onStatus: (String) -> Unit = {}
     var onError: (String) -> Unit = {}
@@ -89,6 +102,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             fullAutoEvidence.clear()
         }
         dropped = 0; asrComputeNs = 0; speakerComputeNs = 0; latestMs = 0; capturedSamples = 0
+        nemotronNs = 0; embeddingNs = 0; vadNs = 0
         withContext(asrWorker) {
             asr = when (preferences.asrModel) {
                 "t-one" -> TOneAsr(models.directory("tone"))
@@ -150,9 +164,13 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             while (isActive) {
                 delay(250)
                 onChanged()
-                if (latestMs > 0) {
+                if (capturedSamples > 0) {
                     val rtf = metricsSnapshot().rtf
-                    onMetrics("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d".format(rtf, dropped, store.allCaptions().size))
+                    val audioNs = capturedSamples * (1e9 / 16000)
+                    onMetrics(("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d" +
+                        " · ASR: %.2f · Nemotron: %.2f · CAM++: %.2f · VAD: %.2f").format(
+                        rtf, dropped, store.allCaptions().size, asrComputeNs / audioNs,
+                        nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs))
                 }
             }
         }
@@ -267,6 +285,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)
             SpeakerMode.FULL -> {
+                val start = System.nanoTime()
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
                 catch (failure: Exception) {
                     logFailure("Pipeline.full", failure)
@@ -275,7 +294,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     onStatus("Только текст · FULL остановлен")
                     onError("FULL недоступен на этом устройстве. Включён режим «Только текст». Можно выбрать LITE.")
                     return
-                }
+                } finally { nemotronNs += System.nanoTime() - start }
                 val mapped = raw.map { it.copy(sessionSpeakerId = registry.resolve(it.sessionSpeakerId)) }
                 currentFullSpeakers.addAll(mapped.map { it.sessionSpeakerId })
                 synchronized(lock) { activities.addAll(mapped); trimActivities(chunk.endMs) }
@@ -308,7 +327,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val vector: FloatArray
         val verifiedContact: String?
         try {
-            speechFraction = speechGate?.speechFraction(window) ?: 0f
+            speechFraction = measuredVad(window)
             if (speechFraction < .7f || window.size / 16 * speechFraction < 1500) {
                 rejectLiteWindow(clearWindow = false); return
             }
@@ -316,7 +335,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             if (!quality.evaluate(audio, listOf(SpeechSpan(audio.startMs, audio.endMs))).usableForProfile) {
                 rejectLiteWindow(clearWindow = true); return
             }
-            vector = embedding?.extract(window) ?: return
+            vector = measuredEmbedding(window) ?: return
             val check = checkLiteSubwindows(window, vector)
             if (!check.first) {
                 vector.fill(0f); rejectLiteWindow(clearWindow = true); return
@@ -384,17 +403,17 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     /** Overlapping subwindows are a consistency veto, never independent observations for matcher stability. */
     private fun checkLiteSubwindows(pcm: FloatArray, whole: FloatArray): Pair<Boolean, String?> {
         val engine = embedding ?: return false to null
-        val vad = speechGate ?: return false to null
+        if (speechGate == null) return false to null
         val firstPcm = pcm.copyOfRange(0, 24_000)
         val lastPcm = pcm.copyOfRange(pcm.size - 24_000, pcm.size)
         var first: FloatArray? = null
         var last: FloatArray? = null
         try {
-            val firstSpeech = vad.speechFraction(firstPcm)
-            val lastSpeech = vad.speechFraction(lastPcm)
+            val firstSpeech = measuredVad(firstPcm)
+            val lastSpeech = measuredVad(lastPcm)
             if (firstSpeech < .8f || lastSpeech < .8f) return false to null
-            val firstVector = engine.extract(firstPcm).also { first = it }
-            val lastVector = engine.extract(lastPcm).also { last = it }
+            val firstVector = measuredEmbedding(firstPcm)?.also { first = it } ?: return false to null
+            val lastVector = measuredEmbedding(lastPcm)?.also { last = it } ?: return false to null
             if (cosine(firstVector, lastVector) < .90 || cosine(firstVector, whole) < .90 || cosine(lastVector, whole) < .90) return false to null
             val strict = MatchThresholds(ordinarySimilarity = .80f, ordinaryMargin = .16f,
                 excludedSimilarity = .90f, excludedMargin = .22f,
@@ -501,13 +520,13 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             val vector: FloatArray
             val speechFraction: Float
             try {
-                speechFraction = speechGate?.speechFraction(pcm) ?: 0f
+                speechFraction = measuredVad(pcm)
                 if (speechFraction < .8f) { revokeFullAutomatic(id, start); matchers[id]?.reset(); continue }
                 val audio = AudioChunk(sessionId, start * 16, 16000, pcm)
                 if (!quality.evaluate(audio, listOf(SpeechSpan(audio.startMs, audio.endMs))).usableForProfile) {
                     revokeFullAutomatic(id, start); matchers[id]?.reset(); continue
                 }
-                vector = embedding?.extract(pcm) ?: continue
+                vector = measuredEmbedding(pcm) ?: continue
             } finally { pcm.fill(0f) }
             val match = try {
                 matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
