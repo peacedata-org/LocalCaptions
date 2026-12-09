@@ -8,6 +8,7 @@
 Audio and hypotheses stay in gitignored eval-data/. See docs/evaluation.md.
 """
 import argparse
+import array
 import hashlib
 import json
 import re
@@ -27,6 +28,20 @@ TEST = "org.localcaptions.ml.AsrEvalBenchmark"
 
 
 # ---------- prep ----------
+
+def pcm16(wav):
+    """Golos farfield is IEEE-float WAV; the device reader takes mono PCM16 16 kHz only. Convert, keep others as-is."""
+    if wav[20:22] != b"\x03\x00":
+        return wav
+    data = wav.index(b"data") + 8
+    floats = array.array("f", wav[data:data + int.from_bytes(wav[data - 4:data], "little")])
+    pcm = array.array("h", (max(-32768, min(32767, round(x * 32767))) for x in floats)).tobytes()
+    header = (b"RIFF" + (36 + len(pcm)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little")
+              + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16000).to_bytes(4, "little")
+              + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+              + b"data" + len(pcm).to_bytes(4, "little"))
+    return header + pcm
+
 
 def prep(args):
     tar_path = Path(args.tar)
@@ -51,7 +66,7 @@ def prep(args):
                 continue
             domain, row = hit
             name = f"{domain}-{row['id']}.wav"
-            (out / name).write_bytes(tar.extractfile(member).read())
+            (out / name).write_bytes(pcm16(tar.extractfile(member).read()))
             refs.append({"id": name, "domain": domain, "text": row["text"], "duration": row["duration"]})
     refs.sort(key=lambda r: r["id"])
     with (out / "refs.jsonl").open("w") as f:
