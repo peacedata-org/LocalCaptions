@@ -2,6 +2,11 @@
 
 «Рядом»: offline Android live captions for Russian speech, aimed at people with hearing loss. Kotlin/Compose, Android 14+, ARM64. No network permission, no server. Models ship inside the APK. User-facing text and README are in Russian.
 
+## Goals
+
+- **Minimize code quantity.** Prefer deleting code to adding it. Each change should leave the codebase smaller or justify its growth; no speculative abstraction, no dead code, no duplicate helpers.
+- **`core/` is shared with a future desktop app.** It must stay pure Kotlin/JVM: no `android.*`, no Compose, no Android clocks or logs (inject them). Move platform-independent logic (pipeline decisions, speaker tracking, caption assembly, scoring) into `core/`; keep `app/` a thin Android shell (audio I/O, native engines, storage, UI).
+
 ## Layout
 
 - `core/`: pure Kotlin logic and contracts (unit-tested on the JVM). Put testable logic here.
@@ -46,6 +51,6 @@ Results go to `eval-data/results/` and the printed Δ compares with the previous
 ## Rules
 
 - Privacy: never commit user audio, transcripts, voice profiles or device diagnostics. `eval-data/` and `artifacts/` are gitignored; only public corpora (Golos) go in `eval-data/`.
-- Keep it simple: small single-purpose classes, no speculative abstraction, logic in `core/` when it doesn't need Android.
+- Keep it simple: small single-purpose classes, plain functions over frameworks.
 - Do not add the INTERNET permission or any cloud dependency.
 - Credit third-party data and models (licenses in `third_party/`, Golos in `docs/evaluation.md`).
