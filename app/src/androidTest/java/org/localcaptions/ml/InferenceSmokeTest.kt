@@ -76,14 +76,18 @@ class InferenceSmokeTest {
         Log.i("LocalCaptionsSmoke", "CAM++ unit embeddings + Silero speech/silence inference passed")
     }
 
-    @Test fun nemotronGpuStreamsWithBoundedStateAndOverlapFlags() {
+    @Test fun nemotronGpuStreamsWithBoundedStateAndOverlapFlags() = nemotronStreams("nemotron", 0)
+
+    @Test fun nemotronInt8StreamsWithBoundedStateAndOverlapFlags() = nemotronStreams("nemotron-int8", 2)
+
+    private fun nemotronStreams(modelId: String, cpuThreads: Int) {
         val models = ModelRepository(context)
         models.installBundled()
-        assertTrue(models.verify("nemotron"))
+        assertTrue(models.verify(modelId))
         val (_, samples8k) = reference()
         val samples = upsampleFixture(samples8k)
         val started = System.nanoTime()
-        NemotronFullDiarizer(models.directory("nemotron")).use { engine ->
+        NemotronFullDiarizer(models.directory(modelId), cpuThreads).use { engine ->
             engine.start("full-smoke")
             val activities = mutableListOf<org.localcaptions.core.SpeakerActivity>()
             for (start in samples.indices step 1600) {
@@ -100,7 +104,7 @@ class InferenceSmokeTest {
             val next = engine.acceptAudio(AudioChunk("full-smoke", 0, 16000, samples)) + engine.flush()
             assertTrue(next.none { it.sessionSpeakerId in oldIds })
         }
-        Log.i("LocalCaptionsSmoke", "Nemotron FP32 GPU two streaming epochs passed in ${(System.nanoTime()-started)/1e6} ms")
+        Log.i("LocalCaptionsSmoke", "$modelId two streaming epochs passed in ${(System.nanoTime()-started)/1e6} ms")
     }
 
     private fun upsampleFixture(samples: FloatArray) = FloatArray(samples.size * 2) { index ->

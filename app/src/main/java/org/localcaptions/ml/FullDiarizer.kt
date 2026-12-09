@@ -20,15 +20,16 @@ interface FullDiarizer : AutoCloseable {
 
 /**
  * Real eight-speaker streaming Nemotron with AOSC cache + FIFO. Compile and use on one worker thread.
- * FP32 GPU compilation is required; unsupported GPUs throw a clear error for the UI's LITE/text fallback.
+ * FP32 GPU remains the default; cpuThreads > 0 selects the experimental INT8 CPU graphs.
+ * Compilation failure throws a clear error for the UI's LITE/text fallback.
  */
-class NemotronFullDiarizer(private val modelDir: File) : FullDiarizer {
+class NemotronFullDiarizer(private val modelDir: File, cpuThreads: Int = 0) : FullDiarizer {
     private val environment = Environment.create()
     private val engine = try {
-        LiteRtEngine(environment, modelDir, precision = LiteRtEngine.Precision.FP32)
+        LiteRtEngine(environment, modelDir, precision = LiteRtEngine.Precision.FP32, cpuThreads = cpuThreads)
     } catch (failure: Throwable) {
         environment.close()
-        throw IllegalStateException("Nemotron FULL не запустился на GPU. Выберите LITE или «Только текст».", failure)
+        throw IllegalStateException("Nemotron FULL не запустился. Выберите LITE или «Только текст».", failure)
     }
     private var diarizer: Nemotron3Diarizer? = null
     private var sessionId = ""

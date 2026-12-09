@@ -24,7 +24,7 @@ class ModelRepository(private val context: Context) {
     }
 
     fun directory(id: String): File {
-        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }
+        require(id in setOf("tone", "campplus", "nemotron", "nemotron-int8", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }
         return File(context.noBackupFilesDir, "models/$id")
     }
 
