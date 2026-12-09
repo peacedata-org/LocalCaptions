@@ -19,7 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "eval-data"
-DEVICE_BASE = "/sdcard/Android/data/org.localcaptions/files/eval"
+PACKAGE = "org.localcaptions"
+# App-internal storage: files adb-pushed into /sdcard/Android/data are not readable by the app (EACCES).
+DEVICE_BASE = f"/data/user/0/{PACKAGE}/files/eval"
 RUNNER = "org.localcaptions.test/androidx.test.runner.AndroidJUnitRunner"
 TEST = "org.localcaptions.ml.AsrEvalBenchmark"
 
@@ -36,6 +38,7 @@ def prep(args):
         for domain in quotas:
             member = tar.getmember(f"test/{domain}/manifest.jsonl")
             rows = [json.loads(line) for line in tar.extractfile(member).read().decode().splitlines() if line.strip()]
+            rows = [r for r in rows if r["text"].strip()]  # a few clips have empty references (noise only)
             # Deterministic, content-independent sample: order by hash of the clip id.
             rows.sort(key=lambda r: hashlib.sha256(r["id"].encode()).hexdigest())
             limit = quotas[domain]
@@ -66,27 +69,46 @@ def adb(serial, *cmd, **kw):
     return subprocess.run(base + list(cmd), check=True, text=True, **kw)
 
 
+def app_shell(serial, script, **kw):
+    return adb(serial, "exec-out", "run-as", PACKAGE, "sh", "-c", script, **kw)
+
+
+def push_files(serial, files, remote):
+    """Stream files into app-internal storage as the app user (tar over adb exec-in)."""
+    files = list(files)
+    for i in range(0, len(files), 200):
+        batch = files[i:i + 200]
+        tar = subprocess.run(["tar", "-c", "-C", str(batch[0].parent), *[f.name for f in batch]], check=True, capture_output=True).stdout
+        base = ["adb"] + (["-s", serial] if serial else [])
+        subprocess.run(base + ["exec-in", "run-as", PACKAGE, "sh", "-c", f"mkdir -p {remote} && tar -x -C {remote}"], input=tar, check=True)
+
+
+def pull_file(serial, remote, local):
+    local.write_bytes(adb_bytes(serial, "exec-out", "run-as", PACKAGE, "cat", remote))
+
+
+def adb_bytes(serial, *cmd):
+    return subprocess.run(["adb"] + (["-s", serial] if serial else []) + list(cmd), check=True, capture_output=True).stdout
+
+
 def run(args):
     local = DATA / args.set
     remote = f"{DEVICE_BASE}/{args.set}"
     names = (local / "list.txt").read_text().split()
-    have = adb(args.serial, "shell", f"ls {remote} 2>/dev/null || true", capture_output=True).stdout.split()
+    have = app_shell(args.serial, f"ls {remote} 2>/dev/null || true", capture_output=True).stdout.split()
     missing = [n for n in names + ["list.txt"] if n not in have]
     if missing:
         print(f"pushing {len(missing)} files to {remote}")
-        adb(args.serial, "shell", "mkdir", "-p", remote)
-        for i in range(0, len(missing), 200):
-            adb(args.serial, "push", *[str(local / n) for n in missing[i:i + 200]], remote + "/", capture_output=True)
-    adb(args.serial, "push", str(local / "list.txt"), remote + "/", capture_output=True)
+        push_files(args.serial, [local / n for n in missing if n != "list.txt"], remote)
+    push_files(args.serial, [local / "list.txt"], remote)
     model_remote = None
     if args.model_dir:
         if len(args.engine) != 1 or not args.tag:
             sys.exit("--model-dir needs exactly one --engine and a --tag")
         model_remote = f"{DEVICE_BASE}/models/{args.tag}"
         print(f"pushing {args.model_dir} -> {model_remote}")
-        adb(args.serial, "shell", "rm", "-rf", model_remote)
-        adb(args.serial, "shell", "mkdir", "-p", model_remote)
-        adb(args.serial, "push", *[str(f) for f in sorted(Path(args.model_dir).iterdir()) if f.is_file()], model_remote + "/", capture_output=True)
+        app_shell(args.serial, f"rm -rf {model_remote}")
+        push_files(args.serial, [f for f in sorted(Path(args.model_dir).iterdir()) if f.is_file()], model_remote)
     for engine in args.engine:
         tag = args.tag or engine
         print(f"running {tag} ({engine}) on {len(names)} clips ...", flush=True)
@@ -103,7 +125,7 @@ def run(args):
         if "OK (" not in log:
             sys.exit(f"instrumentation failed:\n{log[-3000:]}")
         for name in (f"hyp-{tag}.jsonl", f"summary-{tag}.json"):
-            adb(args.serial, "pull", f"{remote}/{name}", str(local / name), capture_output=True)
+            pull_file(args.serial, f"{remote}/{name}", local / name)
         print(f"  done in {time.time() - started:.0f} s")
         score_one(args.set, tag, label=args.label)
 
