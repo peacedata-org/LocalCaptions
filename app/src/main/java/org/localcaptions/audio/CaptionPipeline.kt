@@ -114,7 +114,14 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 }
                 asr?.flush()?.forEach(::acceptResult)
             } catch (_: CancellationException) { }
-            catch (_: Exception) { onError("Распознавание остановлено. Остановите разговор и начните снова.") }
+            catch (_: Exception) {
+                synchronized(lock) {
+                    active = false
+                    aq.cancel(); sq.cancel()
+                    onError("Распознавание остановлено. Остановите разговор и начните снова.")
+                }
+                try { asr?.close() } finally { asr = null }
+            }
         }
         speakerJob = scope.launch(speakerWorker) {
             try {
@@ -156,9 +163,11 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         if (asrQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
         if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
     }
-    private fun reportDrop() {
+    private fun reportDrop() = synchronized(lock) {
+        if (!active) return@synchronized
         dropped++
         if (dropped == 1 || dropped % 50 == 0) onError("Часть звука пропущена: вычисления не успевают. Попробуйте экономный режим.")
+        Unit
     }
     suspend fun switchMode(mode: SpeakerMode): SpeakerMode {
         onStatus("Переключение режима…")
