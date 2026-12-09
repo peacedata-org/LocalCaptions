@@ -55,7 +55,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             update { it.copy(actualInput = name) }
             if (state.value.listening && previous != name) viewModelScope.launch {
                 operations.withLock {
-                    runCatching { pipeline.resetSpeakerEpoch() }.onFailure { logFailure("VM.resetEpoch", it); error("Определение голосов после смены микрофона недоступно") }
+                    runCatching { pipeline.resetSpeakerEpoch() }.onFailure { logFailure("VM.resetEpoch", it); showError("Определение голосов после смены микрофона недоступно") }
                 }
             }
         }
@@ -64,7 +64,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         capture.onError = { message -> update { it.copy(error = message) } }
         capture.onInterrupted = { message ->
             if (state.value.listening) pause(message)
-            else if (state.value.enrollment?.recording == true) { error(message); stopEnrollment() }
+            else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
         }
         pipeline.onError = { message -> update { it.copy(error = message) } }
         pipeline.onModeChanged = { mode -> preference { it.copy(speakerMode = mode) } }
@@ -85,7 +85,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             summaryRepository.summaries.catch { logFailure("VM.summaries", it)
-                error("Не удалось открыть защищённую историю итогов разговора")
+                showError("Не удалось открыть защищённую историю итогов разговора")
             }.collect { summaries -> update { it.copy(summaries = summaries) } }
         }
         viewModelScope.launch {
@@ -108,7 +108,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
-    fun error(message: String) = update { it.copy(error = message) }
+    fun showError(message: String) = update { it.copy(error = message) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
         onStart = { requestMicrophone { start() } }, onStop = ::stop,
@@ -126,20 +126,20 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             preference { it.copy(saveSummaries = enabled) }
         },
         onDeleteSummary = { id -> viewModelScope.launch { operations.withLock {
-            runCatching { summaryRepository.delete(id) }.onFailure { logFailure("VM.deleteSummary", it); error("Не удалось удалить итог разговора") }
+            runCatching { summaryRepository.delete(id) }.onFailure { logFailure("VM.deleteSummary", it); showError("Не удалось удалить итог разговора") }
         } } },
         onDeleteAllSummaries = { viewModelScope.launch { operations.withLock {
-            runCatching { summaryRepository.deleteAll() }.onFailure { logFailure("VM.deleteAllSummaries", it); error("Не удалось очистить историю итогов") }
+            runCatching { summaryRepository.deleteAll() }.onFailure { logFailure("VM.deleteAllSummaries", it); showError("Не удалось очистить историю итогов") }
         } } },
         onInput = ::selectInput, onRefreshInputs = ::refreshInputs,
         onAsrModel = ::asrModel,
         onSaveContact = { contact -> viewModelScope.launch {
             runCatching { repository.upsert(contact.copy(updatedAt = System.currentTimeMillis())) }
-                .onFailure { logFailure("VM.saveContact", it); error("Не удалось сохранить контакт") }
+                .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
         onDeleteContact = { id -> viewModelScope.launch { operations.withLock {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
-            runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); error("Не удалось удалить контакт") }
+            runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
         } } },
         onStartEnrollment = { id -> requestMicrophone { startEnrollment(id) } },
         onStopEnrollment = ::stopEnrollment,
@@ -150,7 +150,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onRememberSpeaker = { speaker, contact -> rememberSpeaker(speaker, contact) },
         onUndoBinding = { pipeline.undo(); summaryBuffer.undoBinding(); refreshCaptions() },
         onInstallModel = { _ -> installModels() },
-        onCancelInstall = { _ -> error("Модели уже входят в APK. Локальная проверка целостности завершится автоматически.") },
+        onCancelInstall = { _ -> showError("Модели уже входят в APK. Локальная проверка целостности завершится автоматически.") },
         onDismissError = { update { it.copy(error = null) } },
     )
     private fun refreshModels() {
@@ -168,7 +168,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun installModels() { viewModelScope.launch { operations.withLock {
         update { it.copy(busy = true) }
-        runCatching { withContext(Dispatchers.IO) { models.installBundled() } }.onFailure { logFailure("VM.installModels", it); error("Не удалось установить модели") }
+        runCatching { withContext(Dispatchers.IO) { models.installBundled() } }.onFailure { logFailure("VM.installModels", it); showError("Не удалось установить модели") }
         refreshModels(); update { it.copy(busy = false) }
     } } }
     private fun refreshInputs() {
@@ -177,12 +177,12 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun asrModel(id: String) { viewModelScope.launch { operations.withLock {
         if (state.value.listening || state.value.paused) {
-            error("Завершите разговор перед сменой модели распознавания")
+            showError("Завершите разговор перед сменой модели распознавания")
             return@withLock
         }
-        if (id !in setOf("t-one", "gigaam-v4")) { error("Эта модель распознавания недоступна"); return@withLock }
+        if (id !in setOf("t-one", "gigaam-v4")) { showError("Эта модель распознавания недоступна"); return@withLock }
         val catalogId = if (id == "t-one") "tone" else "gigaam-v4"
-        if (!models.isInstalled(catalogId)) { error("Сначала установите и проверьте выбранную модель распознавания"); return@withLock }
+        if (!models.isInstalled(catalogId)) { showError("Сначала установите и проверьте выбранную модель распознавания"); return@withLock }
         settings.update { it.copy(asrModel = id) }
     } } }
     private fun refreshCaptions() {
@@ -262,7 +262,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             "Встроенный микрофон недоступен. Выберите аудиовход явно."
         }
         return if (id != null && capture.inputs().none { it.id == id }) {
-            error("Выбранный микрофон недоступен. Запрошен встроенный микрофон телефона; проверьте фактический вход.")
+            showError("Выбранный микрофон недоступен. Запрошен встроенный микрофон телефона; проверьте фактический вход.")
             checkNotNull(capture.builtInId()) { "Встроенный микрофон недоступен. Выберите аудиовход явно." }
         } else id
     }
@@ -297,7 +297,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (failure: Exception) { logFailure("VM.stop", failure);
                 pipeline.store.clear()
-                error(if (enginesStopped) "Разговор завершён, но итог не сохранён. История предыдущих разговоров доступна."
+                showError(if (enginesStopped) "Разговор завершён, но итог не сохранён. История предыдущих разговоров доступна."
                     else "При завершении записи возникла ошибка. Текст очищен; если микрофон недоступен, перезапустите приложение.")
             } finally {
                 summaryBuffer.clear()
@@ -311,7 +311,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } }
     }
     private fun mode(mode: SpeakerMode) { viewModelScope.launch { operations.withLock {
-        if (state.value.enrollment != null) { error("Сначала завершите запись голосового образца"); return@withLock }
+        if (state.value.enrollment != null) { showError("Сначала завершите запись голосового образца"); return@withLock }
         val old = state.value.preferences.speakerMode
         if (old == mode) return@withLock
         update { it.copy(busy = true, status = "Переключение режима…") }
@@ -326,16 +326,16 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } finally { update { it.copy(busy = false) } }
     } } }
     private fun selectInput(id: Int?) { viewModelScope.launch { operations.withLock {
-        if (state.value.enrollment?.recording == true) { error("Сначала завершите запись образца"); return@withLock }
-        if (id != null && capture.inputs().none { it.id == id }) { error("Микрофон недоступен"); return@withLock }
+        if (state.value.enrollment?.recording == true) { showError("Сначала завершите запись образца"); return@withLock }
+        if (id != null && capture.inputs().none { it.id == id }) { showError("Микрофон недоступен"); return@withLock }
         capture.selectInput(id)
         settings.update { it.copy(preferredInputId = id, preferBuiltInInput = id != null && id == capture.builtInId()) }
         // Requesting a route does not change outputs. Engine epoch resets on the next verified route if needed.
     } } }
     private fun startEnrollment(id: String) { viewModelScope.launch { operations.withLock {
-        if (state.value.listening || state.value.paused || state.value.busy) { error("Завершите разговор перед записью профиля"); return@withLock }
-        if (state.value.enrollment?.recording == true) { error("Сначала остановите текущую запись"); return@withLock }
-        if (contacts.none { it.id == id }) { error("Сначала сохраните контакт"); return@withLock }
+        if (state.value.listening || state.value.paused || state.value.busy) { showError("Завершите разговор перед записью профиля"); return@withLock }
+        if (state.value.enrollment?.recording == true) { showError("Сначала остановите текущую запись"); return@withLock }
+        if (contacts.none { it.id == id }) { showError("Сначала сохраните контакт"); return@withLock }
         update { it.copy(busy = true, error = null) }
         try {
             enrollment?.close()
@@ -351,7 +351,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            recorder.onError = ::error
+            recorder.onError = ::showError
             recorder.start(id)
             val session = "enroll-${java.util.UUID.randomUUID()}".also { enrollmentSession = it }
             check(screenVisible) { "Откройте экран приложения перед записью профиля" }
@@ -362,7 +362,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             enrollment = null
             runCatching { failed?.stop() }.onFailure { logFailure("VM.stopFailedEnrollment", it) }; failed?.close()
             update { it.copy(enrollment = null, signalLevel = 0f) }
-            error("Не удалось начать запись образца. Проверьте микрофон и модели.")
+            showError("Не удалось начать запись образца. Проверьте микрофон и модели.")
         }
         update { it.copy(busy = false) }
     } } }
@@ -374,7 +374,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } }
     }
     private fun saveEnrollment() { viewModelScope.launch { operations.withLock {
-        if (state.value.enrollment?.canSave != true) { error("Нужно больше качественной речи"); return@withLock }
+        if (state.value.enrollment?.canSave != true) { showError("Нужно больше качественной речи"); return@withLock }
         update { it.copy(busy = true) }
         try {
             withContext(Dispatchers.IO) { capture.stop() }
@@ -383,7 +383,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             check(count > 0)
             enrollment?.close(); enrollment = null
             update { it.copy(enrollment = null, status = "Голосовой профиль сохранён · попробуйте новую фразу") }
-        } catch (failure: Exception) { logFailure("VM.saveEnrollment", failure); error("Образец не сохранён. Запишите больше чистой речи одного человека.") }
+        } catch (failure: Exception) { logFailure("VM.saveEnrollment", failure); showError("Образец не сохранён. Запишите больше чистой речи одного человека.") }
         finally { update { it.copy(busy = false) } }
     } } }
     private fun cancelEnrollment() { viewModelScope.launch { operations.withLock { discardEnrollmentLocked() } } }
@@ -397,10 +397,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun testVoice(id: String) { viewModelScope.launch { operations.withLock {
         if (state.value.listening || state.value.paused || state.value.busy || state.value.enrollment?.recording == true) {
-            error("Сначала остановите запись или разговор"); return@withLock
+            showError("Сначала остановите запись или разговор"); return@withLock
         }
         if (profiles.none { it.contactId == id }) {
-            error("У контакта ещё нет голосового профиля. Запишите образец с согласия собеседника."); return@withLock
+            showError("У контакта ещё нет голосового профиля. Запишите образец с согласия собеседника."); return@withLock
         }
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
@@ -441,7 +441,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             val voices = pipeline.rememberSpeaker(speaker, contact)
             repository.saveProfiles(voices, consent = true)
             update { it.copy(status = "Голосовой профиль сохранён с согласия собеседника") }
-        }.onFailure { logFailure("VM.rememberSpeaker", it); error("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
+        }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
     } } }
     private fun pause(message: String?) {
         capture.requestStop()
