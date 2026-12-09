@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<style>
+  .row { display:flex; gap:20px; flex-wrap:wrap; justify-content:center; font-family: var(--font-sans, system-ui); }
+  .cap { text-align:center; font-size:13px; color: var(--muted-foreground, #888); margin-top:8px; max-width:300px }
+  .phone { width:300px; height:620px; border-radius:36px; padding:10px; background:#111; box-shadow:0 6px 24px rgba(0,0,0,.25) }
+  .screen { position:relative; height:100%; border-radius:28px; overflow:hidden; background:#FBFAF7; color:#1B1B1B; display:flex; flex-direction:column }
+  .dark .screen { background:#0E0E0E; color:#F2F2F2 }
+  .top { display:flex; align-items:center; gap:8px; padding:12px 14px 4px; font-size:12px; font-weight:600 }
+  .gear { width:22px; height:22px; display:grid; place-items:center; opacity:.45; font-size:15px }
+  .legend { display:flex; gap:8px; flex-wrap:nowrap; overflow:hidden; white-space:nowrap; opacity:.85 }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:3px; vertical-align:0 }
+  .count { opacity:.5 }
+  .text { flex:1; display:flex; flex-direction:column; justify-content:flex-end; padding:0 14px 18px; font-size:27px; line-height:1.42; letter-spacing:-.005em }
+  .text p { margin:0 }
+  .s { padding:1px 3px; border-radius:5px; -webkit-box-decoration-break:clone; box-decoration-break:clone }
+  .partial { opacity:.45 }
+  .me { color:#7A7A7A } .dark .me { color:#9A9A9A }
+  .text p + p { margin-top:14px }
+  .ime { background:transparent; border:1.5px solid #888 }
+  .old { opacity:.55 }
+  .a { background:#FFD9C4 } .b { background:#CFE2FF } .c { background:#D6EFCF } .e { background:#E6D8FF }
+  .dark .a { background:#5A2E1A } .dark .b { background:#1B3A66 } .dark .c { background:#24452A } .dark .e { background:#41296A }
+  .ia { background:#F08A55 } .ib { background:#5E9BF0 } .ic { background:#6CC066 } .ie { background:#A57DF0 }
+  /* drawer */
+  .drawer { position:absolute; inset:0 64px 0 0; background:#fff; color:#1B1B1B; box-shadow:4px 0 24px rgba(0,0,0,.18); padding:16px 16px; font-size:15px; display:flex; flex-direction:column; gap:4px }
+  .drawer h3 { margin:6px 0 8px; font-size:18px }
+  .item { display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #eee }
+  .item small { display:block; font-size:12px; opacity:.55; font-weight:400 }
+  .sw { width:34px; height:20px; border-radius:10px; background:#2E7D32; position:relative } .sw::after { content:""; position:absolute; right:2px; top:2px; width:16px; height:16px; border-radius:50%; background:#fff }
+  .sw.off { background:#ccc } .sw.off::after { right:auto; left:2px }
+  .btn { margin-top:auto; padding:12px; text-align:center; border-radius:12px; background:#1B1B1B; color:#fff; font-weight:600 }
+  .scrim { position:absolute; inset:0; background:rgba(0,0,0,.25) }
+  .hint { position:absolute; left:50%; bottom:8px; transform:translateX(-50%); font-size:11px; opacity:.35 }
+</style></head><body>
+<div class="row">
+
+  <!-- 1. Listening -->
+  <div>
+    <div class="phone"><div class="screen">
+      <div class="top"><span class="gear">⚙</span>
+        <span class="legend"><span class="count">3 ·</span><span><i class="ime"></i>Я</span><span><i class="ia"></i>Мама</span><span><i class="ib"></i>Папа</span><span><i class="ic"></i>Голос 3</span></span></div>
+      <div class="text">
+        <p><span class="s a old">Ты обедала уже сегодня?</span> <span class="me old">Нет ещё, только чай пила.</span></p>
+        <p><span class="s b">Мы думали съездить на дачу в субботу, если не будет дождя.</span> <span class="me">А кто поведёт?</span>
+        <span class="s c">Я могу отвезти, у меня как раз свободный день.</span>
+        <span class="s a">Отлично, тогда выезжаем часов в десять <span class="partial">и заедем в магазин по дороге</span></span></p>
+      </div>
+    </div></div>
+    <div class="cap"><b>1. Главный экран.</b> Мой голос — серым без подсветки: его видно, но он не спорит с собеседниками. Длинная пауза — новый абзац.</div>
+  </div>
+
+  <!-- 2. Drawer -->
+  <div>
+    <div class="phone"><div class="screen">
+      <div class="top" style="padding-left:80px"><span class="legend"><span class="count">3 ·</span><span><i class="ia"></i>Мама</span><span><i class="ib"></i>Папа</span></span></div>
+      <div class="text"><p>
+        <span class="s c">Я могу отвезти, у меня как раз свободный день.</span>
+        <span class="s a">Отлично, тогда выезжаем часов в десять</span></p></div>
+      <div class="scrim"></div>
+      <div class="drawer">
+        <h3>Рядом</h3>
+        <div class="item"><span>Собеседники<small>Я, Мама, Папа, Голос 3 → назвать</small></span><span>›</span></div>
+        <div class="item"><span>Контакты</span><span>›</span></div>
+        <div class="item"><span>Размер текста<small>27 sp</small></span><span>›</span></div>
+        <div class="item"><span>Различать голоса</span><span class="sw"></span></div>
+        <div class="item"><span>Скрывать исключённых</span><span class="sw off"></span></div>
+        <div class="item"><span>История</span><span>›</span></div>
+        <div class="btn">⏸ Пауза</div>
+      </div>
+    </div></div>
+    <div class="cap"><b>2. Свайп вправо от левого края</b> (или ⚙) — панель настроек. Свайп обратно — снова только текст.</div>
+  </div>
+
+  <!-- 3. Dark -->
+  <div class="dark">
+    <div class="phone"><div class="screen">
+      <div class="top"><span class="gear">⚙</span>
+        <span class="legend"><span class="count">2 ·</span><span><i class="ime"></i>Я</span><span><i class="ie"></i>Голос 2</span></span></div>
+      <div class="text">
+        <p><span class="s e old">Добрый вечер, вам столик на двоих?</span> <span class="me old">Да, у окна, если можно.</span></p>
+        <p><span class="s e">Конечно, проходите. Меню на столе, <span class="partial">напитки сейчас принесу</span></span></p>
+      </div>
+    </div></div>
+    <div class="cap"><b>3. Тёмная тема.</b> Пауза после «у окна» — абзац.</div>
+  </div>
+
+</div>
+</body></html>

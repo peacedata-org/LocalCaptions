@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<style>
+  .row { display:flex; gap:20px; flex-wrap:wrap; justify-content:center; font-family: var(--font-sans, system-ui); }
+  .cap { text-align:center; font-size:13px; color: var(--muted-foreground, #888); margin-top:8px; max-width:300px }
+  .phone { width:300px; height:620px; border-radius:36px; padding:10px; background:#111; box-shadow:0 6px 24px rgba(0,0,0,.25) }
+  .screen { position:relative; height:100%; border-radius:28px; overflow:hidden; background:#FBFAF7; color:#1B1B1B; display:flex; flex-direction:column }
+  .dark .screen { background:#0E0E0E; color:#F2F2F2 }
+  .top { display:flex; align-items:center; gap:8px; padding:12px 14px 4px; font-size:12px; font-weight:600 }
+  .gear { width:22px; height:22px; display:grid; place-items:center; opacity:.45; font-size:15px }
+  .legend { display:flex; gap:8px; flex-wrap:nowrap; overflow:hidden; white-space:nowrap; opacity:.85 }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:3px; vertical-align:0 }
+  .count { opacity:.5 }
+  .text { flex:1; display:flex; flex-direction:column; justify-content:flex-end; padding:0 14px 18px; font-size:27px; line-height:1.42; letter-spacing:-.005em }
+  .text p { margin:0 }
+  .s { padding:1px 3px; border-radius:5px; -webkit-box-decoration-break:clone; box-decoration-break:clone }
+  .partial { opacity:.45 }
+  .me { color:#7A7A7A } .dark .me { color:#9A9A9A }
+  .text p + p { margin-top:14px }
+  .ime { background:transparent; border:1.5px solid #888 }
+  .old { opacity:.55 }
+  .a { background:#FFD9C4 } .b { background:#CFE2FF } .c { background:#D6EFCF } .e { background:#E6D8FF }
+  .dark .a { background:#5A2E1A } .dark .b { background:#1B3A66 } .dark .c { background:#24452A } .dark .e { background:#41296A }
+  .ia { background:#F08A55 } .ib { background:#5E9BF0 } .ic { background:#6CC066 } .ie { background:#A57DF0 }
+  /* drawer */
+  .drawer { position:absolute; inset:0 64px 0 0; background:#fff; color:#1B1B1B; box-shadow:4px 0 24px rgba(0,0,0,.18); padding:16px 16px; font-size:15px; display:flex; flex-direction:column; gap:4px }
+  .drawer h3 { margin:6px 0 8px; font-size:18px }
+  .item { display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #eee }
+  .item small { display:block; font-size:12px; opacity:.55; font-weight:400 }
+  .sw { width:34px; height:20px; border-radius:10px; background:#2E7D32; position:relative } .sw::after { content:""; position:absolute; right:2px; top:2px; width:16px; height:16px; border-radius:50%; background:#fff }
+  .sw.off { background:#ccc } .sw.off::after { right:auto; left:2px }
+  .btn { margin-top:auto; padding:12px; text-align:center; border-radius:12px; background:#1B1B1B; color:#fff; font-weight:600 }
+  .scrim { position:absolute; inset:0; background:rgba(0,0,0,.25) }
+  .hint { position:absolute; left:50%; bottom:8px; transform:translateX(-50%); font-size:11px; opacity:.35 }
+
+  .sheet { position:absolute; left:0; right:0; bottom:0; background:#fff; color:#1B1B1B; border-radius:22px 22px 0 0; padding:10px 16px 18px; box-shadow:0 -6px 24px rgba(0,0,0,.18); font-size:14px }
+  .grab { width:36px; height:4px; border-radius:2px; background:#ccc; margin:0 auto 10px }
+  .sh { display:flex; align-items:center; gap:8px; font-size:17px; font-weight:700 }
+  .sub { font-size:12px; opacity:.55; margin:2px 0 10px 20px }
+  .field { border:1.5px solid #2E7D32; border-radius:10px; padding:9px 10px; font-size:15px; margin:4px 0 2px }
+  .lbl { font-size:12px; font-weight:700; opacity:.6; margin-top:12px; text-transform:uppercase; letter-spacing:.03em }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px }
+  .chip { padding:6px 10px; border-radius:999px; background:#F0EEE8; font-size:13px }
+  .chk { display:flex; gap:8px; align-items:flex-start; margin-top:12px; font-size:13px }
+  .box { width:16px; height:16px; border:1.5px solid #999; border-radius:4px; flex:none; margin-top:1px }
+  .go { margin-top:12px; padding:11px; text-align:center; border-radius:12px; background:#1B1B1B; color:#fff; font-weight:600 }
+  .tapped { outline:2px solid #1B1B1B; outline-offset:1px; border-radius:6px }
+  .lg { text-decoration:underline dotted; text-underline-offset:3px }
+</style></head><body>
+<div class="row">
+  <div>
+    <div class="phone"><div class="screen">
+      <div class="top"><span class="gear">⚙</span>
+        <span class="legend"><span class="count">2 ·</span><span><i class="ime"></i>Я</span><span class="lg"><i class="ib"></i>Мужской низкий</span><span class="lg"><i class="ic"></i>Женский</span></span></div>
+      <div class="text">
+        <p><span class="me old">Здравствуйте, я записана на десять.</span> <span class="s c old">Да, проходите, доктор вас ждёт.</span></p>
+        <p><span class="s b">Садитесь. На что жалуетесь?</span> <span class="me">Третий день болит горло и температура.</span>
+        <span class="s b">Откройте рот, посмотрим. <span class="partial">Так, горло красное</span></span></p>
+      </div>
+    </div></div>
+    <div class="cap"><b>1. Незнакомые голоса.</b> Вместо «Голос 3» — описание: пол и высота голоса («Мужской низкий», «Женский высокий», «Детский»). Если неуверенно — просто «Низкий голос».</div>
+  </div>
+
+  <div>
+    <div class="phone"><div class="screen">
+      <div class="top"><span class="gear">⚙</span>
+        <span class="legend"><span class="count">2 ·</span><span><i class="ime"></i>Я</span><span class="lg tapped"><i class="ib"></i>Мужской низкий</span><span><i class="ic"></i>Женский</span></span></div>
+      <div class="text">
+        <p><span class="s b">Садитесь. На что жалуетесь?</span> <span class="me">Третий день болит горло.</span></p>
+      </div>
+      <div class="scrim" style="background:rgba(0,0,0,.18)"></div>
+      <div class="sheet">
+        <div class="grab"></div>
+        <div class="sh"><i style="width:12px;height:12px;border-radius:50%;display:inline-block" class="ib"></i>Мужской низкий</div>
+        <div class="sub">говорит 1 мин 10 с в этом разговоре</div>
+        <div class="lbl">Назвать в этом разговоре</div>
+        <div class="field">Врач</div>
+        <div style="font-size:12px;opacity:.55">Имя исчезнет после разговора, голос не сохраняется.</div>
+        <div class="lbl">Или это кто-то из контактов</div>
+        <div class="chips"><span class="chip">Мама</span><span class="chip">Папа</span><span class="chip">Сестра</span><span class="chip">＋ Новый контакт</span></div>
+        <div class="chk"><span class="box"></span><span>Запомнить голос, чтобы узнавать в следующий раз<br><span style="opacity:.55">только с согласия человека · нужно ~20 с его речи</span></span></div>
+        <div class="go">Готово</div>
+      </div>
+    </div></div>
+    <div class="cap"><b>2. Тап по голосу</b> (в строке сверху или по его фразе): дать имя только на этот разговор — у врача; или привязать к контакту и при желании запомнить голос — для родных.</div>
+  </div>
+</div>
+</body></html>
