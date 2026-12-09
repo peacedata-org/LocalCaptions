@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.DEBUG) model.debugInputWav = intent.getStringExtra("debugInputWav")
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
             val dark = when (state.preferences.theme) {
