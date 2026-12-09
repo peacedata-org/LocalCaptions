@@ -168,7 +168,8 @@ def score_one(set_name, engine, label=None):
         rw, hw = normalize(r["text"]), normalize(h["text"])
         rc, hc = " ".join(rw), " ".join(hw)
         we, ce = edits(rw, hw), edits(rc, hc)
-        for g in ("all", r["domain"]):
+        # Golos spells numbers out; GigaAM writes digits. "nodigits" scores only clips without that format mismatch.
+        for g in ("all", r["domain"]) + (() if any(c.isdigit() for c in hc) else ("nodigits",)):
             s = groups.setdefault(g, {"clips": 0, "words": 0, "wordErrors": 0, "chars": 0, "charErrors": 0, "empty": 0, "digits": 0})
             s["clips"] += 1; s["words"] += len(rw); s["wordErrors"] += we
             s["chars"] += len(rc); s["charErrors"] += ce
