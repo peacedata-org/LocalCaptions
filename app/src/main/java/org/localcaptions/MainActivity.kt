@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
     private var pendingMicrophone: (() -> Unit)? = null
     private val request = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val pending = pendingMicrophone; pendingMicrophone = null
-        if (granted) pending?.invoke() else model.error("Без разрешения на микрофон субтитры не смогут услышать речь. Разрешение запрашивается только для записи.")
+        if (granted) pending?.invoke() else model.showError("Без разрешения на микрофон субтитры не смогут услышать речь. Разрешение запрашивается только для записи.")
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -13,6 +13,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.EnrollmentIssue
 import org.localcaptions.core.EnrollmentQualityEvaluator
@@ -73,7 +74,7 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
                     is Command.Pcm -> try {
                         if (recording) process(command.chunk)
                     } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { abort("Не удалось проверить запись голоса. Повторите запись в тихом месте.") }
+                    catch (failure: Exception) { logFailure("Enrollment.process", failure); abort("Не удалось проверить запись голоса. Повторите запись в тихом месте.") }
                     finally { command.chunk.pcm.fill(0f) }
                 }
             } finally {
@@ -295,8 +296,8 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
         } finally { vectors.forEach { it.fill(0f) } }
     }
 
-    private fun publish() { state?.let { value -> runCatching { onUpdate(value) } } }
-    private fun notifyError(message: String) { runCatching { onError(message) } }
+    private fun publish() { state?.let { value -> runCatching { onUpdate(value) }.onFailure { logFailure("Enrollment.update", it) } } }
+    private fun notifyError(message: String) { runCatching { onError(message) }.onFailure { logFailure("Enrollment.error", it) } }
 
     private suspend fun <T> onWorker(block: suspend () -> T): T {
         check(!closed.get()) { "Регистрация голоса закрыта" }

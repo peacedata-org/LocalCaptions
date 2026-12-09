@@ -2,6 +2,7 @@ package org.localcaptions.audio
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import org.localcaptions.logFailure
 import org.localcaptions.core.*
 import org.localcaptions.ml.*
 import java.io.Closeable
@@ -27,7 +28,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private var embedding: SherpaEmbedding? = null
     private var speechGate: SileroSpeechGate? = null
     private var full: FullDiarizer? = null
-    private var fullFailed = false
     @Volatile private var currentMode = SpeakerMode.TEXT_ONLY
     val effectiveMode: SpeakerMode get() = currentMode
     private var sessionId = ""
@@ -45,7 +45,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private var lastLiteDecision = 0L
     private var lastLiteEvidenceMs = 0L
     private var liteQuietSinceMs: Long? = null
-    private var litePreviousVector: FloatArray? = null
     private var liteAnchorVector: FloatArray? = null
     private var liteVoiceId: String? = null
     private var liteNext = 0
@@ -114,15 +113,24 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 }
                 asr?.flush()?.forEach(::acceptResult)
             } catch (_: CancellationException) { }
-            catch (_: Exception) { onError("Распознавание остановлено. Остановите разговор и начните снова.") }
+            catch (failure: Exception) {
+                logFailure("Pipeline.asr", failure)
+                synchronized(lock) {
+                    active = false
+                    aq.cancel(); sq.cancel()
+                    onError("Распознавание остановлено. Остановите разговор и начните снова.")
+                }
+                runCatching { asr?.close() }.onFailure { logFailure("Pipeline.closeAsr", it) }; asr = null
+            }
         }
         speakerJob = scope.launch(speakerWorker) {
             try {
                 for (chunk in sq) {
                     val t = System.nanoTime()
                     try { processSpeaker(chunk) }
-                    catch (_: CancellationException) { throw CancellationException() }
-                    catch (_: Exception) {
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        logFailure("Pipeline.speaker", failure)
                         configureSpeaker(SpeakerMode.TEXT_ONLY)
                         onModeChanged(currentMode)
                         onError("Определение голосов остановлено. Включён режим «Только текст»; можно выбрать другой режим.")
@@ -156,9 +164,11 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         if (asrQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
         if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
     }
-    private fun reportDrop() {
+    private fun reportDrop() = synchronized(lock) {
+        if (!active) return@synchronized
         dropped++
         if (dropped == 1 || dropped % 50 == 0) onError("Часть звука пропущена: вычисления не успевают. Попробуйте экономный режим.")
+        Unit
     }
     suspend fun switchMode(mode: SpeakerMode): SpeakerMode {
         onStatus("Переключение режима…")
@@ -169,7 +179,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             } catch (failure: Exception) {
                 // Loading closed the previous GPU first. Restore it explicitly, never report a requested mode as active.
                 try { configureSpeaker(previous) }
-                catch (_: Exception) { configureSpeaker(SpeakerMode.TEXT_ONLY) }
+                catch (failure: Exception) { logFailure("Pipeline.restore", failure); configureSpeaker(SpeakerMode.TEXT_ONLY) }
                 onModeChanged(currentMode)
                 onStatus(if (currentMode == SpeakerMode.TEXT_ONLY) "Только текст · определение голосов недоступно" else "Предыдущий режим восстановлен")
                 onChanged()
@@ -188,13 +198,14 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     suspend fun resetSpeakerEpoch() = withContext(speakerWorker) {
         while (speakerQueue?.tryReceive()?.isSuccess == true) { /* discard pre-route pending speaker audio */ }
         registry.newEpoch()
-        liteWindow.clear(); litePreviousVector?.fill(0f); litePreviousVector = null; liteVoiceId = null
+        liteWindow.clear(); liteVoiceId = null
         liteAnchorVector?.fill(0f); liteAnchorVector = null
         lastLiteDecision = 0; lastLiteEvidenceMs = 0; expectedSpeakerSample = null
         liteQuietSinceMs = null
         matchers.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         try { full?.start(sessionId, latestMs) }
-        catch (_: Exception) {
+        catch (failure: Exception) {
+            logFailure("Pipeline.resetEpoch", failure)
             configureSpeaker(SpeakerMode.TEXT_ONLY)
             onModeChanged(currentMode)
             onError("После смены микрофона FULL не запустился. Включён режим «Только текст».")
@@ -205,8 +216,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         // Close before loading the next engine to avoid double RAM use.
         releaseSpeakerEngines()
         currentMode = SpeakerMode.TEXT_ONLY
-        fullFailed = false
-        liteWindow.clear(); litePreviousVector?.fill(0f); litePreviousVector = null; liteVoiceId = null
+        liteWindow.clear(); liteVoiceId = null
         liteAnchorVector?.fill(0f); liteAnchorVector = null
         lastLiteDecision = 0; lastLiteEvidenceMs = 0
         liteQuietSinceMs = null
@@ -231,15 +241,15 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
     }
     private fun releaseSpeakerEngines() {
-        runCatching { full?.close() }; full = null
-        runCatching { embedding?.close() }; embedding = null
-        runCatching { speechGate?.close() }; speechGate = null
+        runCatching { full?.close() }.onFailure { logFailure("Pipeline.close.full", it) }; full = null
+        runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
+        runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
     }
     private fun processSpeaker(chunk: AudioChunk) {
         val expected = expectedSpeakerSample
         if (expected != null && expected != chunk.startSample) {
             // Never compare engine-local slots across missing audio.
-            registry.newEpoch(); liteWindow.clear(); litePreviousVector?.fill(0f); litePreviousVector = null; liteVoiceId = null; matchers.clear()
+            registry.newEpoch(); liteWindow.clear(); liteVoiceId = null; matchers.clear()
             liteAnchorVector?.fill(0f); liteAnchorVector = null
             lastLiteDecision = 0; lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
             liteQuietSinceMs = null
@@ -250,9 +260,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)
             SpeakerMode.FULL -> {
-                if (fullFailed) return
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
-                catch (_: Exception) {
+                catch (failure: Exception) {
+                    logFailure("Pipeline.full", failure)
                     configureSpeaker(SpeakerMode.TEXT_ONLY)
                     onModeChanged(currentMode)
                     onStatus("Только текст · FULL остановлен")
@@ -277,7 +287,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             if (chunk.endMs - liteQuietSinceMs!! <= 500 && liteWindow.isNotEmpty()) appendLite(chunk)
             else liteWindow.clear()
             if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
-                liteVoiceId = null; litePreviousVector?.fill(0f); litePreviousVector = null
+                liteVoiceId = null
                 liteAnchorVector?.fill(0f); liteAnchorVector = null
             }
             return
@@ -328,8 +338,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 match = null
             }
         }
-        litePreviousVector?.fill(0f)
-        litePreviousVector = vector
+        vector.fill(0f)
         lastLiteEvidenceMs = chunk.endMs
         val activity = SpeakerActivity(id, liteStartMs, chunk.endMs)
         recordLiteVoiceEvidence(id, SpeechSpan(liteStartMs, chunk.endMs))
@@ -534,7 +543,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
 
     /** Caller must obtain explicit consent. Session naming alone never calls this or trains a profile. */
     suspend fun rememberSpeaker(speakerId: String, contactId: String): List<VoiceProfile> = withContext(speakerWorker) {
-        check(active && currentMode == SpeakerMode.FULL && !fullFailed && speakerId in currentFullSpeakers) {
+        check(active && currentMode == SpeakerMode.FULL && speakerId in currentFullSpeakers) {
             "Для сохранения из разговора нужен подтверждённый чистый голос FULL. Запишите образец отдельно в контактах."
         }
         check(contacts.any { it.id == contactId }) { "Контакт уже удалён. Сначала создайте контакт." }
@@ -667,7 +676,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         withContext(asrWorker) { asr?.close(); asr = null }
         withContext(speakerWorker) { releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY }
         synchronized(lock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear(); results.clear(); activities.clear(); firstSeen.clear() }
-        liteWindow.clear(); litePreviousVector?.fill(0f); litePreviousVector = null
+        liteWindow.clear()
         liteAnchorVector?.fill(0f); liteAnchorVector = null
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
         beforeClear()
