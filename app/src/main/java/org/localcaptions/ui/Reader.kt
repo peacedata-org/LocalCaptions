@@ -40,6 +40,7 @@ import org.localcaptions.core.SpeakerMode
 
 private val lightMarkers = listOf(0xFFFFD9C4, 0xFFCFE2FF, 0xFFD6EFCF, 0xFFE6D8FF, 0xFFFFD1E5, 0xFFFFEBAA, 0xFFBFEDE9, 0xFFE8D8C4).map { Color(it) }
 private val darkMarkers = listOf(0xFF5A2E1A, 0xFF1B3A66, 0xFF24452A, 0xFF41296A, 0xFF622B48, 0xFF51471A, 0xFF17494A, 0xFF514032).map { Color(it) }
+private val speakerDots = listOf(0xFFB96A35, 0xFF4076B8, 0xFF51864A, 0xFF865CB9, 0xFFB95783, 0xFF987D25, 0xFF388780, 0xFF987451).map { Color(it) }
 
 private tailrec fun Context.readerActivity(): Activity? = when (this) {
     is Activity -> this
@@ -112,7 +113,8 @@ internal fun CaptionReader(
         val speakers = state.captions.asReversed().filter { it.speakerId != null }.distinctBy { it.speakerId }.asReversed()
         val palette = if (dark) darkMarkers else lightMarkers
         val markers = remember { mutableMapOf<String, Int>() }
-        fun marker(id: String): Color = palette[markers.getOrPut(id) { markers.size % palette.size }]
+        fun markerIndex(id: String): Int = markers.getOrPut(id) { markers.size % palette.size }
+        fun marker(id: String): Color = palette[markerIndex(id)]
         if (state.captions.isEmpty()) markers.clear()
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = openControls, modifier = Modifier.testTag("reader-menu").semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
@@ -125,7 +127,9 @@ internal fun CaptionReader(
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 speakers.forEach { caption ->
                     Row(Modifier.clickable { onSpeaker(caption) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(9.dp).background(if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else marker(requireNotNull(caption.speakerId)), CircleShape))
+                        val dot = if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant
+                            else speakerDots[markerIndex(requireNotNull(caption.speakerId))]
+                        Box(Modifier.size(9.dp).background(dot, CircleShape))
                         Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
