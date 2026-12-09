@@ -42,7 +42,7 @@ python3 tools/asr_eval.py run --host --tag <variant> --model-dir <dir>
 python3 tools/asr_eval.py run --set golos-quick --serial <serial>
 ```
 
-Results go to `eval-data/results/` and the printed Δ compares with the previous run. Quote WER/CER/RTF numbers in the PR. Details: `docs/evaluation.md`.
+Results go to `eval-data/results/` and the printed Δ compares with the previous run. For ASR changes, report WER/CER plus latency, stability and RTF in the PR. Details: `docs/evaluation.md`.
 
 ## Git workflow (mandatory)
 
