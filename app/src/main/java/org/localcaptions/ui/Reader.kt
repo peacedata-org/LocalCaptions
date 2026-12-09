@@ -7,6 +7,8 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -73,6 +75,8 @@ internal fun CaptionReader(
     var controls by rememberSaveable { mutableStateOf(false) }
     var followTail by rememberSaveable { mutableStateOf(true) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
+    val names = remember { mutableStateMapOf<String, String>() }
+    LaunchedEffect(state.listening, state.paused) { if (!state.listening && !state.paused) names.clear() }
     val openControls = { onCloseSpeaker(); controls = true }
     val accessibilityActions = listOf(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
 
@@ -99,6 +103,19 @@ internal fun CaptionReader(
     }) {
         val panelHeight = maxHeight * .45f
         Column(Modifier.fillMaxSize()) {
+        val speakers = state.captions.filter { it.speakerId != null }.distinctBy { it.speakerId }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = openControls, modifier = Modifier.semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
+            Text("${speakers.count { !it.isSelf }} · ", style = MaterialTheme.typography.labelMedium)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                speakers.forEach { caption ->
+                    Row(Modifier.clickable { onSpeaker(caption) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(9.dp).background(if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else Color(caption.color), CircleShape))
+                        Text(if (caption.isSelf) "Я" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
         val foreground = MaterialTheme.colorScheme.onSurface
         val transcript = buildAnnotatedString {
             state.captions.forEachIndexed { index, caption ->
@@ -118,8 +135,8 @@ internal fun CaptionReader(
                 state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
             } ?: openControls() })
         when {
-            speaker != null -> ReaderSpeakerPanel(speaker, state.contacts, actions, Modifier.heightIn(max = panelHeight),
-                onCloseSpeaker, onCreate = { onCreateContact(speaker) })
+            speaker != null -> ReaderSpeakerPanel(speaker, state.contacts, actions, onCloseSpeaker,
+                onName = { name -> speaker.speakerId?.let { names[it] = name } }, onCreate = { onCreateContact(speaker) })
             controls -> ReaderControlsPanel(state, actions, Modifier.heightIn(max = panelHeight),
                 onClose = { controls = false }, onSettings = onSettings, onContacts = onContacts, onHistory = onHistory, onMicrophone = onMicrophone,
                 followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollTo(list.maxValue) }; controls = false })
@@ -182,40 +199,40 @@ private fun PanelHeading(title: String, onClose: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderSpeakerPanel(
-    caption: UiCaption, contacts: List<Contact>, actions: AppActions, modifier: Modifier, onClose: () -> Unit, onCreate: () -> Unit,
+    caption: UiCaption, contacts: List<Contact>, actions: AppActions, onClose: () -> Unit,
+    onName: (String) -> Unit, onCreate: () -> Unit,
 ) {
-    var query by rememberSaveable(caption.speakerId) { mutableStateOf("") }
-    var rememberContact by remember { mutableStateOf<Contact?>(null) }
-    Surface(modifier.fillMaxWidth().testTag("reader-speaker-panel"), tonalElevation = 6.dp, shadowElevation = 6.dp) {
-        Column {
-            PanelHeading("Подписать голос", onClose)
-            LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item {
-                    Text("Имя изменится только в этом разговоре. Голосовой профиль сохраняется отдельно.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(query, { query = it }, label = { Text("Найти контакт") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-                items(contacts.filter { it.name.contains(query, ignoreCase = true) }, key = { it.id }) { contact ->
-                    TextButton(onClick = { caption.speakerId?.let { actions.onBindSpeaker(it, contact.id) }; onClose() }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(contact.name, style = MaterialTheme.typography.titleMedium)
-                            if (contact.type == ContactType.EXCLUDED) Text("Не показывать речь", style = MaterialTheme.typography.bodySmall)
-                        }
+    var name by rememberSaveable(caption.speakerId) { mutableStateOf("") }
+    var consent by rememberSaveable(caption.speakerId) { mutableStateOf(false) }
+    var selected by rememberSaveable(caption.speakerId) { mutableStateOf<String?>(null) }
+    ModalBottomSheet(onDismissRequest = onClose, modifier = Modifier.testTag("reader-speaker-panel")) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(caption.speakerName, style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(name, { name = it; selected = null }, label = { Text("Назвать в этом разговоре") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                items(contacts, key = { it.id }) { contact ->
+                    Row(Modifier.fillMaxWidth().clickable { selected = contact.id; name = contact.name }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected == contact.id, onClick = { selected = contact.id; name = contact.name })
+                        Text(contact.name)
                     }
-                    if (!caption.overlap) TextButton(onClick = { rememberContact = contact }, modifier = Modifier.fillMaxWidth()) { Text("Дополнить образцы: ${contact.name}") }
                 }
-                item { OutlinedButton(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("Создать контакт и назначить имя") } }
-                item { TextButton(onClick = { caption.speakerId?.let { actions.onBindSpeaker(it, null) }; onClose() }, modifier = Modifier.fillMaxWidth()) { Text("Снять привязку имени") } }
-                if (contacts.isEmpty()) item { Text("Контактов пока нет", style = MaterialTheme.typography.bodyMedium) }
             }
+            TextButton(onClick = onCreate) { Text("+ Новый контакт") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(consent, { consent = it }, enabled = selected != null && !caption.overlap)
+                Text("Запомнить голос · только с согласия человека")
+            }
+            Button(onClick = {
+                caption.speakerId?.let { id ->
+                    actions.onBindSpeaker(id, selected)
+                    if (selected == null) onName(name.trim()) else onName(name)
+                    if (consent && !caption.overlap) selected?.let { actions.onRememberSpeaker(id, it) }
+                }
+                onClose()
+            }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Сохранить") }
         }
-    }
-    rememberContact?.let { contact ->
-        AlertDialog(onDismissRequest = { rememberContact = null }, title = { Text("Дополнить профиль ${contact.name}?") },
-            text = { Text("Подтверждаю согласие собеседника на сохранение голосового профиля. Подойдут только достаточные чистые фрагменты его речи; смешанная речь не сохраняется.") },
-            confirmButton = { TextButton(onClick = { caption.speakerId?.let { actions.onRememberSpeaker(it, contact.id) }; rememberContact = null; onClose() }) { Text("Есть согласие · сохранить") } },
-            dismissButton = { TextButton(onClick = { rememberContact = null }) { Text("Отмена") } })
     }
 }
