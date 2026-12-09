@@ -3,6 +3,7 @@
 import argparse
 import array
 import hashlib
+from itertools import combinations
 import json
 import random
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'eval-data/speaker'
 SOURCES = 'https://huggingface.co/datasets/acidcoma/ru_librispeech_for_speaker_separation/resolve/1f6df76a79efc4192be4f4f56f0d37b9aaae66b8/test/test_single_sources.tar.gz'
 SHA256 = {
+    'redimnet2-plus.onnx': '06e28a36296921f6bef9eb9bbfa7c56db4322f07cb2b8bc6fc94d136f4a4ee7f',
     'sources.tar.gz': '2d3663e1f712cba3c75af93a6f50e955f3e753a5bffec0dee6da3de732490cd7',
     'sherpa-jvm.jar': 'ad69b6a54462ba3671782617b11d35975c8d6b7c84ae11765e3a06dd0c56c0e5',
     'sherpa-native.jar': '42330fbcfe4f771386545397ebf8a8dd2176ff913a254331226c01ad87982e17',
@@ -97,14 +99,25 @@ def summarize(rows):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', default='LITE')
+    parser.add_argument('--model', choices=('campplus', 'redimnet'), default='campplus')
+    parser.add_argument('--thresholds', nargs=8, type=float)
     args = parser.parse_args()
     prepare()
-    run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval'], cwd=ROOT, check=True,
+    if args.model == 'redimnet':
+        download('https://huggingface.co/chrissmartin/redimnet2-plus-onnx/resolve/e533039c919eac686e5634b65902895215fc4803/redimnet2-plus.onnx', 'redimnet2-plus.onnx')
+    config = ','.join([args.model] + [str(t) for t in args.thresholds or []])
+    run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval', '-Pkotlin.compiler.execution.strategy=in-process', '-PspeakerArgs=' + config], cwd=ROOT, check=True,
                          text=True, stdout=subprocess.PIPE)
-    print(run.stdout)
     rows = []
+    windows = []
+    size = None
     for line in run.stdout.splitlines():
-        if line.startswith('SPEAKER\t'):
+        if line.startswith('MODEL\t'):
+            size = int(line.split('\t')[2])
+        elif line.startswith('PAIR\t'):
+            _, session, speaker, cpu_ms, vector = line.split('\t')
+            windows.append((int(session.rsplit('-', 1)[1]), speaker, float(cpu_ms), list(map(float, vector.split(',')))))
+        elif line.startswith('SPEAKER\t'):
             _, session, total, correct, wrong, plain, labels, latencies, both_a, reused_a = line.split('\t')
             rows.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
                              labels_per_speaker=list(map(int, labels.split(','))), first_label_ms=list(map(int, latencies.split(','))),
@@ -112,7 +125,19 @@ if __name__ == '__main__':
     if len(rows) != 8:
         raise RuntimeError('Expected eight conversation results')
     summary = {'all': summarize(rows), 'near': summarize(rows[::2]), 'simulated_far': summarize(rows[1::2])}
-    result = dict(label=args.label, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+    for condition, parity in [('near', 0), ('simulated_far', 1)]:
+        subset = [w for w in windows if w[0] % 2 == parity]
+        pairs = [(a[1] == b[1], sum(x*y for x, y in zip(a[3], b[3]))) for a, b in combinations(subset, 2)]
+        same = sum(s for s, _ in pairs)
+        different = len(pairs) - same
+        # Discrete operating point nearest equal false-accept and false-reject rates.
+        fr, fa = min(((sum(s and v < t for s, v in pairs)/same,
+                       sum(not s and v >= t for s, v in pairs)/different) for _, t in pairs),
+                     key=lambda rates: abs(rates[0]-rates[1]))
+        summary[condition].update(eer_pct=50*(fr+fa), same_pairs=same, different_pairs=different,
+                                  mean_cpu_ms=sum(w[2] for w in subset)/len(subset))
+    summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows))
+    result = dict(label=args.label, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                   summary=summary, rows=rows)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     path = DATA / f'result-{stamp}.json'
