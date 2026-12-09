@@ -2,6 +2,7 @@ package org.localcaptions.audio
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import org.localcaptions.logFailure
 import org.localcaptions.core.*
 import org.localcaptions.ml.*
 import java.io.Closeable
@@ -114,13 +115,14 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 }
                 asr?.flush()?.forEach(::acceptResult)
             } catch (_: CancellationException) { }
-            catch (_: Exception) {
+            catch (failure: Exception) {
+                logFailure("Pipeline.asr", failure)
                 synchronized(lock) {
                     active = false
                     aq.cancel(); sq.cancel()
                     onError("Распознавание остановлено. Остановите разговор и начните снова.")
                 }
-                try { asr?.close() } finally { asr = null }
+                runCatching { asr?.close() }.onFailure { logFailure("Pipeline.closeAsr", it) }; asr = null
             }
         }
         speakerJob = scope.launch(speakerWorker) {
@@ -128,8 +130,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 for (chunk in sq) {
                     val t = System.nanoTime()
                     try { processSpeaker(chunk) }
-                    catch (_: CancellationException) { throw CancellationException() }
-                    catch (_: Exception) {
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        logFailure("Pipeline.speaker", failure)
                         configureSpeaker(SpeakerMode.TEXT_ONLY)
                         onModeChanged(currentMode)
                         onError("Определение голосов остановлено. Включён режим «Только текст»; можно выбрать другой режим.")
@@ -178,7 +181,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             } catch (failure: Exception) {
                 // Loading closed the previous GPU first. Restore it explicitly, never report a requested mode as active.
                 try { configureSpeaker(previous) }
-                catch (_: Exception) { configureSpeaker(SpeakerMode.TEXT_ONLY) }
+                catch (failure: Exception) { logFailure("Pipeline.restore", failure); configureSpeaker(SpeakerMode.TEXT_ONLY) }
                 onModeChanged(currentMode)
                 onStatus(if (currentMode == SpeakerMode.TEXT_ONLY) "Только текст · определение голосов недоступно" else "Предыдущий режим восстановлен")
                 onChanged()
@@ -203,7 +206,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         liteQuietSinceMs = null
         matchers.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         try { full?.start(sessionId, latestMs) }
-        catch (_: Exception) {
+        catch (failure: Exception) {
+            logFailure("Pipeline.resetEpoch", failure)
             configureSpeaker(SpeakerMode.TEXT_ONLY)
             onModeChanged(currentMode)
             onError("После смены микрофона FULL не запустился. Включён режим «Только текст».")
@@ -240,9 +244,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
     }
     private fun releaseSpeakerEngines() {
-        runCatching { full?.close() }; full = null
-        runCatching { embedding?.close() }; embedding = null
-        runCatching { speechGate?.close() }; speechGate = null
+        runCatching { full?.close() }.onFailure { logFailure("Pipeline.close.full", it) }; full = null
+        runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
+        runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
     }
     private fun processSpeaker(chunk: AudioChunk) {
         val expected = expectedSpeakerSample
@@ -261,7 +265,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             SpeakerMode.FULL -> {
                 if (fullFailed) return
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
-                catch (_: Exception) {
+                catch (failure: Exception) {
+                    logFailure("Pipeline.full", failure)
                     configureSpeaker(SpeakerMode.TEXT_ONLY)
                     onModeChanged(currentMode)
                     onStatus("Только текст · FULL остановлен")
