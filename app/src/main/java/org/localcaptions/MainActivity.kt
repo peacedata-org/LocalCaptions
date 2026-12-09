@@ -20,6 +20,15 @@ class MainActivity : ComponentActivity() {
     private var pendingMicrophone: (() -> Unit)? = null
     private var resumed by mutableStateOf(false)
     private var requestedAutomatically = false
+    private var pendingBluetooth: (() -> Unit)? = null
+    private val requestBluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val pending = pendingBluetooth; pendingBluetooth = null
+        if (granted) pending?.invoke() else model.showError("Без разрешения на подключение Bluetooth нельзя использовать микрофон гарнитуры.")
+    }
+    private fun withBluetoothPermission(action: () -> Unit) {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) action()
+        else { pendingBluetooth = action; requestBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+    }
     private val request = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val pending = pendingMicrophone; pendingMicrophone = null
         if (granted) pending?.invoke() else model.showError("Без разрешения на микрофон субтитры не смогут услышать речь. Разрешение запрашивается только для записи.")
@@ -50,7 +59,10 @@ class MainActivity : ComponentActivity() {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
             }
-            CaptionsApp(state, actions, resumed = resumed, onAutoStart = {
+            CaptionsApp(state, actions.copy(onInput = { id ->
+                if (state.inputs.any { it.id == id && it.bluetooth }) withBluetoothPermission { actions.onInput(id) }
+                else actions.onInput(id)
+            }), resumed = resumed, onAutoStart = {
                 when {
                     BuildConfig.DEBUG && model.debugInputWav != null -> model.autoStart()
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> model.autoStart()
