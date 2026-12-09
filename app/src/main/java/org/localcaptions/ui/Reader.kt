@@ -7,7 +7,10 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -65,7 +68,7 @@ internal fun CaptionReader(
     onCloseSpeaker: () -> Unit, onCreateContact: (UiCaption) -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
 ) {
-    val list = rememberLazyListState()
+    val list = rememberScrollState()
     val scope = rememberCoroutineScope()
     var controls by rememberSaveable { mutableStateOf(false) }
     var followTail by rememberSaveable { mutableStateOf(true) }
@@ -86,8 +89,8 @@ internal fun CaptionReader(
             if (!scrolling && !more) followTail = true
         }
     }
-    LaunchedEffect(state.captions.size, state.captions.lastOrNull()?.text, followTail, controls, speaker?.speakerId) {
-        if (followTail && state.captions.isNotEmpty()) list.scrollToItem(state.captions.size)
+    LaunchedEffect(state.captions.size, state.captions.lastOrNull()?.text, followTail, list.maxValue) {
+        if (followTail && state.captions.isNotEmpty()) list.scrollTo(list.maxValue)
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().imePadding().testTag("caption-reader").semantics {
@@ -96,37 +99,30 @@ internal fun CaptionReader(
     }) {
         val panelHeight = maxHeight * .45f
         Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
-            // Tap detection is cancelled by a scroll; a consumed speaker-button tap never opens this menu.
-            detectTapGestures(onTap = { openControls() })
-        }) {
-            LazyColumn(state = list, modifier = Modifier.fillMaxSize().testTag("reader-transcript"),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(state.captions, key = { it.id }) { caption ->
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(10.dp).background(Color(caption.color), CircleShape))
-                            TextButton(onClick = { controls = false; onSpeaker(caption) }, enabled = caption.speakerId != null && !caption.speakerChange,
-                                contentPadding = PaddingValues(vertical = 8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Text(if (caption.overlap) "Говорят одновременно" else if (caption.speakerChange) caption.speakerName else if (caption.uncertain) "Голос не определён" else caption.speakerName,
-                                    Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Text(caption.text, fontSize = state.preferences.textSizeSp.sp,
-                            lineHeight = (state.preferences.textSizeSp * 1.35f).sp,
-                            modifier = Modifier.fillMaxWidth().testTag("reader-text-${caption.id}").semantics { customActions = accessibilityActions })
-                    }
-                }
-                item(key = "reader-tail") { Spacer(Modifier.height(4.dp)) }
+        val foreground = MaterialTheme.colorScheme.onSurface
+        val transcript = buildAnnotatedString {
+            state.captions.forEachIndexed { index, caption ->
+                if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
+                val recent = (1f - (state.captions.lastIndex - index) * .025f).coerceAtLeast(.65f)
+                val strength = recent * if (caption.isFinal) 1f else .55f
+                pushStringAnnotation("caption", caption.id)
+                withStyle(SpanStyle(color = (if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else foreground).copy(alpha = strength),
+                    background = if (caption.isSelf) Color.Transparent else Color(caption.color).copy(alpha = .25f * strength))) { append(caption.text) }
+                pop()
             }
         }
+        ClickableText(transcript, Modifier.weight(1f).fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
+            .semantics { customActions = accessibilityActions },
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
+            onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
+                state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
+            } ?: openControls() })
         when {
             speaker != null -> ReaderSpeakerPanel(speaker, state.contacts, actions, Modifier.heightIn(max = panelHeight),
                 onCloseSpeaker, onCreate = { onCreateContact(speaker) })
             controls -> ReaderControlsPanel(state, actions, Modifier.heightIn(max = panelHeight),
                 onClose = { controls = false }, onSettings = onSettings, onContacts = onContacts, onHistory = onHistory, onMicrophone = onMicrophone,
-                followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollToItem(state.captions.size) }; controls = false })
+                followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollTo(list.maxValue) }; controls = false })
         }
         }
     }

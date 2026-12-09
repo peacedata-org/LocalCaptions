@@ -17,6 +17,9 @@ data class UiCaption(
     val timeLabel: String = "",
     val color: Long = 0xFF276A62,
     val speakerChange: Boolean = false,
+    val startMs: Long = 0,
+    val endMs: Long = 0,
+    val isSelf: Boolean = false,
 )
 
 data class UiAudioInput(
