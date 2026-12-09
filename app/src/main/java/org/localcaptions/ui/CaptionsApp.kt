@@ -21,6 +21,7 @@ import androidx.activity.compose.BackHandler
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
 import org.localcaptions.core.ThemeMode
+import kotlinx.coroutines.flow.first
 
 private val Teal = Color(0xFF176B61)
 private val LightColors = lightColorScheme(
@@ -53,7 +54,7 @@ private fun hasCompactHeight(): Boolean =
     with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() < 480.dp }
 
 @Composable
-fun CaptionsApp(state: AppUiState, actions: AppActions) {
+fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false, onAutoStart: () -> Unit = {}) {
     val dark = when (state.preferences.theme) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
@@ -73,6 +74,14 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
         val names = remember { mutableStateMapOf<String, String>() }
         val sessionActive = state.listening || state.paused
         val reading = screen == 0
+        val currentState by rememberUpdatedState(state)
+        val autoStart by rememberUpdatedState(onAutoStart)
+        LaunchedEffect(reading, resumed) {
+            if (reading && resumed) {
+                snapshotFlow { !currentState.busy && currentState.enrollment == null }.first { it }
+                autoStart()
+            }
+        }
         ReaderImmersion(reading && !editVisible && !microphoneVisible && state.enrollment == null)
         BackHandler(enabled = screen != 0) { screen = 0 }
         LaunchedEffect(sessionActive) { if (!sessionActive) { bindingSpeaker = null; names.clear() } }
