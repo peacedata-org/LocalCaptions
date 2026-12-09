@@ -200,11 +200,12 @@ def git_rev():
 
 
 def caption_metrics(hyps):
-    """Clip-end proxy and visible suffix rewrites, using actual publication times."""
-    partial, final = [], []
+    """Audio-clock speech-end latency and visible suffix rewrites."""
+    partial, final, first_word = [], [], []
+    unfinished = 0
     rewrites = words = chars = duration = sentences = punct = capital = 0
     for h in hyps:
-        if "events" not in h:
+        if "events" not in h or "speechEndMs" not in h:
             continue
         duration += h["durationMs"]
         previous, finals = {}, []
@@ -222,15 +223,22 @@ def caption_metrics(hyps):
                 sentences += 1
                 punct += bool(re.search(r"[.!?…][\"'»”)]*$", text.strip()))
                 capital += next((c.isupper() for c in text if c.isalpha()), False)
-        if finals:
+        speech_start, speech_end = h.get("speechStartMs"), h.get("speechEndMs")
+        first = next((e for e in h["events"] if normalize(e["text"])), None)
+        if first is not None and speech_start is not None:
+            first_word.append(first["ms"] - speech_start)
+        if not finals or set(previous) - {e["segment"] for e in finals}:
+            unfinished += 1
+        elif speech_end is not None:
             last = finals[-1]
-            final.append(last["ms"] - h["durationMs"])
+            final.append(last["ms"] - speech_end)
             tokens = normalize(last["text"])
             if tokens:
                 first = next((e for e in h["events"] if not e["final"] and e["segment"] == last["segment"]
-                              and normalize(e["text"])[:len(tokens)] == tokens), None)
+                              and len(normalize(e["text"])) >= len(tokens)
+                              and normalize(e["text"])[len(tokens) - 1] == tokens[-1]), None)
                 if first is not None:
-                    partial.append(first["ms"] - h["durationMs"])
+                    partial.append(first["ms"] - speech_end)
     if not duration:
         return {}
     def percentile(values, q):
@@ -239,7 +247,9 @@ def caption_metrics(hyps):
         return sorted(values)[math.ceil(q * len(values)) - 1]
     return {"partialMedianMs": percentile(partial, .5), "partialP90Ms": percentile(partial, .9),
             "finalMedianMs": percentile(final, .5), "finalP90Ms": percentile(final, .9),
-            "partialClips": len(partial), "finalClips": len(final),
+            "partialClips": len(partial), "finalClips": len(final), "unfinishedClips": unfinished,
+            "firstWordMedianMs": percentile(first_word, .5), "firstWordP90Ms": percentile(first_word, .9),
+            "firstWordClips": len(first_word),
             "rewrittenCharsPerSec": round(rewrites * 1000 / duration, 3),
             "rewrittenWords": words, "rewritePercent": round(100 * rewrites / max(chars, 1), 2),
             "terminalPunctuationPercent": round(100 * punct / sentences, 2) if sentences else None,
