@@ -138,13 +138,13 @@ class CaptionPipelineTest {
 
     @Test fun normalPausePreservesVoiceButLongSilenceExpiresContinuity() {
         set("liteVoiceId", "speaker-a")
-        set("litePreviousVector", floatArrayOf(1f, 0f))
+        set("liteAnchorVector", floatArrayOf(1f, 0f))
         set("lastLiteEvidenceMs", 500L)
         call("processLite", AudioChunk("session", 16000, 16000, FloatArray(1600)))
         assertEquals("speaker-a", field("liteVoiceId"))
         call("processLite", AudioChunk("session", 320000, 16000, FloatArray(1600)))
         assertNull(field("liteVoiceId"))
-        assertNull(field("litePreviousVector"))
+        assertNull(field("liteAnchorVector"))
     }
 
     @Suppress("UNCHECKED_CAST")
