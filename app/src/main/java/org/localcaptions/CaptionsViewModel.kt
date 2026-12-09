@@ -44,6 +44,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var lastCapturedSample = 0L
     private var pauseAtMs = 0L
     @Volatile private var screenVisible = false
+    private var manuallyPaused = false
     private val power = app.getSystemService(PowerManager::class.java)
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
         if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
@@ -119,8 +120,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun showError(message: String) = update { it.copy(error = message) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
-        onStart = { if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = ::stop,
-        onPause = { pause(null) },
+        onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },
+        onPause = { manuallyPaused = true; pause(null) },
         onMode = ::mode,
         onTextSize = { size -> preference { it.copy(textSizeSp = size) } },
         onTheme = { theme -> preference { it.copy(theme = theme) } },
@@ -225,8 +226,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         recordSummaryCaptions()
         summaryBuffer.setEnabled(enabled)
     }
-    private fun start() { viewModelScope.launch { operations.withLock {
-        if (state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
+    fun autoStart() { if (!manuallyPaused) start(automatic = true) }
+    private fun start(automatic: Boolean = false) { viewModelScope.launch { operations.withLock {
+        if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
         update { it.copy(busy = true, error = null, status = "Запуск моделей…") }
         try {
             val chosenAsr = state.value.preferences.asrModel
@@ -487,7 +489,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         // Serialized cleanup below can finish later; it cannot start another capture in the background.
         capture.requestStop()
         if (state.value.enrollment?.recording == true) stopEnrollment()
-        if (state.value.listening) pause("Приложение было свёрнуто. Нажмите «Продолжить разговор», когда будете готовы.")
+        if (state.value.listening) pause(null)
     }
     override fun onCleared() {
         power.removeThermalStatusListener(thermalListener)

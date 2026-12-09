@@ -52,7 +52,7 @@ class PreferenceRepository(context: Context) {
         automaticRecognition = p[AUTO] ?: true,
         keepScreenOn = p[SCREEN] ?: true,
         preferredInputId = p[INPUT],
-        asrModel = p[ASR] ?: "t-one",
+        asrModel = p[ASR] ?: AppPreferences().asrModel,
         preferBuiltInInput = p[BUILT_IN] ?: true,
         saveSummaries = p[SUMMARIES] ?: true,
         bluetoothInputAccepted = p[BLUETOOTH] ?: false,

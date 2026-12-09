@@ -9,7 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.view.WindowCompat
 import org.localcaptions.core.ThemeMode
@@ -19,6 +18,8 @@ import org.localcaptions.ui.CaptionsApp
 class MainActivity : ComponentActivity() {
     private val model: CaptionsViewModel by viewModels()
     private var pendingMicrophone: (() -> Unit)? = null
+    private var resumed by mutableStateOf(false)
+    private var requestedAutomatically = false
     private var pendingBluetooth: (() -> Unit)? = null
     private val requestBluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val pending = pendingBluetooth; pendingBluetooth = null
@@ -58,16 +59,23 @@ class MainActivity : ComponentActivity() {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
             }
-            var started by rememberSaveable { mutableStateOf(false) }
-            LaunchedEffect(Unit) {
-                if (!started) { started = true; actions.onStart() }
-            }
             CaptionsApp(state, actions.copy(onInput = { id ->
                 if (state.inputs.any { it.id == id && it.bluetooth }) withBluetoothPermission { actions.onInput(id) }
                 else actions.onInput(id)
-            }))
+            }), resumed = resumed, onAutoStart = {
+                when {
+                    BuildConfig.DEBUG && model.debugInputWav != null -> model.autoStart()
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> model.autoStart()
+                    !requestedAutomatically && pendingMicrophone == null -> {
+                        requestedAutomatically = true
+                        pendingMicrophone = { model.autoStart() }
+                        request.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            })
         }
     }
-    override fun onResume() { super.onResume(); model.onForeground() }
+    override fun onResume() { super.onResume(); model.onForeground(); resumed = true }
+    override fun onPause() { resumed = false; super.onPause() }
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) model.onBackground() }
 }

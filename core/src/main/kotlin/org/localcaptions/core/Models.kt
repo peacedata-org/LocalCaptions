@@ -126,7 +126,7 @@ data class AppPreferences(
     val automaticRecognition: Boolean = true,
     val keepScreenOn: Boolean = true,
     val preferredInputId: Int? = null,
-    val asrModel: String = "t-one",
+    val asrModel: String = "gigaam-v4",
     /** Android device IDs are transient; this policy survives reconnects and distinguishes Auto. */
     val preferBuiltInInput: Boolean = true,
     val saveSummaries: Boolean = true,
