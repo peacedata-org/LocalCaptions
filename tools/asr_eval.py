@@ -10,6 +10,7 @@ Audio and hypotheses stay in gitignored eval-data/. See docs/evaluation.md.
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -66,7 +67,32 @@ def adb(serial, *cmd, **kw):
     return subprocess.run(base + list(cmd), check=True, text=True, **kw)
 
 
+def host(args):
+    if args.serial or args.engine not in (None, ["gigaam-v4"]):
+        sys.exit("--host supports only gigaam-v4, without --serial")
+    tag = args.tag or "gigaam-v4-host"
+    local = DATA / args.set
+    models = Path(args.model_dir).resolve() if args.model_dir else ROOT / "app/src/main/assets/models/gigaam-v4"
+    if not args.model_dir and not (models / "rnnt_dynamic_stream_step.onnx").exists():
+        main = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, text=True).strip()
+        models = Path(main).parent / "app/src/main/assets/models/gigaam-v4"
+    if not models.is_dir() or not (local / "list.txt").is_file():
+        sys.exit("Missing model directory or prepared eval set")
+    # Container paths are fixed so symlinked worktree data and external weights work too.
+    if not re.fullmatch(r"[\w.-]+", tag):
+        sys.exit("Invalid tag")
+    env = dict(os.environ, ASR_EVAL_DATA=str(local.resolve()), ASR_EVAL_MODELS=str(models.resolve()))
+    cli_args = f"/eval-data {tag} /eval-models" + (f" {args.limit}" if args.limit is not None else "")
+    started = time.monotonic()
+    subprocess.run([str(ROOT / "scripts/docker-gradle.sh"), ":eval:run", f"--args={cli_args}"], cwd=ROOT, env=env, check=True)
+    print(f"  host done in {time.monotonic() - started:.0f} s")
+    score_one(args.set, tag, label=args.label)
+
+
 def run(args):
+    if args.host:
+        return host(args)
+    args.engine = args.engine or ["tone", "gigaam-v4"]
     local = DATA / args.set
     remote = f"{DEVICE_BASE}/{args.set}"
     names = (local / "list.txt").read_text().split()
@@ -198,10 +224,11 @@ def main():
     for name, fn in (("run", run), ("score", score)):
         a = sub.add_parser(name); a.set_defaults(fn=fn)
         a.add_argument("--set", default="golos-quick")
-        a.add_argument("--engine", nargs="+", default=["tone", "gigaam-v4"], choices=["tone", "gigaam-v4"])
+        a.add_argument("--engine", nargs="+", default=None if name == "run" else ["tone", "gigaam-v4"], choices=["tone", "gigaam-v4"])
         a.add_argument("--label", help="free-form note stored with the result, e.g. 'int8 encoder'")
         a.add_argument("--tag", help="result name for a variant, e.g. gigaam-v4-int8 (default: engine id)")
         if name == "run":
+            a.add_argument("--host", action="store_true", help="run GigaAM on the PC in Docker (no phone)")
             a.add_argument("--serial", help="adb serial, e.g. 192.168.50.31:43935")
             a.add_argument("--limit", type=int)
             a.add_argument("--model-dir", help="local dir with experimental weights to push and use instead of installed ones")
