@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""ASR quality evaluation on public labelled Russian corpora (Golos test). Standard library only.
+
+  prep   Build a deterministic subset from Golos test.tar into eval-data/<set>/ (WAV + refs.jsonl + list.txt).
+  run    Push the subset to a phone, run AsrEvalBenchmark for an engine, pull hypotheses back.
+  score  Compute WER/CER per domain, store a result file, compare with the previous one.
+
+Audio and hypotheses stay in gitignored eval-data/. See docs/evaluation.md.
+"""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "eval-data"
+DEVICE_BASE = "/sdcard/Android/data/org.localcaptions/files/eval"
+RUNNER = "org.localcaptions.test/androidx.test.runner.AndroidJUnitRunner"
+TEST = "org.localcaptions.ml.AsrEvalBenchmark"
+
+
+# ---------- prep ----------
+
+def prep(args):
+    tar_path = Path(args.tar)
+    quotas = {"crowd": args.crowd, "farfield": args.farfield}
+    out = DATA / args.set
+    out.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path) as tar:
+        manifests = {}
+        for domain in quotas:
+            member = tar.getmember(f"test/{domain}/manifest.jsonl")
+            rows = [json.loads(line) for line in tar.extractfile(member).read().decode().splitlines() if line.strip()]
+            # Deterministic, content-independent sample: order by hash of the clip id.
+            rows.sort(key=lambda r: hashlib.sha256(r["id"].encode()).hexdigest())
+            limit = quotas[domain]
+            manifests[domain] = {r["audio_filepath"]: r for r in (rows if limit < 0 else rows[:limit])}
+        wanted = {f"test/{d}/{p}": (d, r) for d, m in manifests.items() for p, r in m.items()}
+        refs = []
+        for member in tar:  # single sequential pass over the 1.3 GB archive
+            hit = wanted.get(member.name)
+            if not hit or not member.isfile():
+                continue
+            domain, row = hit
+            name = f"{domain}-{row['id']}.wav"
+            (out / name).write_bytes(tar.extractfile(member).read())
+            refs.append({"id": name, "domain": domain, "text": row["text"], "duration": row["duration"]})
+    refs.sort(key=lambda r: r["id"])
+    with (out / "refs.jsonl").open("w") as f:
+        for r in refs:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    (out / "list.txt").write_text("".join(r["id"] + "\n" for r in refs))
+    hours = sum(r["duration"] for r in refs) / 3600
+    print(f"{args.set}: {len(refs)} clips, {hours:.2f} h -> {out}")
+
+
+# ---------- run ----------
+
+def adb(serial, *cmd, **kw):
+    base = ["adb"] + (["-s", serial] if serial else [])
+    return subprocess.run(base + list(cmd), check=True, text=True, **kw)
+
+
+def run(args):
+    local = DATA / args.set
+    remote = f"{DEVICE_BASE}/{args.set}"
+    names = (local / "list.txt").read_text().split()
+    have = adb(args.serial, "shell", f"ls {remote} 2>/dev/null || true", capture_output=True).stdout.split()
+    missing = [n for n in names + ["list.txt"] if n not in have]
+    if missing:
+        print(f"pushing {len(missing)} files to {remote}")
+        adb(args.serial, "shell", "mkdir", "-p", remote)
+        for i in range(0, len(missing), 200):
+            adb(args.serial, "push", *[str(local / n) for n in missing[i:i + 200]], remote + "/", capture_output=True)
+    adb(args.serial, "push", str(local / "list.txt"), remote + "/", capture_output=True)
+    model_remote = None
+    if args.model_dir:
+        if len(args.engine) != 1 or not args.tag:
+            sys.exit("--model-dir needs exactly one --engine and a --tag")
+        model_remote = f"{DEVICE_BASE}/models/{args.tag}"
+        print(f"pushing {args.model_dir} -> {model_remote}")
+        adb(args.serial, "shell", "rm", "-rf", model_remote)
+        adb(args.serial, "shell", "mkdir", "-p", model_remote)
+        adb(args.serial, "push", *[str(f) for f in sorted(Path(args.model_dir).iterdir()) if f.is_file()], model_remote + "/", capture_output=True)
+    for engine in args.engine:
+        tag = args.tag or engine
+        print(f"running {tag} ({engine}) on {len(names)} clips ...", flush=True)
+        started = time.time()
+        cmd = ["shell", "am", "instrument", "-w", "-r", "-e", "class", TEST, "-e", "asrEvalEngine", engine,
+               "-e", "asrEvalDir", remote]
+        if model_remote:
+            cmd += ["-e", "asrEvalModelDir", model_remote]
+        if args.tag:
+            cmd += ["-e", "asrEvalTag", tag]
+        if args.limit:
+            cmd += ["-e", "asrEvalLimit", str(args.limit)]
+        log = adb(args.serial, *cmd, capture_output=True).stdout
+        if "OK (" not in log:
+            sys.exit(f"instrumentation failed:\n{log[-3000:]}")
+        for name in (f"hyp-{tag}.jsonl", f"summary-{tag}.json"):
+            adb(args.serial, "pull", f"{remote}/{name}", str(local / name), capture_output=True)
+        print(f"  done in {time.time() - started:.0f} s")
+        score_one(args.set, tag, label=args.label)
+
+
+# ---------- score ----------
+
+def normalize(text):
+    text = text.lower().replace("ё", "е")
+    text = re.sub(r"[^\w\s]|_", " ", text)
+    return text.split()
+
+
+def edits(ref, hyp):
+    prev = list(range(len(hyp) + 1))
+    for i, r in enumerate(ref, 1):
+        cur = [i] + [0] * len(hyp)
+        for j, h in enumerate(hyp, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (r != h))
+        prev = cur
+    return prev[-1]
+
+
+def git_rev():
+    try:
+        rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True).stdout.strip()
+        return rev + ("-dirty" if dirty else "")
+    except OSError:
+        return "unknown"
+
+
+def score_one(set_name, engine, label=None):
+    local = DATA / set_name
+    refs = {r["id"]: r for r in map(json.loads, (local / "refs.jsonl").read_text().splitlines())}
+    hyps = {h["id"]: h for h in map(json.loads, (local / f"hyp-{engine}.jsonl").read_text().splitlines())}
+    groups = {}
+    worst = []
+    for cid, h in hyps.items():
+        r = refs[cid]
+        rw, hw = normalize(r["text"]), normalize(h["text"])
+        rc, hc = " ".join(rw), " ".join(hw)
+        we, ce = edits(rw, hw), edits(rc, hc)
+        for g in ("all", r["domain"]):
+            s = groups.setdefault(g, {"clips": 0, "words": 0, "wordErrors": 0, "chars": 0, "charErrors": 0, "empty": 0, "digits": 0})
+            s["clips"] += 1; s["words"] += len(rw); s["wordErrors"] += we
+            s["chars"] += len(rc); s["charErrors"] += ce
+            s["empty"] += not hw; s["digits"] += any(c.isdigit() for c in hc)
+        worst.append((we / max(len(rw), 1), cid, rc, hc))
+    for s in groups.values():
+        s["wer"] = round(100 * s["wordErrors"] / max(s["words"], 1), 2)
+        s["cer"] = round(100 * s["charErrors"] / max(s["chars"], 1), 2)
+    summary_path = local / f"summary-{engine}.json"
+    device = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    result = {"set": set_name, "engine": engine, "rev": git_rev(), "label": label,
+              "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "rtf": device.get("rtf"),
+              "modelLoadMs": device.get("modelLoadMs"), "groups": groups}
+    results_dir = DATA / "results"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    previous = sorted(results_dir.glob(f"{set_name}--{engine}--*.json"))
+    out = results_dir / f"{set_name}--{engine}--{result['time'].replace(':', '')}.json"
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2))
+    worst.sort(reverse=True)
+    (local / f"worst-{engine}.txt").write_text("".join(f"{w:.2f}\t{cid}\nREF: {r}\nHYP: {h}\n\n" for w, cid, r, h in worst[:100]))
+    base = json.loads(previous[-1].read_text()) if previous else None
+    print(f"\n{engine} on {set_name} @ {result['rev']}  RTF={result['rtf'] and round(result['rtf'], 3)}")
+    print(f"{'group':10} {'clips':>6} {'WER%':>7} {'CER%':>7} {'empty':>6} {'digits':>6}" + ("   ΔWER   ΔCER" if base else ""))
+    for g, s in sorted(groups.items()):
+        line = f"{g:10} {s['clips']:>6} {s['wer']:>7.2f} {s['cer']:>7.2f} {s['empty']:>6} {s['digits']:>6}"
+        if base and g in base["groups"]:
+            b = base["groups"][g]
+            line += f" {s['wer'] - b['wer']:+6.2f} {s['cer'] - b['cer']:+6.2f}"
+        print(line)
+    if base:
+        print(f"(Δ vs {previous[-1].name})")
+    print(f"worst clips: {local / f'worst-{engine}.txt'}")
+    return result
+
+
+def score(args):
+    for tag in ([args.tag] if args.tag else args.engine):
+        score_one(args.set, tag, label=args.label)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("prep"); a.set_defaults(fn=prep)
+    a.add_argument("--tar", default=str(DATA / "golos/test.tar"))
+    a.add_argument("--set", default="golos-quick")
+    a.add_argument("--crowd", type=int, default=300, help="clips from crowd test (-1 = all 9994)")
+    a.add_argument("--farfield", type=int, default=300, help="clips from farfield test (-1 = all 1916)")
+    for name, fn in (("run", run), ("score", score)):
+        a = sub.add_parser(name); a.set_defaults(fn=fn)
+        a.add_argument("--set", default="golos-quick")
+        a.add_argument("--engine", nargs="+", default=["tone", "gigaam-v4"], choices=["tone", "gigaam-v4"])
+        a.add_argument("--label", help="free-form note stored with the result, e.g. 'int8 encoder'")
+        a.add_argument("--tag", help="result name for a variant, e.g. gigaam-v4-int8 (default: engine id)")
+        if name == "run":
+            a.add_argument("--serial", help="adb serial, e.g. 192.168.50.31:43935")
+            a.add_argument("--limit", type=int)
+            a.add_argument("--model-dir", help="local dir with experimental weights to push and use instead of installed ones")
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
