@@ -2,7 +2,7 @@
 """ASR quality evaluation on public labelled Russian corpora (Golos test). Standard library only.
 
   prep   Build a deterministic subset from Golos test.tar into eval-data/<set>/ (WAV + refs.jsonl + list.txt).
-  run    Push the subset to a phone, run AsrEvalBenchmark for an engine, pull hypotheses back.
+  run    Run GigaAM on the PC (--host), or push the subset to a phone and pull hypotheses back.
   score  Compute WER/CER per domain, store a result file, compare with the previous one.
 
 Audio and hypotheses stay in gitignored eval-data/. See docs/evaluation.md.
