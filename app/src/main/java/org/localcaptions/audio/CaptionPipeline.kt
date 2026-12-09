@@ -32,6 +32,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     val effectiveMode: SpeakerMode get() = currentMode
     private var sessionId = ""
     private var registry = SpeakerIdRegistry("")
+    @Volatile private var voiceTraits = VoiceTraits()
     val store = SessionCaptionStore()
     private val aligner = CaptionAligner()
     private val lock = Any()
@@ -79,6 +80,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         stop()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
+        voiceTraits = VoiceTraits()
         store.clear()
         synchronized(audioLock) { recentAudio.clear() }
         synchronized(lock) {
@@ -129,7 +131,10 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             try {
                 for (chunk in sq) {
                     val t = System.nanoTime()
-                    try { processSpeaker(chunk) }
+                    try {
+                        processSpeaker(chunk)
+                        updateVoiceTraits(chunk.endMs)
+                    }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
                         logFailure("Pipeline.speaker", failure)
@@ -665,7 +670,22 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     fun metricsSnapshot(): PipelineMetrics = PipelineMetrics(
         if (capturedSamples == 0L) 0.0 else (asrComputeNs + speakerComputeNs) / 1e9 / (capturedSamples / 16000.0),
         dropped, store.allCaptions().size, latestMs)
-    fun speakerName(id: String) = registry.label(id)
+    /** Use aligned final text and its single-speaker PCM interval, never provisional text or overlap. */
+    private fun updateVoiceTraits(nowMs: Long) {
+        val candidates = synchronized(lock) {
+            results.values.filter { it.isFinal && it.endMs >= nowMs - 30_000 && it.endMs <= nowMs - 1000 }
+                .flatMap { store.segmentCaptions(it.segmentId) }.sortedBy { it.startMs }
+        }
+        for (caption in candidates) {
+            val id = caption.speakerId ?: continue
+            if (!caption.isFinal || caption.overlap || caption.uncertain || caption.contactId != null ||
+                store.binding(id)?.contactId != null || !voiceTraits.needsEvidence(id, caption.startMs)) continue
+            val pcm = samples(caption.startMs, caption.endMs) ?: continue
+            try { voiceTraits.observe(id, caption.startMs, caption.endMs, pcm, caption.text) }
+            finally { pcm.fill(0f) }
+        }
+    }
+    fun speakerName(id: String) = voiceTraits.label(id) ?: registry.label(id)
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }
