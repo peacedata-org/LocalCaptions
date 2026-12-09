@@ -13,7 +13,8 @@ fi
 if [[ -n "${ASR_EVAL_MODELS:-}" ]]; then
   mounts+=(--mount "type=bind,source=$ASR_EVAL_MODELS,target=/eval-models,readonly")
 fi
-docker run --rm "${mounts[@]}" -u "$(id -u):$(id -g)" \
+# --network host: Gradle releases shared cache locks over localhost; isolated containers time out waiting on each other.
+docker run --rm --network host "${mounts[@]}" -u "$(id -u):$(id -g)" \
   -v "$project_dir":/src -v localcaptions-gradle:/gradle-cache \
   -e HOME=/gradle-cache/home -e JAVA_TOOL_OPTIONS=-Duser.home=/gradle-cache/home -e GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g" \
   "$image" ./gradlew --no-daemon "$@"
