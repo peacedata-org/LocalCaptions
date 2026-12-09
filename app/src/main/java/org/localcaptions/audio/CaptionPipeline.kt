@@ -667,7 +667,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }
-    suspend fun stop() {
+    suspend fun stop(beforeClear: () -> Unit = {}) {
         active = false
         asrQueue?.close(); speakerQueue?.close()
         withTimeoutOrNull(4000) { asrJob?.join(); speakerJob?.join() }
@@ -679,6 +679,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         liteWindow.clear()
         liteAnchorVector?.fill(0f); liteAnchorVector = null
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
+        beforeClear()
         store.clear()
         onChanged()
     }

@@ -5,6 +5,7 @@ import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -70,17 +71,23 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         pipeline.onModeChanged = { mode -> preference { it.copy(speakerMode = mode) } }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
         pipeline.onMetrics = { metrics -> update { it.copy(diagnosticSummary = metrics + " · thermal: ${power.currentThermalStatus}") } }
-        pipeline.onChanged = ::refreshCaptions
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        pipeline.onChanged = { changes.trySend(Unit) }
+        viewModelScope.launch(Dispatchers.Default) {
+            for (change in changes) {
+                refreshCaptions()
+                delay(100)
+            }
+        }
         power.addThermalStatusListener(app.mainExecutor, thermalListener)
         viewModelScope.launch {
             settings.preferences.collect { prefs ->
                 summaryPreferenceEnabled = prefs.saveSummaries
-                summaryBuffer.setEnabled(prefs.saveSummaries)
+                setSummaryEnabled(prefs.saveSummaries)
                 // Persisted Android device IDs may change after reconnect/reboot. Revalidate each launch.
                 val actualPrefs = if (prefs.preferBuiltInInput) prefs.copy(preferredInputId = capture.builtInId()) else prefs
                 update { it.copy(preferences = actualPrefs) }
                 pipeline.updatePreferences(actualPrefs)
-                refreshCaptions()
             }
         }
         viewModelScope.launch {
@@ -95,7 +102,6 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 contacts = c; profiles = p
                 pipeline.updateContacts(c, p)
                 update { it.copy(contacts = c, profileCounts = p.groupingBy { it.contactId }.eachCount()) }
-                refreshCaptions()
             }
         }
         viewModelScope.launch {
@@ -122,7 +128,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onSaveSummaries = { enabled ->
             // Destroy the volatile text immediately when disabled, without waiting for DataStore IO.
             summaryPreferenceEnabled = enabled
-            summaryBuffer.setEnabled(enabled)
+            setSummaryEnabled(enabled)
             preference { it.copy(saveSummaries = enabled) }
         },
         onDeleteSummary = { id -> viewModelScope.launch { operations.withLock {
@@ -148,7 +154,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
         onBindSpeaker = { speaker, contact -> summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact) },
         onRememberSpeaker = { speaker, contact -> rememberSpeaker(speaker, contact) },
-        onUndoBinding = { pipeline.undo(); summaryBuffer.undoBinding(); refreshCaptions() },
+        onUndoBinding = { summaryBuffer.undoBinding(); pipeline.undo() },
         onInstallModel = { _ -> installModels() },
         onCancelInstall = { _ -> showError("Модели уже входят в APK. Локальная проверка целостности завершится автоматически.") },
         onDismissError = { update { it.copy(error = null) } },
@@ -210,8 +216,12 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         val number = speakerId.substringAfterLast(':').toIntOrNull() ?: speakerId.hashCode()
         return colors[Math.floorMod(number - 1, colors.size)]
     }
-    private fun recordSummaryCaptions() {
+    private fun recordSummaryCaptions() = synchronized(summaryBuffer) {
         summaryBuffer.record(pipeline.store.summarySnapshot(), pipeline::speakerName)
+    }
+    private fun setSummaryEnabled(enabled: Boolean) = synchronized(summaryBuffer) {
+        recordSummaryCaptions()
+        summaryBuffer.setEnabled(enabled)
     }
     private fun start() { viewModelScope.launch { operations.withLock {
         if (state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
@@ -276,9 +286,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             update { it.copy(busy = true, status = "Завершение разговора…") }
             try {
                 withContext(Dispatchers.IO) { capture.stop() }
-                // Capture before the reader is cleared; onChanged also collects the final ASR flush.
-                recordSummaryCaptions()
-                pipeline.stop()
+                pipeline.stop(::recordSummaryCaptions)
                 enginesStopped = true
                 if (activeSession != null && startedAt != null && summaryPreferenceEnabled) {
                     val input = summaryBuffer.snapshot(contacts, state.value.preferences.hideExcluded)
@@ -464,14 +472,15 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     override fun onCleared() {
         power.removeThermalStatusListener(thermalListener)
-        capture.close()
+        capture.requestStop()
         summaryBuffer.clear(); conversationStartedAt = null
         probeTimer?.cancel(); probeTarget = null; probeRing.clear(); probeEvaluator?.close(); probeEvaluator = null
         val oldEnrollment = enrollment; enrollment = null
         // Complete native cleanup on the owning workers, even when another engine reports an error.
         CoroutineScope(Dispatchers.Default).launch {
-            try { pipeline.stop() }
-            finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() }
+            try { capture.close() }
+            finally { try { pipeline.stop() }
+                finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() } }
         }
     }
 }
