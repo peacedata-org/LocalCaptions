@@ -20,6 +20,6 @@ __pycache__/
 .venv*/
 
 # Local evaluation corpora (large; see docs/evaluation.md)
-/eval-data/
+/eval-data
 # Agent/git worktrees
 /.worktrees/
