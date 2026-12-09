@@ -26,6 +26,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = PreferenceRepository(app)
     private val models = ModelRepository(app)
     private val capture = AudioCapture(app)
+    var debugInputWav: String? = null
     private val pipeline = CaptionPipeline(models)
     private val operations = Mutex()
     private val mutable = MutableStateFlow(AppUiState(busy = true, status = "Подготовка локальных моделей…"))
@@ -118,7 +119,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun showError(message: String) = update { it.copy(error = message) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
-        onStart = { requestMicrophone { start() } }, onStop = ::stop,
+        onStart = { if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = ::stop,
         onPause = { pause(null) },
         onMode = ::mode,
         onTextSize = { size -> preference { it.copy(textSizeSp = size) } },
@@ -206,7 +207,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contact?.color ?: anonymousSpeakerColor(caption.speakerId),
-                speakerChange = speakerChange)
+                speakerChange = speakerChange, startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
         }
         update { it.copy(captions = captions, canUndoBinding = pipeline.store.canUndo) }
     }
@@ -246,10 +247,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 startSample = 0
             }
             check(screenVisible) { "Откройте экран приложения перед началом записи" }
-            capture.startAt(session, validInput(), startSample) { chunk ->
+            val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
                 pipeline.accept(chunk)
             }
+            val wav = if (BuildConfig.DEBUG) debugInputWav else null
+            if (wav != null) capture.startDebugWav(session, wav, startSample, onChunk)
+            else capture.startAt(session, validInput(), startSample, onChunk)
             if (!resuming) {
                 conversationStartedAt = System.currentTimeMillis()
                 conversationZoneId = java.time.ZoneId.systemDefault().id

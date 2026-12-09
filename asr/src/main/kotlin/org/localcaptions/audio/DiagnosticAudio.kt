@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Bounded local WAV reader for explicitly authorized diagnostics. */
-internal object DiagnosticAudio {
+object DiagnosticAudio {
     fun readMono16kPcmWav(file: File): FloatArray {
         require(file.isFile && file.length() in 44L..64_000_000L) { "Expected a bounded readable PCM WAV" }
         val bytes = file.readBytes()

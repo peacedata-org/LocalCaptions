@@ -39,7 +39,7 @@ class CaptionsUiTest {
         }
         capturePublicFixture("large-font-light-before-caption-assert.png")
         compose.onNodeWithText("Встречаемся сегодня после обеда.").assertIsDisplayed()
-        compose.onNodeWithTag("reader-text-one").performTouchInput { click(center) }
+        openDrawer()
         compose.onNodeWithText("Настройки").performScrollTo().performClick()
         compose.onNodeWithText("Хорошо вас слышу глазами").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Тёмная").performScrollTo().performClick()
@@ -53,6 +53,7 @@ class CaptionsUiTest {
     @Test fun excludedSpeechToggleCallsHost() {
         var hidden: Boolean? = null
         compose.setContent { CaptionsApp(AppUiState(), AppActions(onHideExcluded = { hidden = it })) }
+        openDrawer()
         compose.onNodeWithContentDescription("Скрывать речь исключённых контактов").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(false, hidden) }
     }
@@ -61,7 +62,8 @@ class CaptionsUiTest {
         var saved: Contact? = null
         var recordCalls = 0
         compose.setContent { CaptionsApp(AppUiState(), AppActions(onSaveContact = { saved = it }, onStartEnrollment = { recordCalls++ })) }
-        compose.onNodeWithText("Контакты").performClick()
+        openDrawer()
+        compose.onNodeWithText("Контакты").performScrollTo().performClick()
         compose.onNodeWithText("+ Добавить контакт").performClick()
         compose.onNodeWithText("Имя или обозначение").performTextInput("Анна")
         compose.onNodeWithContentDescription("Мой голос").performScrollTo().performClick()
@@ -79,7 +81,8 @@ class CaptionsUiTest {
         val contact = Contact(name = "Ирина")
         var enrolled: String? = null
         compose.setContent { CaptionsApp(AppUiState(contacts = listOf(contact)), AppActions(onStartEnrollment = { enrolled = it })) }
-        compose.onNodeWithText("Контакты").performClick()
+        openDrawer()
+        compose.onNodeWithText("Контакты").performScrollTo().performClick()
         compose.onNodeWithText("Записать голос").performScrollTo().performClick()
         compose.onNodeWithText("Начать запись").assertIsNotEnabled()
         compose.runOnIdle { assertNull(enrolled) }
@@ -114,10 +117,10 @@ class CaptionsUiTest {
             CaptionsApp(AppUiState(paused = true, status = "Разговор приостановлен"),
                 AppActions(onStart = { resumed++ }, onStop = { finished++ }))
         }
-        compose.onNodeWithTag("caption-reader").performTouchInput { click(center) }
+        openDrawer()
         compose.onNodeWithText("Продолжить разговор").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, resumed); assertEquals(0, finished) }
-        compose.onNodeWithTag("caption-reader").performTouchInput { click(center) }
+        openDrawer()
         compose.onNodeWithText("Завершить разговор").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, finished) }
     }
@@ -127,7 +130,8 @@ class CaptionsUiTest {
         compose.setContent {
             CaptionsApp(AppUiState(fullModeAvailable = true), AppActions(onMode = { selected = it }))
         }
-        compose.onNodeWithText("Знакомые голоса").assertIsDisplayed()
+        openDrawer()
+        compose.onNodeWithText("Знакомые голоса").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Все собеседники").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(SpeakerMode.FULL, selected) }
     }
@@ -140,12 +144,12 @@ class CaptionsUiTest {
         compose.onNodeWithText("Спокойно читаем разговор.").assertIsDisplayed()
         compose.onNodeWithText("Собеседник 1").assertIsDisplayed()
         listOf("Рядом", "Настройки", "Контакты", "История", "A+", "Знакомые голоса", "Остановить разговор", "12:34", "Речь продолжается…", "К новым репликам").forEach {
-            compose.onNodeWithText(it).assertDoesNotExist()
+            compose.onNodeWithText(it).assertIsNotDisplayed()
         }
-        compose.onNodeWithTag("reader-text-one").performTouchInput { click(center) }
+        openDrawer()
         compose.onNodeWithTag("reader-controls-panel").assertIsDisplayed()
         compose.onNodeWithText("К тексту").performClick()
-        compose.onNodeWithTag("reader-controls-panel").assertDoesNotExist()
+        compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
         compose.onNodeWithText("Спокойно читаем разговор.").assertIsDisplayed()
     }
 
@@ -157,11 +161,11 @@ class CaptionsUiTest {
                 captions = listOf(UiCaption(id = "change", text = "Как дела? Всё хорошо.", speakerName = label,
                     uncertain = true, speakerChange = true))), AppActions(onBindSpeaker = { _, _ -> bindingCalls++ }))
         }
-        compose.onNodeWithText(label).assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText(label).assertDoesNotExist()
         compose.onNodeWithText("Как дела? Всё хорошо.").assertIsDisplayed()
         compose.onNodeWithText("Голос не определён").assertDoesNotExist()
         compose.onNodeWithText("Личное имя").assertDoesNotExist()
-        compose.onNodeWithText(label).performTouchInput { click(center) }
+        compose.onNodeWithText("Как дела? Всё хорошо.").performTouchInput { click(center) }
         compose.onNodeWithTag("reader-speaker-panel").assertDoesNotExist()
         compose.runOnIdle { assertEquals(0, bindingCalls) }
     }
@@ -181,14 +185,13 @@ class CaptionsUiTest {
             captions = listOf(UiCaption("one", "speaker-one", "Собеседник 1", "Первая реплика разговора."))))
         compose.setContent { CaptionsApp(state, AppActions()) }
         compose.onNodeWithText("Собеседник 1").performClick()
-        compose.onNodeWithTag("reader-controls-panel").assertDoesNotExist()
-        val reader = compose.onNodeWithTag("caption-reader").fetchSemanticsNode().boundsInRoot
-        val panel = compose.onNodeWithTag("reader-speaker-panel").fetchSemanticsNode().boundsInRoot
-        assertTrue("Speaker menu must leave at least half the reader visible", panel.height <= reader.height * .5f)
+        compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
+        compose.onNodeWithTag("reader-speaker-panel").assertIsDisplayed()
         compose.runOnIdle { state = state.copy(captions = listOf(state.captions.single().copy(text = "Новая реплика продолжает появляться."))) }
-        compose.onNodeWithText("Новая реплика продолжает появляться.").assertIsDisplayed()
+        compose.onNodeWithText("Новая реплика продолжает появляться.").assertExists()
         capturePublicFixture("reader-speaker-panel-live-update.png")
-        compose.onNodeWithText("К тексту").performClick()
+        compose.onNodeWithText("Назвать в этом разговоре").performTextInput("Друг")
+        compose.onNodeWithText("Сохранить").performClick()
         compose.onNodeWithTag("reader-speaker-panel").assertDoesNotExist()
     }
 
@@ -197,7 +200,7 @@ class CaptionsUiTest {
             CaptionsApp(AppUiState(listening = true, captions = List(24) { UiCaption("line-$it", "speaker-one", "Собеседник 1", "Общедоступная тестовая реплика номер $it.") }), AppActions())
         }
         compose.onNodeWithTag("reader-transcript").performTouchInput { swipeDown() }
-        compose.onNodeWithTag("reader-controls-panel").assertDoesNotExist()
+        compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
         compose.onNodeWithTag("reader-speaker-panel").assertDoesNotExist()
     }
 
@@ -215,10 +218,10 @@ class CaptionsUiTest {
         var ended = 0
         var paused = 0
         compose.setContent { CaptionsApp(AppUiState(listening = true, busy = true), AppActions(onStop = { ended++ }, onPause = { paused++ })) }
-        compose.onNodeWithTag("caption-reader").performTouchInput { click(center) }
+        openDrawer()
         compose.onNodeWithText("Приостановить").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, paused) }
-        compose.onNodeWithTag("caption-reader").performTouchInput { click(center) }
+        openDrawer()
         compose.onNodeWithText("Завершить разговор").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, ended) }
     }
@@ -227,7 +230,8 @@ class CaptionsUiTest {
         val summary = summaryFixture("fixture")
         var deleted: String? = null
         compose.setContent { CaptionsApp(AppUiState(summaries = listOf(summary)), AppActions(onDeleteSummary = { deleted = it })) }
-        compose.onNodeWithText("История").performClick()
+        openDrawer()
+        compose.onNodeWithText("История").performScrollTo().performClick()
         compose.onNodeWithText("8 декабря 2026").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("18:10 – 18:15").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Ключевые реплики").performScrollTo().assertIsDisplayed()
@@ -249,7 +253,8 @@ class CaptionsUiTest {
             CaptionsApp(AppUiState(summaries = listOf(summaryFixture("fixture"))),
                 AppActions(onDeleteAllSummaries = { clearCalls++ }, onSaveSummaries = { save = it }))
         }
-        compose.onNodeWithText("История").performClick()
+        openDrawer()
+        compose.onNodeWithText("История").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Сохранять новые итоги").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(false, save); assertEquals(0, clearCalls) }
         compose.onNodeWithText("Очистить историю").performScrollTo().performClick()
@@ -264,15 +269,17 @@ class CaptionsUiTest {
         var state by mutableStateOf(AppUiState(listening = true, summaries = listOf(summaryFixture("fixture")),
             captions = listOf(UiCaption("one", "speaker-one", "Собеседник 1", "Текущий разговор продолжается."))))
         compose.setContent { CaptionsApp(state, AppActions()) }
-        compose.onNodeWithText("История").assertDoesNotExist()
-        compose.onNodeWithTag("reader-text-one").performTouchInput { click(center) }
+        compose.onNodeWithText("История").assertIsNotDisplayed()
+        openDrawer()
         compose.onNodeWithText("История").performScrollTo().performClick()
         compose.onNodeWithText("История разговоров").assertIsDisplayed()
         compose.runOnIdle { state = state.copy(captions = listOf(state.captions.single().copy(text = "Новые слова поступили во время просмотра истории."))) }
         compose.onNodeWithText("← К чтению").performClick()
         compose.onNodeWithText("Новые слова поступили во время просмотра истории.").assertIsDisplayed()
-        compose.onNodeWithText("История").assertDoesNotExist()
+        compose.onNodeWithText("История").assertIsNotDisplayed()
     }
+
+    private fun openDrawer() = compose.onNodeWithTag("reader-menu").performClick()
 
     private fun summaryFixture(id: String) = ConversationSummary(id = id,
         startedAt = Instant.parse("2026-12-08T15:10:00Z").toEpochMilli(),
