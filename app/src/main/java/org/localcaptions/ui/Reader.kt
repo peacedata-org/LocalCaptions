@@ -116,7 +116,11 @@ internal fun CaptionReader(
         if (state.captions.isEmpty()) markers.clear()
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = openControls, modifier = Modifier.testTag("reader-menu").semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
-            if (speakers.any { !it.isSelf }) {
+            if (state.error != null) {
+                Text(state.error, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            } else if (speakers.any { !it.isSelf }) {
             Text("${speakers.count { !it.isSelf }} · ", style = MaterialTheme.typography.labelMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 speakers.forEach { caption ->

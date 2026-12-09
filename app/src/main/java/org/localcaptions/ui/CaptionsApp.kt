@@ -134,11 +134,12 @@ fun CaptionsApp(state: AppUiState, actions: AppActions) {
             })
         }
         state.enrollment?.let { EnrollmentDialog(it, state.contacts.firstOrNull { c -> c.id == it.contactId }, actions) }
-        if (reading && state.error != null) AlertDialog(onDismissRequest = actions.onDismissError,
-            title = { Text("Сообщение о разговоре") },
-            text = { Text(state.error, modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())
-                .semantics { liveRegion = LiveRegionMode.Assertive }) },
-            confirmButton = { TextButton(onClick = actions.onDismissError) { Text("Понятно") } })
+        LaunchedEffect(reading, state.error) {
+            if (reading && state.error != null) {
+                kotlinx.coroutines.delay(8_000)
+                actions.onDismissError()
+            }
+        }
     }
 }
 
