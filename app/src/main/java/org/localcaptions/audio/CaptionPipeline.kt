@@ -71,6 +71,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     @Volatile private var nemotronNs = 0L
     @Volatile private var embeddingNs = 0L
     @Volatile private var vadNs = 0L
+    private val fullBudget = FullRealtimeBudget()
 
     private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
         val start = System.nanoTime()
@@ -148,6 +149,13 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     try {
                         processSpeaker(chunk)
                         updateVoiceTraits(chunk.endMs)
+                        if (currentMode == SpeakerMode.FULL && fullBudget.overloaded(
+                                capturedSamples, asrComputeNs + speakerComputeNs + System.nanoTime() - t)) {
+                            configureSpeaker(SpeakerMode.LITE)
+                            onModeChanged(currentMode)
+                            onStatus("Телефон не успевает: включён режим «Знакомые голоса».")
+                            onError("Телефон не успевает за «Все собеседники» — включены «Знакомые голоса».")
+                        }
                     }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
@@ -240,6 +248,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun configureSpeaker(mode: SpeakerMode) {
         // Close before loading the next engine to avoid double RAM use.
         releaseSpeakerEngines()
+        fullBudget.reset()
         currentMode = SpeakerMode.TEXT_ONLY
         liteWindow.clear(); liteVoiceId = null
         liteAnchorVector?.fill(0f); liteAnchorVector = null
