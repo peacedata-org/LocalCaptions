@@ -130,21 +130,24 @@ class CaptionPipelineTest {
         assertNull(call("samples", 0L, 3000L))
     }
 
-    @Test fun restartingSpeakerModeResetsLiteDecisionClock() {
-        set("lastLiteDecision", 600_000L)
+    private fun liteMemory() = field("liteMemory") as LiteVoiceMemory
+    private fun voiceEvidence() = LiteWindow.Decision.Evidence(SpeechSpan(0, 2000),
+        floatArrayOf(1f, 0f), 2000, null, strict = true, clean = true)
+
+    @Test fun restartingSpeakerModeClearsLiteMemory() {
+        liteMemory().resolve(voiceEvidence(), { false }) { "old" }
         call("configureSpeaker", SpeakerMode.TEXT_ONLY)
-        assertEquals(0L, field("lastLiteDecision"))
+        assertEquals("new", liteMemory().resolve(voiceEvidence(), { false }) { "new" })
     }
 
-    @Test fun normalPausePreservesVoiceButLongSilenceExpiresContinuity() {
-        set("liteVoiceId", "speaker-a")
-        set("liteAnchorVector", floatArrayOf(1f, 0f))
+    @Test fun longSilenceDeactivatesButDoesNotForgetVoice() {
+        liteMemory().resolve(voiceEvidence(), { false }) { "speaker-a" }
         set("lastLiteEvidenceMs", 500L)
         call("processLite", AudioChunk("session", 16000, 16000, FloatArray(1600)))
-        assertEquals("speaker-a", field("liteVoiceId"))
+        assertEquals("speaker-a", liteMemory().id)
         call("processLite", AudioChunk("session", 320000, 16000, FloatArray(1600)))
-        assertNull(field("liteVoiceId"))
-        assertNull(field("liteAnchorVector"))
+        assertNull(liteMemory().id)
+        assertEquals("speaker-a", liteMemory().resolve(voiceEvidence(), { false }) { "new" })
     }
 
     @Suppress("UNCHECKED_CAST")
