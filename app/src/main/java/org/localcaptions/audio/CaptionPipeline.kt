@@ -38,6 +38,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private val activities = mutableListOf<SpeakerActivity>()
     private val results = linkedMapOf<String, AsrResult>()
     private val firstSeen = mutableMapOf<String, Long>()
+    private val audioLock = Any()
     private val recentAudio = ArrayDeque<AudioChunk>()
     private val matchers = mutableMapOf<String, ContactMatcher>()
     private var liteWindow = ArrayDeque<Float>()
@@ -79,8 +80,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
         store.clear()
+        synchronized(audioLock) { recentAudio.clear() }
         synchronized(lock) {
-            activities.clear(); results.clear(); firstSeen.clear(); recentAudio.clear()
+            activities.clear(); results.clear(); firstSeen.clear()
             liteVoiceEvidence.clear(); liteAutoEvidence.clear()
             fullAutoEvidence.clear()
         }
@@ -157,14 +159,14 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         if (!active) return
         latestMs = chunk.endMs
         capturedSamples += chunk.pcm.size
-        synchronized(lock) {
+        synchronized(audioLock) {
             recentAudio.addLast(chunk)
             while (recentAudio.isNotEmpty() && chunk.endMs - recentAudio.first().startMs > 30_000) recentAudio.removeFirst()
         }
         if (asrQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
         if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
     }
-    private fun reportDrop() = synchronized(lock) {
+    private fun reportDrop() = synchronized(audioLock) {
         if (!active) return@synchronized
         dropped++
         if (dropped == 1 || dropped % 50 == 0) onError("Часть звука пропущена: вычисления не успевают. Попробуйте экономный режим.")
@@ -550,7 +552,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val engine = checkNotNull(embedding) { "Модель голоса недоступна. Запишите образец отдельно." }
         val vad = checkNotNull(speechGate) { "Проверка речи недоступна. Запишите образец отдельно." }
         // A 30 s volatile ring cannot justify distant or mixed material. Do not splice separate runs.
-        val earliest = synchronized(lock) { recentAudio.firstOrNull()?.startMs } ?: latestMs
+        val earliest = synchronized(audioLock) { recentAudio.firstOrNull()?.startMs } ?: latestMs
         val run = cleanFullRuns(speakerId, earliest, .8f).lastOrNull { it.endMs - it.startMs >= 20_000 }
             ?: error("Недостаточно 20 секунд непрерывной чистой речи одного собеседника. Запишите образец отдельно в контактах.")
         val start = maxOf(run.startMs, run.endMs - 25_000)
@@ -588,7 +590,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             accepted.toList()
         } finally { pcm.fill(0f); reference?.fill(0f) }
     }
-    private fun samples(startMs: Long, endMs: Long): FloatArray? = synchronized(lock) {
+    private fun samples(startMs: Long, endMs: Long): FloatArray? = synchronized(audioLock) {
         val chunks = recentAudio.filter { it.endMs > startMs && it.startMs < endMs }
         if (chunks.isEmpty() || chunks.first().startMs > startMs || chunks.last().endMs < endMs) return@synchronized null
         val start = startMs * 16; val end = endMs * 16
@@ -675,7 +677,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { asr?.close(); asr = null }
         withContext(speakerWorker) { releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY }
-        synchronized(lock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear(); results.clear(); activities.clear(); firstSeen.clear() }
+        synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
+        synchronized(lock) { results.clear(); activities.clear(); firstSeen.clear() }
         liteWindow.clear()
         liteAnchorVector?.fill(0f); liteAnchorVector = null
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
