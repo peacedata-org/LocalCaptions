@@ -9,7 +9,6 @@ import java.io.Closeable
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
-import kotlin.math.sqrt
 
 data class PipelineMetrics(val rtf: Double, val droppedAudioBlocks: Int, val captionCount: Int, val latestAudioMs: Long)
 
@@ -42,13 +41,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private val audioLock = Any()
     private val recentAudio = ArrayDeque<AudioChunk>()
     private val matchers = mutableMapOf<String, ContactMatcher>()
-    private var liteWindow = ArrayDeque<Float>()
-    private var liteStartMs = 0L
-    private var lastLiteDecision = 0L
+    private val liteWindow = LiteWindow()
+    private val liteMemory = LiteVoiceMemory()
     private var lastLiteEvidenceMs = 0L
-    private var liteQuietSinceMs: Long? = null
-    private var liteAnchorVector: FloatArray? = null
-    private var liteVoiceId: String? = null
     private var liteNext = 0
     private var expectedSpeakerSample: Long? = null
     private var lastFullEmbedding = mutableMapOf<String, Long>()
@@ -231,10 +226,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     suspend fun resetSpeakerEpoch() = withContext(speakerWorker) {
         while (speakerQueue?.tryReceive()?.isSuccess == true) { /* discard pre-route pending speaker audio */ }
         registry.newEpoch()
-        liteWindow.clear(); liteVoiceId = null
-        liteAnchorVector?.fill(0f); liteAnchorVector = null
-        lastLiteDecision = 0; lastLiteEvidenceMs = 0; expectedSpeakerSample = null
-        liteQuietSinceMs = null
+        liteWindow.clear(); liteMemory.clear()
+        lastLiteEvidenceMs = 0; expectedSpeakerSample = null
         matchers.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         try { full?.start(sessionId, latestMs) }
         catch (failure: Exception) {
@@ -250,10 +243,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         releaseSpeakerEngines()
         fullBudget.reset()
         currentMode = SpeakerMode.TEXT_ONLY
-        liteWindow.clear(); liteVoiceId = null
-        liteAnchorVector?.fill(0f); liteAnchorVector = null
-        lastLiteDecision = 0; lastLiteEvidenceMs = 0
-        liteQuietSinceMs = null
+        liteWindow.clear(); liteMemory.clear()
+        lastLiteEvidenceMs = 0
         expectedSpeakerSample = null; matchers.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         registry.newEpoch()
         try {
@@ -283,11 +274,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val expected = expectedSpeakerSample
         if (expected != null && expected != chunk.startSample) {
             // Never compare engine-local slots across missing audio.
-            registry.newEpoch(); liteWindow.clear(); liteVoiceId = null; matchers.clear()
-            liteAnchorVector?.fill(0f); liteAnchorVector = null
-            lastLiteDecision = 0; lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
-            liteQuietSinceMs = null
-            full?.start(sessionId, chunk.startMs)
+            registry.newEpoch(); liteWindow.clear(); liteMemory.clear(); matchers.clear()
+            lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
+                full?.start(sessionId, chunk.startMs)
         }
         expectedSpeakerSample = chunk.startSample + chunk.pcm.size
         when (currentMode) {
@@ -313,128 +302,70 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
     }
     private fun processLite(chunk: AudioChunk) {
-        val energy = sqrt(chunk.pcm.sumOf { (it * it).toDouble() } / chunk.pcm.size)
-        val clipping = chunk.pcm.count { kotlin.math.abs(it) >= .99f }.toFloat() / chunk.pcm.size
-        // Keep short natural inter-word pauses in the window. Energy never certifies speech.
-        if (clipping > .01f) { rejectLiteWindow(clearWindow = true); liteQuietSinceMs = null; return }
-        if (energy < .008) {
-            if (liteQuietSinceMs == null) liteQuietSinceMs = chunk.startMs
-            if (chunk.endMs - liteQuietSinceMs!! <= 500 && liteWindow.isNotEmpty()) appendLite(chunk)
-            else liteWindow.clear()
-            if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
-                liteVoiceId = null
-                liteAnchorVector?.fill(0f); liteAnchorVector = null
-            }
-            return
+        val engine = embedding
+        val decision = liteWindow.accept(chunk, ::measuredVad, ::measuredEmbedding) { vector, fraction ->
+            val strict = MatchThresholds(ordinarySimilarity = .80f, ordinaryMargin = .16f,
+                excludedSimilarity = .90f, excludedMargin = .22f,
+                ordinaryObservations = 1, excludedObservations = 1, minimumSpeechMs = 1000)
+            engine?.let { ContactMatcher(strict).identify(vector, it.modelId, it.modelVersion,
+                contacts, profiles, (1500 * fraction).toLong(), 0,
+                automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)?.contactId }
         }
-        liteQuietSinceMs = null
-        appendLite(chunk)
-        if (liteWindow.size < 32_000 || chunk.endMs - lastLiteDecision < 750) return
-        lastLiteDecision = chunk.endMs
-        val window = liteWindow.toFloatArray()
-        val speechFraction: Float
-        val vector: FloatArray
-        val verifiedContact: String?
-        try {
-            speechFraction = measuredVad(window)
-            if (speechFraction < .7f || window.size / 16 * speechFraction < 1500) {
-                rejectLiteWindow(clearWindow = false); return
+        when (decision) {
+            LiteWindow.Decision.Wait -> {
+                if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
+                    liteMemory.id?.let { store.revokeAutomatic(it); matchers[it]?.reset() }
+                    liteMemory.deactivate()
+                }
+                return
             }
-            val audio = AudioChunk(sessionId, liteStartMs * 16, 16000, window)
-            if (!quality.evaluate(audio, listOf(SpeechSpan(audio.startMs, audio.endMs))).usableForProfile) {
-                rejectLiteWindow(clearWindow = true); return
+            LiteWindow.Decision.Reject -> {
+                liteMemory.id?.let { id ->
+                    val automatic = store.binding(id)?.source == BindingSource.AUTOMATIC
+                    store.revokeAutomatic(id); matchers[id]?.reset()
+                    if (automatic) liteMemory.deactivate()
+                }
+                realign(); return
             }
-            vector = measuredEmbedding(window) ?: return
-            val check = checkLiteSubwindows(window, vector)
-            if (!check.first) {
-                vector.fill(0f); rejectLiteWindow(clearWindow = true); return
-            }
-            verifiedContact = check.second
-        } finally { window.fill(0f) }
-        val binding = liteVoiceId?.let(store::binding)
-        val anchorSimilarity = cosine(liteAnchorVector, vector)
-        val requiredContinuity = if (binding?.source == BindingSource.MANUAL) .94 else .90
-        if (liteVoiceId == null || anchorSimilarity < requiredContinuity || chunk.endMs - lastLiteEvidenceMs > 15_000) {
-            newLiteVoice(vector)
+            is LiteWindow.Decision.Evidence -> Unit
         }
-        var id = liteVoiceId!!
-        var match = matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
-            embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
-            (liteWindow.size * 1000L / 16000 * speechFraction).toLong(), chunk.endMs,
+        val vector = decision.vector
+        val previous = liteMemory.id
+        val id = liteMemory.resolve(decision, { store.binding(it) != null }, ::newLiteVoice)
+        if (id == null) {
+            vector.fill(0f)
+            previous?.let { store.revokeAutomatic(it); matchers[it]?.reset() }
+            liteMemory.deactivate(); realign(); return
+        }
+        if (previous != null && previous != id) {
+            store.revokeAutomatic(previous); matchers[previous]?.reset()
+        }
+        val matcher = matchers.getOrPut(id) { ContactMatcher() }
+        val match = if (decision.verifiedContact != null) matcher.identify(vector,
+            engine!!.modelId, engine.modelVersion, contacts, profiles, decision.speechMs, chunk.endMs,
             automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)
+        else { matcher.reset(); null }
         val previousBinding = store.binding(id)
-        val reliableMatch = match?.stable == true && match.contactId == verifiedContact
+        val reliableMatch = match?.stable == true && match.contactId == decision.verifiedContact
         if (!reliableMatch) {
             store.revokeAutomatic(id)
             if (previousBinding?.source == BindingSource.AUTOMATIC) {
-                // A similar unknown voice must not inherit the excluded contact of the preceding turn.
-                newLiteVoice(vector)
-                id = liteVoiceId!!
-                match = null
+                vector.fill(0f); liteMemory.deactivate(); realign(); return
             }
         }
         vector.fill(0f)
         lastLiteEvidenceMs = chunk.endMs
-        val activity = SpeakerActivity(id, liteStartMs, chunk.endMs)
-        recordLiteVoiceEvidence(id, SpeechSpan(liteStartMs, chunk.endMs))
-        synchronized(lock) { activities.add(activity); trimActivities(chunk.endMs) }
-        if (match?.stable == true && match.contactId == verifiedContact) {
-            recordLiteAutoEvidence(id, match.contactId, SpeechSpan(liteStartMs, chunk.endMs))
+        val span = decision.span
+        recordLiteVoiceEvidence(id, span)
+        synchronized(lock) { activities.add(SpeakerActivity(id, span.startMs, span.endMs)); trimActivities(chunk.endMs) }
+        if (match?.stable == true && match.contactId == decision.verifiedContact) {
+            recordLiteAutoEvidence(id, match.contactId, span)
             store.bindAutomatic(id, match.contactId)
         }
         realign()
     }
 
-    private fun cosine(a: FloatArray?, b: FloatArray): Double =
-        if (a == null || a.size != b.size) -1.0 else a.indices.sumOf { (a[it] * b[it]).toDouble() }
-
-    private fun newLiteVoice(vector: FloatArray) {
-        liteVoiceId?.let { store.revokeAutomatic(it) }
-        liteVoiceId = registry.resolve("lite:${++liteNext}")
-        liteAnchorVector?.fill(0f); liteAnchorVector = vector.copyOf()
-        synchronized(lock) { liteVoiceEvidence.getOrPut(liteVoiceId!!) { mutableListOf() } }
-    }
-
-    private fun rejectLiteWindow(clearWindow: Boolean) {
-        liteVoiceId?.let { id ->
-            val automatic = store.binding(id)?.source == BindingSource.AUTOMATIC
-            store.revokeAutomatic(id)
-            matchers[id]?.reset()
-            if (automatic) {
-                liteVoiceId = null
-                liteAnchorVector?.fill(0f); liteAnchorVector = null
-            }
-        }
-        if (clearWindow) liteWindow.clear()
-        realign()
-    }
-
-    /** Overlapping subwindows are a consistency veto, never independent observations for matcher stability. */
-    private fun checkLiteSubwindows(pcm: FloatArray, whole: FloatArray): Pair<Boolean, String?> {
-        val engine = embedding ?: return false to null
-        if (speechGate == null) return false to null
-        val firstPcm = pcm.copyOfRange(0, 24_000)
-        val lastPcm = pcm.copyOfRange(pcm.size - 24_000, pcm.size)
-        var first: FloatArray? = null
-        var last: FloatArray? = null
-        try {
-            val firstSpeech = measuredVad(firstPcm)
-            val lastSpeech = measuredVad(lastPcm)
-            if (firstSpeech < .8f || lastSpeech < .8f) return false to null
-            val firstVector = measuredEmbedding(firstPcm)?.also { first = it } ?: return false to null
-            val lastVector = measuredEmbedding(lastPcm)?.also { last = it } ?: return false to null
-            if (cosine(firstVector, lastVector) < .90 || cosine(firstVector, whole) < .90 || cosine(lastVector, whole) < .90) return false to null
-            val strict = MatchThresholds(ordinarySimilarity = .80f, ordinaryMargin = .16f,
-                excludedSimilarity = .90f, excludedMargin = .22f,
-                ordinaryObservations = 1, excludedObservations = 1, minimumSpeechMs = 1000)
-            fun candidate(value: FloatArray, fraction: Float) = ContactMatcher(strict).identify(value,
-                engine.modelId, engine.modelVersion, contacts, profiles, (1500 * fraction).toLong(), 0,
-                automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)?.contactId
-            val a = candidate(firstVector, firstSpeech)
-            val b = candidate(lastVector, lastSpeech)
-            return true to a?.takeIf { it == b }
-        } finally { firstPcm.fill(0f); lastPcm.fill(0f); first?.fill(0f); last?.fill(0f) }
-    }
+    private fun newLiteVoice(): String = registry.resolve("lite:${++liteNext}")
 
     private fun recordLiteVoiceEvidence(id: String, span: SpeechSpan) = synchronized(lock) {
         val spans = liteVoiceEvidence.getOrPut(id) { mutableListOf() }
@@ -510,11 +441,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 caption.endMs - evidence.span.endMs <= fullIdentityFreshnessMs
         }
         return caption.copy(uncertain = caption.uncertain || !confidentCoverage || !freshIdentity)
-    }
-    private fun appendLite(chunk: AudioChunk) {
-        if (liteWindow.isEmpty()) liteStartMs = chunk.startMs
-        chunk.pcm.forEach { liteWindow.addLast(it) }
-        while (liteWindow.size > 48_000) { liteWindow.removeFirst(); liteStartMs = chunk.endMs - 3000 }
     }
     private fun identifyFull(newActivity: List<SpeakerActivity>, nowMs: Long) {
         for (id in newActivity.map { it.sessionSpeakerId }.distinct()) {
@@ -678,7 +604,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun trimActivities(now: Long) {
         activities.removeAll { now - it.endMs > 60_000 }
         val expired = liteVoiceEvidence.filter { (id, spans) ->
-            id != liteVoiceId && spans.all { now - it.endMs > 60_000 }
+            id != liteMemory.id && spans.all { now - it.endMs > 60_000 }
         }.keys
         expired.forEach { liteVoiceEvidence.remove(it); liteAutoEvidence.remove(it) }
         fullAutoEvidence.values.forEach { records -> records.removeAll { now - it.validUntilMs > 60_000 } }
@@ -728,7 +654,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
         synchronized(lock) { results.clear(); activities.clear(); firstSeen.clear() }
         liteWindow.clear()
-        liteAnchorVector?.fill(0f); liteAnchorVector = null
+        liteMemory.clear()
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
         beforeClear()
         store.clear()

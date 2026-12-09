@@ -89,7 +89,9 @@ def summarize(rows):
             'plain_pct': 100 * plain / total, 'labels_per_speaker': sum(labels) / len(labels),
             'speakers_labelled': sum(n > 0 for n in labels), 'fragmented_speakers': sum(n > 1 for n in labels),
             'turns_labelled': len(observed), 'total_turns': len(latencies),
-            'median_first_label_ms': median(observed) if observed else None}
+            'median_first_label_ms': median(observed) if observed else None,
+            'both_a_turns_labelled': sum(row['both_a_labelled'] for row in rows),
+            'a_label_reused': sum(row['a_reused'] for row in rows)}
 
 
 if __name__ == '__main__':
@@ -103,9 +105,10 @@ if __name__ == '__main__':
     rows = []
     for line in run.stdout.splitlines():
         if line.startswith('SPEAKER\t'):
-            _, session, total, correct, wrong, plain, labels, latencies = line.split('\t')
+            _, session, total, correct, wrong, plain, labels, latencies, both_a, reused_a = line.split('\t')
             rows.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
-                             labels_per_speaker=list(map(int, labels.split(','))), first_label_ms=list(map(int, latencies.split(',')))))
+                             labels_per_speaker=list(map(int, labels.split(','))), first_label_ms=list(map(int, latencies.split(','))),
+                             both_a_labelled=both_a == 'true', a_reused=reused_a == 'true'))
     if len(rows) != 8:
         raise RuntimeError('Expected eight conversation results')
     summary = {'all': summarize(rows), 'near': summarize(rows[::2]), 'simulated_far': summarize(rows[1::2])}
