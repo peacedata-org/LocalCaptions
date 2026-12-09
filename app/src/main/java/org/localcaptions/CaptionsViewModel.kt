@@ -75,7 +75,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         pipeline.onChanged = { changes.trySend(Unit) }
         viewModelScope.launch(Dispatchers.Default) {
             for (change in changes) {
-                operations.withLock { refreshCaptions() }
+                refreshCaptions()
                 delay(100)
             }
         }
