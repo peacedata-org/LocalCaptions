@@ -8,5 +8,5 @@ docker image inspect "$image" >/dev/null 2>&1 || docker build -t "$image" "$proj
 docker volume create localcaptions-gradle >/dev/null
 docker run --rm -u "$(id -u):$(id -g)" \
   -v "$project_dir":/src -v localcaptions-gradle:/gradle-cache \
-  -e HOME=/gradle-cache/home -e GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g" \
+  -e HOME=/gradle-cache/home -e JAVA_TOOL_OPTIONS=-Duser.home=/gradle-cache/home -e GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g" \
   "$image" ./gradlew --no-daemon "$@"
