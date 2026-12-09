@@ -11,6 +11,7 @@ import argparse
 import array
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -198,6 +199,53 @@ def git_rev():
         return "unknown"
 
 
+def caption_metrics(hyps):
+    """Clip-end proxy and visible suffix rewrites, using actual publication times."""
+    partial, final = [], []
+    rewrites = words = chars = duration = sentences = punct = capital = 0
+    for h in hyps:
+        if "events" not in h:
+            continue
+        duration += h["durationMs"]
+        previous, finals = {}, []
+        for e in h["events"]:
+            segment, text = e["segment"], e["text"]
+            old = previous.get(segment, "")
+            prefix = len(os.path.commonprefix([old, text]))
+            rewrites += len(old) - prefix
+            # Count previously displayed words touched by a rewrite, not new suffixes.
+            words += sum(m.end() > prefix for m in re.finditer(r"\w+", old)) if prefix < len(old) else 0
+            previous[segment] = text
+            if e["final"]:
+                finals.append(e)
+                chars += len(text)
+                sentences += 1
+                punct += bool(re.search(r"[.!?…][\"'»”)]*$", text.strip()))
+                capital += next((c.isupper() for c in text if c.isalpha()), False)
+        if finals:
+            last = finals[-1]
+            final.append(last["ms"] - h["durationMs"])
+            tokens = normalize(last["text"])
+            if tokens:
+                first = next((e for e in h["events"] if not e["final"] and e["segment"] == last["segment"]
+                              and normalize(e["text"])[:len(tokens)] == tokens), None)
+                if first is not None:
+                    partial.append(first["ms"] - h["durationMs"])
+    if not duration:
+        return {}
+    def percentile(values, q):
+        if not values:
+            return None
+        return sorted(values)[math.ceil(q * len(values)) - 1]
+    return {"partialMedianMs": percentile(partial, .5), "partialP90Ms": percentile(partial, .9),
+            "finalMedianMs": percentile(final, .5), "finalP90Ms": percentile(final, .9),
+            "partialClips": len(partial), "finalClips": len(final),
+            "rewrittenCharsPerSec": round(rewrites * 1000 / duration, 3),
+            "rewrittenWords": words, "rewritePercent": round(100 * rewrites / max(chars, 1), 2),
+            "terminalPunctuationPercent": round(100 * punct / sentences, 2) if sentences else None,
+            "capitalStartPercent": round(100 * capital / sentences, 2) if sentences else None}
+
+
 def score_one(set_name, engine, label=None):
     local = DATA / set_name
     refs = {r["id"]: r for r in map(json.loads, (local / "refs.jsonl").read_text().splitlines())}
@@ -210,7 +258,7 @@ def score_one(set_name, engine, label=None):
         rc, hc = " ".join(rw), " ".join(hw)
         we, ce = edits(rw, hw), edits(rc, hc)
         # Golos spells numbers out; GigaAM writes digits. "nodigits" scores only clips without that format mismatch.
-        for g in ("all", r["domain"]) + (() if any(c.isdigit() for c in hc) else ("nodigits",)):
+        for g in ("all", r["domain"], "digits" if any(c.isdigit() for c in hc) else "nodigits"):
             s = groups.setdefault(g, {"clips": 0, "words": 0, "wordErrors": 0, "chars": 0, "charErrors": 0, "empty": 0, "digits": 0})
             s["clips"] += 1; s["words"] += len(rw); s["wordErrors"] += we
             s["chars"] += len(rc); s["charErrors"] += ce
@@ -223,7 +271,8 @@ def score_one(set_name, engine, label=None):
     device = json.loads(summary_path.read_text()) if summary_path.exists() else {}
     result = {"set": set_name, "engine": engine, "rev": git_rev(), "label": label,
               "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "rtf": device.get("rtf"),
-              "modelLoadMs": device.get("modelLoadMs"), "groups": groups}
+              "modelLoadMs": device.get("modelLoadMs"), "peakRssBytes": device.get("peakRssBytes"),
+              "modelBytes": device.get("modelBytes"), "caption": caption_metrics(hyps.values()), "groups": groups}
     results_dir = DATA / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
     previous = sorted(results_dir.glob(f"{set_name}--{engine}--*.json"))
@@ -240,6 +289,13 @@ def score_one(set_name, engine, label=None):
             b = base["groups"][g]
             line += f" {s['wer'] - b['wer']:+6.2f} {s['cer'] - b['cer']:+6.2f}"
         print(line)
+    print(f"\n{'metric':30} {'value':>14} {'Δ':>14}")
+    metrics = {**{k: result.get(k) for k in ("rtf", "modelLoadMs", "peakRssBytes", "modelBytes")}, **result["caption"]}
+    old_metrics = {**(base or {}), **(base or {}).get("caption", {})}
+    for key, value in metrics.items():
+        old = old_metrics.get(key)
+        delta = f"{value - old:+.3f}" if value is not None and old is not None else "—"
+        print(f"{key:30} {str(round(value, 3)) if value is not None else '—':>14} {delta:>14}")
     if base:
         print(f"(Δ vs {previous[-1].name})")
     print(f"worst clips: {local / f'worst-{engine}.txt'}")

@@ -15,5 +15,5 @@ fun main(args: Array<String>) {
     val started = System.nanoTime()
     val engine = GigaAMV4Asr(modelDir)
     val loadMs = (System.nanoTime() - started) / 1_000_000
-    AsrEval.run(engine, "gigaam-v4", modelDir, dir, tag, names, limit, loadMs, ::println)
+    AsrEval.run(engine, "gigaam-v4", modelDir, dir, tag, names, limit, loadMs, paced = true, progress = ::println)
 }
