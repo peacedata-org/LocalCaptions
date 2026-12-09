@@ -26,6 +26,19 @@ Android-приложение на Kotlin/Compose для разговоров н�
 
 ## Сборка
 
+### Через Docker (рекомендуется, локальный CI)
+
+На компьютере нужны только Docker, `adb` и Python 3.11+; JDK 21 и Android SDK 35 живут в образе `docker/Dockerfile`, кэш Gradle — в томе `localcaptions-gradle`.
+
+```bash
+scripts/ci.sh                         # модели, unit-тесты, lint, APK и androidTest APK
+scripts/ci.sh device 192.168.50.31:43935   # + установка и инструментальные тесты на телефоне
+scripts/ci.sh eval   192.168.50.31:43935   # + WER/CER на Golos (docs/evaluation.md)
+scripts/docker-gradle.sh <задачи>     # любая задача Gradle в контейнере
+```
+
+### Вручную
+
 Требуются JDK 21, Android SDK (platforms;android-35, build-tools;35.0.0, platform-tools), Python **3.11+** для проверки артефактов. Закреплены Gradle 8.13, AGP 8.12.3, Kotlin 2.3.20, KSP 2.3.15, Sherpa-ONNX 2.0.3 со статическим ONNX Runtime, отдельный ONNX Runtime Android 1.32.0 для GigaAM и LiteRT 2.2.0. На этом компьютере SDK установлен в `/home/kate/Android/Sdk`, JDK — `/home/kate/.local/share/localcaptions-tools/jdk`.
 
 ```bash
@@ -57,7 +70,7 @@ python3 tools/provision_models.py
 
 ## Проверки и ограничения
 
-Результаты конкретной сборки и телефона записаны в [docs/validation.md](docs/validation.md). Подробности ML, лицензии и проверки — [docs/models.md](docs/models.md). Сценарии ручной приёмки — [docs/acceptance.md](docs/acceptance.md).
+Результаты конкретной сборки и телефона записаны в [docs/validation.md](docs/validation.md). Подробности ML, лицензии и проверки — [docs/models.md](docs/models.md). Сценарии ручной приёмки — [docs/acceptance.md](docs/acceptance.md). Измерение WER/CER на корпусе Golos (SberDevices) — [docs/evaluation.md](docs/evaluation.md).
 
 T-one даёт потоковый текст и временные отметки CTC-символов. GigaAM-v4 работает на Android через четыре настоящих потоковых ONNX-графа, ONNX Runtime CPU, RNNT e2e и контекст 160 мс; переносит frontend/encoder/decoder state между пакетами, удаляет опубликованные префиксы текста и ограничивает остаточный ledger. Это параметр контекста модели, а не обещание задержки интерфейса. Временные отметки обоих ASR приблизительные: приложение не делит смешанный текст по выдуманным меткам слов. FULL определяет активность спикеров, а не физически разделяет голоса. Косинусное сходство не показывается как вероятность личности; начальные пороги нуждаются в проверке на голосах конкретных людей.
 

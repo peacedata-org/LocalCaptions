@@ -18,3 +18,8 @@ experiments/gigaam-v4-160/*.data
 __pycache__/
 *.pyc
 .venv*/
+
+# Local evaluation corpora (large; see docs/evaluation.md)
+/eval-data
+# Agent/git worktrees
+/.worktrees/
