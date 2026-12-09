@@ -99,7 +99,7 @@ def run(args):
             cmd += ["-e", "asrEvalTag", tag]
         if args.limit:
             cmd += ["-e", "asrEvalLimit", str(args.limit)]
-        log = adb(args.serial, *cmd, capture_output=True).stdout
+        log = adb(args.serial, *cmd, RUNNER, capture_output=True).stdout
         if "OK (" not in log:
             sys.exit(f"instrumentation failed:\n{log[-3000:]}")
         for name in (f"hyp-{tag}.jsonl", f"summary-{tag}.json"):
