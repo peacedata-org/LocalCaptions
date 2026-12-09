@@ -202,7 +202,7 @@ def git_rev():
 def caption_metrics(hyps):
     """Audio-clock speech-end latency and visible suffix rewrites."""
     partial, final, first_word = [], [], []
-    unfinished = 0
+    unfinished = no_speech = 0
     rewrites = words = chars = duration = sentences = punct = capital = 0
     for h in hyps:
         if "events" not in h or "speechEndMs" not in h:
@@ -224,6 +224,7 @@ def caption_metrics(hyps):
                 punct += bool(re.search(r"[.!?…][\"'»”)]*$", text.strip()))
                 capital += next((c.isupper() for c in text if c.isalpha()), False)
         speech_start, speech_end = h.get("speechStartMs"), h.get("speechEndMs")
+        no_speech += speech_end is None
         first = next((e for e in h["events"] if normalize(e["text"])), None)
         if first is not None and speech_start is not None:
             first_word.append(first["ms"] - speech_start)
@@ -247,7 +248,7 @@ def caption_metrics(hyps):
         return sorted(values)[math.ceil(q * len(values)) - 1]
     return {"partialMedianMs": percentile(partial, .5), "partialP90Ms": percentile(partial, .9),
             "finalMedianMs": percentile(final, .5), "finalP90Ms": percentile(final, .9),
-            "partialClips": len(partial), "finalClips": len(final), "unfinishedClips": unfinished,
+            "partialClips": len(partial), "finalClips": len(final), "unfinishedClips": unfinished, "noSpeechBoundsClips": no_speech,
             "firstWordMedianMs": percentile(first_word, .5), "firstWordP90Ms": percentile(first_word, .9),
             "firstWordClips": len(first_word),
             "rewrittenCharsPerSec": round(rewrites * 1000 / duration, 3),

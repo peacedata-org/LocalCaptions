@@ -34,12 +34,15 @@ object AsrEval {
                     writer.write(JSONObject().put("id", name).put("text", text).put("durationMs", durationMs)
                         .put("inferenceMs", elapsedMs).put("partials", results.count { !it.result.isFinal })
                         .apply { if (endpointing) {
-                            val speech = samples.indices.step(320).filter { start ->
+                            val energy = samples.indices.step(320).map { start ->
                                 val end = minOf(start + 320, samples.size)
-                                (start until end).sumOf { samples[it].toDouble() * samples[it] } / (end - start) >= 0.000004
+                                (start until end).sumOf { samples[it].toDouble() * samples[it] } / (end - start)
                             }
-                            put("speechStartMs", speech.firstOrNull()?.let { it * 1000L / 16000 })
-                            put("speechEndMs", speech.lastOrNull()?.let { minOf(it + 320, samples.size) * 1000L / 16000 })
+                            val threshold = minOf(0.000004, (energy.maxOrNull() ?: 0.0) * 0.01).coerceAtLeast(1e-10)
+                            val first = energy.indexOfFirst { it >= threshold }
+                            val last = energy.indexOfLast { it >= threshold }
+                            put("speechStartMs", if (first >= 0) first * 20L else JSONObject.NULL)
+                            put("speechEndMs", if (last >= 0) minOf((last + 1) * 320, samples.size) * 1000L / 16000 else JSONObject.NULL)
                             put("events", JSONArray(results.map { (r, ms) ->
                             JSONObject().put("segment", r.segmentId).put("text", r.text)
                                 .put("final", r.isFinal).put("ms", ms)
