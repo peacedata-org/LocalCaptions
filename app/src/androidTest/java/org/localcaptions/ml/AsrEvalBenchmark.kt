@@ -17,7 +17,7 @@ import org.localcaptions.core.AudioChunk
  * Offline ASR quality benchmark on a PUBLIC labelled corpus (e.g. Golos test).
  *
  * Opt-in only: requires `-e asrEvalEngine tone|gigaam-v4`. Reads `list.txt` (one WAV file name per line)
- * from `asrEvalDir` (default: the app's external files dir `eval/`), streams each clip through the real
+ * from `asrEvalDir` (default: app-internal `files/eval/`), streams each clip through the real
  * engine in 100 ms packets exactly like live captions, and writes `hyp-<engine>.jsonl` next to it.
  * Hypotheses are stored because the inputs are public corpus clips, never user recordings.
  * Scoring (WER/CER) happens on the host: tools/asr_eval.py.
@@ -30,7 +30,7 @@ class AsrEvalBenchmark {
         val args = InstrumentationRegistry.getArguments()
         val engineId = args.getString("asrEvalEngine").orEmpty()
         assumeTrue("Opt in with -e asrEvalEngine tone|gigaam-v4", engineId.isNotBlank())
-        val dir = args.getString("asrEvalDir")?.let(::File) ?: File(context.getExternalFilesDir(null), "eval")
+        val dir = args.getString("asrEvalDir")?.let(::File) ?: File(context.filesDir, "eval")
         val names = File(dir, "list.txt").readLines().map(String::trim).filter(String::isNotEmpty)
         val limit = args.getString("asrEvalLimit")?.toIntOrNull() ?: names.size
         val models = ModelRepository(context)
