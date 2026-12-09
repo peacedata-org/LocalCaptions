@@ -82,7 +82,14 @@ class SessionCaptionStore(
     /** Raw automatic identities plus current manual overrides, captured under one lock. Memory only. */
     @Synchronized fun summarySnapshot() = CaptionStoreSnapshot(captions.values.toList(), bindings.values.toList())
 
-    @Synchronized fun allCaptions(): List<Caption> = captions.values.map { caption ->
+    @Synchronized fun allCaptions(): List<Caption> = orderedCaptions(captions.values)
+
+    @Synchronized fun segmentCaptions(segmentId: String): List<Caption> {
+        val prefix = "$segmentId:"
+        return orderedCaptions(captions.values.filter { it.id == segmentId || it.id.startsWith(prefix) })
+    }
+
+    private fun orderedCaptions(values: Collection<Caption>): List<Caption> = values.map { caption ->
         val manual = caption.speakerId?.let { bindings[it] }?.takeIf { it.source == BindingSource.MANUAL }
         if (manual != null) caption.copy(contactId = manual.contactId) else caption
     }.sortedWith(compareBy<Caption> { it.startMs }.thenBy { it.id })

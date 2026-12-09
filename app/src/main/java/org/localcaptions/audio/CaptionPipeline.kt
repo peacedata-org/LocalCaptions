@@ -624,7 +624,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun realign() {
         synchronized(lock) {
             for (result in results.values) {
-                val previous = store.allCaptions().filter { it.id == result.segmentId || it.id.startsWith("${result.segmentId}:") }
+                val previous = store.segmentCaptions(result.segmentId)
                 val aligned = aligner.align(result, activities).map { fresh ->
                     val prior = previous.firstOrNull { it.id == fresh.id }
                         ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
