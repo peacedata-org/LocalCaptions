@@ -1,6 +1,9 @@
 package org.localcaptions.eval
 
 import com.k2fsa.sherpa.onnx.*
+import ai.onnxruntime.*
+import java.lang.management.ManagementFactory
+import java.nio.FloatBuffer
 import org.localcaptions.core.*
 import java.io.File
 import javax.sound.sampled.AudioSystem
@@ -8,11 +11,27 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
 
-fun main() {
+fun main(args: Array<String>) {
     val data = File("eval-data/speaker")
     val models = File("app/src/main/assets/models")
-    val extractor = SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
-        .setModel(File(models, "campplus.onnx").path).setNumThreads(2).setDebug(false).setProvider("cpu").build())
+    val model = args.first()
+    val modelFile = when (model) {
+        "campplus" -> File(models, "campplus.onnx")
+        "redimnet" -> File(data, "redimnet2-plus.onnx")
+        else -> error("Unknown model: $model")
+    }
+    val thresholds = args.drop(1).map(String::toDouble)
+    require(thresholds.isEmpty() || thresholds.size == 8)
+    val extractor = if (model == "campplus") SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
+        .setModel(modelFile.path).setNumThreads(2).setDebug(false).setProvider("cpu").build()) else null
+    val env = OrtEnvironment.getEnvironment()
+    val ort = if (extractor == null) OrtSession.SessionOptions().use { options ->
+        options.setIntraOpNumThreads(2)
+        options.setInterOpNumThreads(1)
+        env.createSession(modelFile.path, options)
+    } else null
+    val cpu = ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+    println("MODEL\t$model\t${modelFile.length()}")
     val vad = Vad(VadModelConfig.builder().setSileroVadModelConfig(SileroVadModelConfig.builder()
         .setModel(File(models, "silero/silero_vad.onnx").path).setThreshold(.5f).setWindowSize(512)
         .setMinSpeechDuration(.25f).setMinSilenceDuration(.064f).build())
@@ -25,24 +44,43 @@ fun main() {
         } finally { vad.reset() }
     }
     fun embedding(pcm: FloatArray): FloatArray {
-        val stream = extractor.createStream()
-        try {
-            stream.acceptWaveform(pcm, 16000); stream.inputFinished()
-            check(extractor.isReady(stream))
-            val v = extractor.compute(stream)
-            val norm = sqrt(v.sumOf { it.toDouble() * it })
-            return FloatArray(v.size) { (v[it] / norm).toFloat() }
-        } finally { stream.release() }
+        val v = if (extractor != null) {
+            val stream = extractor.createStream()
+            try {
+                stream.acceptWaveform(pcm, 16000); stream.inputFinished()
+                check(extractor.isReady(stream))
+                extractor.compute(stream)
+            } finally { stream.release() }
+        } else OnnxTensor.createTensor(env, FloatBuffer.wrap(pcm), longArrayOf(1, pcm.size.toLong())).use { tensor ->
+            ort!!.run(mapOf("waveform" to tensor)).use { result ->
+                (result[0].value as Array<*>).single() as FloatArray
+            }
+        }
+        val norm = sqrt(v.sumOf { it.toDouble() * it })
+        return FloatArray(v.size) { (v[it] / norm).toFloat() }
     }
     try {
         for (file in data.listFiles()!!.filter { it.name.endsWith(".tsv") }.sorted()) {
             val audio = AudioSystem.getAudioInputStream(File(data, file.nameWithoutExtension + ".wav")).use { it.readAllBytes() }
             val short = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             val pcm = FloatArray(short.remaining()) { short.get() / 32768f }
-            val window = LiteWindow(); val memory = LiteVoiceMemory()
+            val window = if (thresholds.isEmpty()) LiteWindow() else LiteWindow(thresholds[0], thresholds[1], thresholds[2], thresholds[3])
+            val memory = if (thresholds.isEmpty()) LiteVoiceMemory() else LiteVoiceMemory(thresholds[4], thresholds[5], thresholds[6], thresholds[7])
             val activity = mutableListOf<Pair<String, SpeechSpan>>()
             var lastMs = 0L; var next = 0
             val rows = file.readLines().map { it.split('\t') }
+            // Non-overlapping complete 2-second windows within reference turns.
+            // Warm up separately, then measure process CPU time (both inference threads).
+            embedding(pcm.copyOfRange(0, 32000))
+            for (r in rows) {
+                for (start in r[0].toInt()..r[1].toInt() - 32000 step 32000) {
+                    val samples = pcm.copyOfRange(start, start + 32000)
+                    val before = cpu.processCpuTime
+                    val vector = embedding(samples)
+                    val elapsed = (cpu.processCpuTime - before) / 1e6
+                    println("PAIR\t${file.nameWithoutExtension}\t${r[2]}\t$elapsed\t${vector.joinToString(",")}")
+                }
+            }
             val firstLabels = LongArray(rows.size) { -1 }
             for (offset in pcm.indices step 1600) {
                 val chunk = AudioChunk("eval", offset.toLong(), 16000, pcm.copyOfRange(offset, minOf(offset + 1600, pcm.size)))
@@ -85,5 +123,5 @@ fun main() {
             println("SPEAKER\t${file.nameWithoutExtension}\t$total\t$correct\t${labelled - correct}\t${total - labelled}\t${counts.values.joinToString(",") { it.size.toString() }}\t${firstLabels.joinToString(",")}\t$bothA\t$reusedA")
             memory.clear()
         }
-    } finally { extractor.release(); vad.release() }
+    } finally { extractor?.release(); ort?.close(); vad.release() }
 }
