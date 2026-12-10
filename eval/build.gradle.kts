@@ -16,6 +16,7 @@ tasks.register<JavaExec>("nemotronEval") {
 }
 dependencies {
     add(speaker.implementationConfigurationName, project(":core"))
+    add(speaker.implementationConfigurationName, "com.microsoft.onnxruntime:onnxruntime:1.32.0")
     add(speaker.implementationConfigurationName, files(rootProject.file("eval-data/speaker/sherpa-jvm.jar")))
     add(speaker.runtimeOnlyConfigurationName, files(rootProject.file("eval-data/speaker/sherpa-native.jar")))
     implementation(project(":asr"))
@@ -25,5 +26,6 @@ dependencies {
 tasks.register<JavaExec>("speakerEval") {
     classpath = speaker.runtimeClasspath
     mainClass.set("org.localcaptions.eval.SpeakerEvalKt")
+    args(providers.gradleProperty("speakerArgs").orElse("campplus").get().split(','))
     workingDir = rootProject.projectDir
 }

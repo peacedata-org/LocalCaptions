@@ -3,7 +3,8 @@ package org.localcaptions.core
 import kotlin.math.sqrt
 
 /** Shared anonymous-speaker evidence gate; VAD and embedding engines are injected. */
-class LiteWindow {
+class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Double = .70,
+    private val cleanBetweenMin: Double = .75, private val cleanWithinMin: Double = .82) {
     private val pcm = ArrayDeque<Float>()
     private var startMs = 0L
     private var lastDecision = 0L
@@ -55,13 +56,13 @@ class LiteWindow {
                 b = embed(last) ?: return Decision.Reject
                 val between = cosine(a, b)
                 val within = minOf(cosine(a, vector), cosine(b, vector))
-                if (between < .55 || within < .70) return Decision.Reject
+                if (between < betweenMin || within < withinMin) return Decision.Reject
                 // Naming retains the original gate. Memory seeds/updates use stronger evidence
                 // than anonymous colour; a VAD/embedding consistency check is not an overlap detector.
                 val strict = fraction >= .7f && window.size / 16 * fraction >= 1500 && af >= .8f && bf >= .8f &&
                     between >= .90 && within >= .90
                 val clean = window.size / 16 * fraction >= 1500 && af >= .65f && bf >= .65f &&
-                    between >= .75 && within >= .82
+                    between >= cleanBetweenMin && within >= cleanWithinMin
                 val contact = if (strict) candidate(a, af)?.takeIf { it == candidate(b, bf) } else null
                 accepted = true
                 return Decision.Evidence(span, vector, (window.size * 1000L / 16000 * fraction).toLong(), contact, strict, clean)
@@ -83,7 +84,8 @@ private fun cosine(a: FloatArray, b: FloatArray): Double =
     if (a.size != b.size) -1.0 else a.indices.sumOf { (a[it] * b[it]).toDouble() }
 
 /** Bounded in-memory exemplars per session. Only clean, disjoint observations can add exemplars. */
-class LiteVoiceMemory {
+class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: Double = .60,
+    private val marginMin: Double = .10, private val updateMin: Double = .75) {
     private data class Voice(val vectors: MutableList<FloatArray>, var updatedUntil: Long)
     private val voices = linkedMapOf<String, Voice>()
     var id: String? = null
@@ -96,13 +98,13 @@ class LiteVoiceMemory {
         val scores = voices.map { (key, voice) -> key to voice.vectors.maxOf { cosine(it, vector) } }
             .sortedByDescending { it.second }
         val best = scores.firstOrNull()
-        if (best != null && best.second >= .48) {
+        if (best != null && best.second >= newBelow) {
             val named = strict(best.first)
             val margin = best.second - (scores.getOrNull(1)?.second ?: -1.0)
             val voice = voices.getValue(best.first)
-            if (best.second < .60 || margin < (if (named) .16 else .10) ||
+            if (best.second < matchMin || margin < (if (named) .16 else marginMin) ||
                 (named && (!evidence.strict || cosine(voice.vectors.first(), vector) < .94))) return null
-            if (!named && clean && evidence.span.startMs >= voice.updatedUntil && best.second >= .75 && best.second < .96) {
+            if (!named && clean && evidence.span.startMs >= voice.updatedUntil && best.second >= updateMin && best.second < .96) {
                 if (voice.vectors.size == 3) voice.vectors.removeAt(1).fill(0f)
                 voice.vectors += vector.copyOf(); voice.updatedUntil = evidence.span.endMs
             }
