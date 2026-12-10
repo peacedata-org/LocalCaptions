@@ -5,6 +5,9 @@ import kotlin.math.min
 
 /** Time matching only. Segment-only ASR is never arbitrarily split into guessed words. */
 class CaptionAligner(private val minimumCoverage: Float = .75f) {
+    // Anonymous reader colour tolerates gaps; the app separately requires full evidence
+    // for automatic contact identity/suppression. Competing speakers still veto assignment.
+    companion object { fun lite() = CaptionAligner(.5f) }
     init { require(minimumCoverage in .5f..1f) }
     private data class Assignment(val speaker: String?, val overlap: Boolean, val uncertain: Boolean,
         val detectedSpeakerIds: List<String> = emptyList())

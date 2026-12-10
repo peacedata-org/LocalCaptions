@@ -34,6 +34,17 @@ class CaptionPipelineTest {
         assertTrue(restored.uncertain)
     }
 
+    @Test fun lateCompetingLiteEvidenceRemovesAnonymousColour() {
+        activity().add(SpeakerActivity("lite-a", 0, 2000))
+        call("recordLiteVoiceEvidence", "lite-a", SpeechSpan(0, 2000))
+        accept(AsrResult("utterance", 0, 2000, "Текст", isFinal = true))
+        assertEquals("lite-a", pipeline.visibleCaptions().single().speakerId)
+        activity().add(SpeakerActivity("lite-b", 1000, 2000))
+        call("recordLiteVoiceEvidence", "lite-b", SpeechSpan(1000, 2000))
+        call("realign")
+        assertNull(pipeline.visibleCaptions().single().speakerId)
+    }
+
     @Test fun textOnlyDoesNotDelayUnknownSpeechForAnImpossibleIdentityDecision() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
         pipeline.updateContacts(listOf(excluded), emptyList())

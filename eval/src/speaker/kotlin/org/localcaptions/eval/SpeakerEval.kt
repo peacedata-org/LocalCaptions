@@ -106,7 +106,7 @@ fun main(args: Array<String>) {
             asr.flush().forEach { results[it.segmentId] = it }
             asr.close()
             val activities = activity.map { (id, span) -> SpeakerActivity(id, span.startMs, span.endMs) }
-            val aligner = CaptionAligner()
+            val aligner = CaptionAligner.lite()
             val captions = results.values.flatMap { aligner.align(it, activities) }
             // Score the time occupied by displayed captions intersecting reference speech turns.
             // One-to-one mapping penalizes fragmentation. Silence and missing ASR text are not scored.
