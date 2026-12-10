@@ -121,6 +121,7 @@ if __name__ == '__main__':
     run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval', '-Pkotlin.compiler.execution.strategy=in-process', '-PspeakerArgs=' + config], cwd=ROOT, check=True,
                          text=True, stdout=subprocess.PIPE)
     rows = []
+    turns = {}
     windows = []
     size = None
     for line in run.stdout.splitlines():
@@ -129,6 +130,9 @@ if __name__ == '__main__':
         elif line.startswith('PAIR\t'):
             _, session, speaker, cpu_ms, vector = line.split('\t')
             windows.append((int(session.rsplit('-', 1)[1]), speaker, float(cpu_ms), list(map(float, vector.split(',')))))
+        elif line.startswith('TURN\t'):
+            _, session, turn, causes = line.split('\t')
+            turns.setdefault(session, {})[turn] = {k: int(v) for k, v in (c.split(':') for c in causes.split(',') if c)}
         elif line.startswith('SPEAKER\t'):
             _, session, total, correct, wrong, plain, labels, latencies, both_a, reused_a = line.split('\t')
             rows.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
@@ -152,7 +156,7 @@ if __name__ == '__main__':
                                   mean_cpu_ms=sum(w[2] for w in subset)/len(subset))
     summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows))
     result = dict(label=args.label, dataset=args.set, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-                  summary=summary, rows=rows)
+                  summary=summary, rows=rows, turns=turns)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     path = DATA / f'result-{stamp}.json'
     path.write_text(json.dumps(result, indent=2) + '\n')

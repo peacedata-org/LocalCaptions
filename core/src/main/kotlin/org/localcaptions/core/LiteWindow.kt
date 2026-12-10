@@ -18,13 +18,19 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
             val verifiedContact: String?, val strict: Boolean, val clean: Boolean) : Decision
     }
 
+    var rejection: String? = null
+        private set
+
+    private fun reject(reason: String): Decision { rejection = reason; return Decision.Reject }
+
     fun clear() { pcm.clear(); quietSince = null; lastDecision = 0 }
 
     fun accept(chunk: AudioChunk, vad: (FloatArray) -> Float, embed: (FloatArray) -> FloatArray?,
         candidate: (FloatArray, Float) -> String?): Decision {
+        rejection = null
         val energy = sqrt(chunk.pcm.sumOf { (it * it).toDouble() } / chunk.pcm.size)
         val clipping = chunk.pcm.count { kotlin.math.abs(it) >= .99f }.toFloat() / chunk.pcm.size
-        if (clipping > .01f) { pcm.clear(); quietSince = null; return Decision.Reject }
+        if (clipping > .01f) { pcm.clear(); quietSince = null; return reject("clipping") }
         if (energy < .003) {
             if (quietSince == null) quietSince = chunk.startMs
             if (chunk.endMs - quietSince!! <= 800 && pcm.isNotEmpty()) append(chunk)
@@ -38,10 +44,10 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
         val window = pcm.toFloatArray()
         try {
             val fraction = vad(window)
-            if (fraction < .55f || window.size / 16 * fraction < 1000) return Decision.Reject
+            if (fraction < .55f || window.size / 16 * fraction < 1000) return reject("vad")
             val span = SpeechSpan(startMs, chunk.endMs)
             if (!quality.evaluate(AudioChunk(chunk.sessionId, startMs * 16, 16000, window), listOf(span)).usableForProfile) {
-                return Decision.Reject
+                return reject("quality")
             }
             val vector = embed(window) ?: return Decision.Wait
             val first = window.copyOfRange(0, 24_000)
@@ -51,12 +57,12 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
             var accepted = false
             try {
                 val af = vad(first); val bf = vad(last)
-                if (af < .55f || bf < .55f) return Decision.Reject
-                a = embed(first) ?: return Decision.Reject
-                b = embed(last) ?: return Decision.Reject
+                if (af < .55f || bf < .55f) return reject("vad")
+                a = embed(first) ?: return reject("embedding")
+                b = embed(last) ?: return reject("embedding")
                 val between = cosine(a, b)
                 val within = minOf(cosine(a, vector), cosine(b, vector))
-                if (between < betweenMin || within < withinMin) return Decision.Reject
+                if (between < betweenMin || within < withinMin) return reject("consistency")
                 // Naming retains the original gate. Memory seeds/updates use stronger evidence
                 // than anonymous colour; a VAD/embedding consistency check is not an overlap detector.
                 val strict = fraction >= .7f && window.size / 16 * fraction >= 1500 && af >= .8f && bf >= .8f &&
@@ -91,8 +97,14 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
     var id: String? = null
         private set
 
+    var rejection: String? = null
+        private set
+
+    private fun reject(reason: String): String? { rejection = reason; return null }
+
     fun resolve(evidence: LiteWindow.Decision.Evidence, strict: (String) -> Boolean, create: () -> String): String? {
-        if (evidence.span.overlap) return null
+        rejection = null
+        if (evidence.span.overlap) return reject("overlap")
         val vector = evidence.vector
         val clean = evidence.clean && evidence.speechMs >= 1300
         val scores = voices.map { (key, voice) -> key to voice.vectors.maxOf { cosine(it, vector) } }
@@ -102,15 +114,16 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
             val named = strict(best.first)
             val margin = best.second - (scores.getOrNull(1)?.second ?: -1.0)
             val voice = voices.getValue(best.first)
-            if (best.second < matchMin || margin < (if (named) .16 else marginMin) ||
-                (named && (!evidence.strict || cosine(voice.vectors.first(), vector) < .94))) return null
+            if (best.second < matchMin) return reject("grey")
+            if (margin < (if (named) .16 else marginMin)) return reject("margin")
+            if (named && (!evidence.strict || cosine(voice.vectors.first(), vector) < .94)) return reject("named")
             if (!named && clean && evidence.span.startMs >= voice.updatedUntil && best.second >= updateMin && best.second < .96) {
                 if (voice.vectors.size == 3) voice.vectors.removeAt(1).fill(0f)
                 voice.vectors += vector.copyOf(); voice.updatedUntil = evidence.span.endMs
             }
             return best.first.also { id = it }
         }
-        if (voices.size >= 32 || !clean) return null
+        if (voices.size >= 32 || !clean) return reject("no_clean_seed")
         return create().also {
             voices[it] = Voice(mutableListOf(vector.copyOf()), evidence.span.endMs)
             id = it

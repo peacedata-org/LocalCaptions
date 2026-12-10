@@ -87,6 +87,11 @@ fun main(args: Array<String>) {
                 }
             }
             val firstLabels = LongArray(rows.size) { -1 }
+            val causes = rows.map { mutableMapOf<String, Int>() }
+            fun countAt(endMs: Long, cause: String) {
+                val turn = rows.indexOfFirst { endMs > it[0].toLong() / 16 && endMs <= it[1].toLong() / 16 }
+                if (turn >= 0) causes[turn].merge(cause, 1, Int::plus)
+            }
             val results = linkedMapOf<String, AsrResult>()
             val asr = GigaAMV4Asr(File(models, "gigaam-v4"))
             asr.start("eval")
@@ -96,7 +101,12 @@ fun main(args: Array<String>) {
                 when (val d = window.accept(chunk, ::fraction, ::embedding) { _, _ -> null }) {
                     is LiteWindow.Decision.Evidence -> {
                         val id = memory.resolve(d, { false }) { (++next).toString() }
-                        if (id == null) { d.vector.fill(0f); memory.deactivate(); continue }
+                        countAt(chunk.endMs, "window_accepted")
+                        if (id == null) {
+                            countAt(chunk.endMs, memory.rejection ?: "memory")
+                            d.vector.fill(0f); memory.deactivate(); continue
+                        }
+                        countAt(chunk.endMs, "resolved")
                         lastMs = chunk.endMs; activity += id to d.span; d.vector.fill(0f)
                         rows.forEachIndexed { i, r ->
                             if (firstLabels[i] < 0 && d.span.startMs < r[1].toLong() / 16 && d.span.endMs > r[0].toLong() / 16)
@@ -104,7 +114,7 @@ fun main(args: Array<String>) {
                         }
                     }
                     LiteWindow.Decision.Wait -> if (chunk.endMs - lastMs > 15_000) memory.deactivate()
-                    else -> Unit
+                    LiteWindow.Decision.Reject -> countAt(chunk.endMs, window.rejection ?: "rejected")
                 }
             }
             asr.flush().forEach { results[it.segmentId] = it }
@@ -124,6 +134,16 @@ fun main(args: Array<String>) {
                         maxOf(caption.startMs, r[0].toLong() / 16)).coerceAtLeast(0).toInt()
                     if (duration == 0) continue
                     total += duration
+                    causes[index].merge("caption_ms", duration, Int::plus)
+                    if (caption.speakerId == null) {
+                        val relevant = activities.filter { it.startMs < caption.endMs && it.endMs > caption.startMs }
+                        val cause = when {
+                            relevant.isEmpty() -> "no_evidence_ms"
+                            caption.overlap || relevant.map { it.sessionSpeakerId }.distinct().size > 1 -> "competing_ms"
+                            else -> "coverage_ms"
+                        }
+                        causes[index].merge(cause, duration, Int::plus)
+                    }
                     caption.speakerId?.let { id ->
                         labelled += duration; map.merge(id, duration, Int::plus); turnLabels[index] += id
                     }
@@ -133,6 +153,9 @@ fun main(args: Array<String>) {
                 if (maps.isEmpty()) return 0
                 val rest = maps.drop(1)
                 return maxOf(best(rest, used), maps.first().filterKeys { it !in used }.maxOfOrNull { (id, count) -> count + best(rest, used + id) } ?: 0)
+            }
+            causes.forEachIndexed { turn, cause ->
+                println("TURN\t${file.nameWithoutExtension}\t$turn\t${cause.entries.joinToString(",") { "${it.key}:${it.value}" }}")
             }
             val correct = best(counts.values.toList(), emptySet())
             val bothA = turnLabels[0].isNotEmpty() && turnLabels[2].isNotEmpty()
