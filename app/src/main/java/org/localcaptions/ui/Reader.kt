@@ -131,7 +131,7 @@ internal fun CaptionReader(
                         val dot = if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant
                             else speakerDots[markerIndex(requireNotNull(caption.speakerId))]
                         Box(Modifier.size(9.dp).background(dot, CircleShape))
-                        Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+                        Text(if (caption.isSelf) "Я" else if (caption.uncertain) caption.voiceDescription?.let { "$it (?)" } ?: "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

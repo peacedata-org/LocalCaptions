@@ -10,24 +10,48 @@ class VoiceTraits {
         var rough = 0
         var speechMs = 0L
         var syllables = 0L
+        var textMs = 0L
+        var textEndMs = 0L
         var endMs = 0L
         var label: String? = null
     }
     private val voices = mutableMapOf<String, Evidence>()
     private val labels = mutableMapOf<String, Int>()
 
-    @Synchronized fun label(id: String): String? = voices[id]?.label
-    @Synchronized fun needsEvidence(id: String, startMs: Long): Boolean =
-        voices[id]?.let { it.label == null && startMs >= it.endMs } ?: true
+    @Synchronized fun label(id: String): String? = voices[id]?.let { evidence ->
+        evidence.label?.let { it + speed(evidence) }
+    }
 
-    /** Only finalized, single-speaker speech; repeated/overlapping intervals are ignored. */
+    private fun speed(evidence: Evidence): String {
+        if (evidence.textMs < 3000) return ""
+        val rate = evidence.syllables * 1000.0 / evidence.textMs
+        return when {
+            rate >= 6.5 -> ", быстрая речь"
+            rate <= 2.0 && evidence.syllables >= 6 -> ", медленная речь"
+            else -> ""
+        }
+    }
+    @Synchronized fun evidenceStart(id: String, startMs: Long): Long? {
+        val evidence = voices[id] ?: return startMs
+        return if (evidence.label == null) maxOf(startMs, evidence.endMs) else null
+    }
+
+    @Synchronized fun observeText(id: String, startMs: Long, endMs: Long, text: String) {
+        val evidence = voices.getOrPut(id) { Evidence() }
+        if (evidence.textMs >= 3000 || startMs < evidence.textEndMs || endMs <= startMs || text.isBlank()) return
+        evidence.textEndMs = endMs
+        evidence.textMs += endMs - startMs
+        evidence.syllables += text.count { it.lowercaseChar() in "аеёиоуыэюя" }
+    }
+
+    /** Single-speaker PCM evidence; repeated/overlapping intervals are ignored. */
     @Synchronized fun observe(id: String, startMs: Long, endMs: Long, pcm: FloatArray, text: String) {
         val evidence = voices.getOrPut(id) { Evidence() }
         if (evidence.label != null || startMs < evidence.endMs || endMs <= startMs ||
             pcm.size.toLong() != (endMs - startMs) * 16) return
         evidence.endMs = endMs
         evidence.speechMs += endMs - startMs
-        evidence.syllables += text.count { it.lowercaseChar() in "аеёиоуыэюя" }
+        observeText(id, startMs, endMs, text)
         // 50 ms non-overlapping frames; average groups of four samples for cheap 4 kHz correlation.
         val frame = DoubleArray(200)
         for (offset in 0..pcm.size - 800 step 800) {
@@ -56,34 +80,21 @@ class VoiceTraits {
             evidence.voiced++
             if (peaks[lag] < .78) evidence.rough++
         }
-        if (evidence.speechMs < 3000 || evidence.voiced < 30) return
+        // At least 3 s of activity, including 1.2 s of periodic (voiced) frames.
+        if (evidence.speechMs < 3000 || evidence.voiced < 24) return
         var count = 0
         val median = evidence.pitch.indices.first { count += evidence.pitch[it]; count * 2 >= evidence.voiced }
-        // Require 80% of voiced frames to support a demographic-sounding hint.
-        fun confident(range: IntRange) = range.sumOf { evidence.pitch[it] } * 5 >= evidence.voiced * 4
-        val kind = when {
-            median < 150 && confident(60..149) -> "Мужской"
-            median > 280 && confident(281..400) -> "Детский"
-            median in 191..280 && confident(191..280) -> "Женский"
-            else -> ""
-        }
+        // Pitch alone cannot establish gender or age confidently.
         val band = when {
             median < 150 -> "низкий"
             median > 240 -> "высокий"
             else -> "средний"
         }
-        val rough = if (evidence.rough * 4 >= evidence.voiced * 3) " хриплый" else ""
-        val rate = evidence.syllables * 1000.0 / evidence.speechMs
-        val speed = when {
-            rate >= 6.5 -> ", быстрая речь"
-            rate <= 2.0 && evidence.syllables >= 6 -> ", медленная речь"
-            else -> ""
-        }
-        val description = (listOf(kind, band).filter { it.isNotEmpty() }.joinToString(" ") + rough + speed)
-            .replaceFirstChar { it.uppercaseChar() }
+        val rough = if (evidence.rough * 4 >= evidence.voiced * 3) ", хриплый" else ""
+        val description = ("$band голос" + rough).replaceFirstChar { it.uppercaseChar() }
         val number = (labels[description] ?: 0) + 1
         labels[description] = number
-        // Latch once sufficient evidence exists; avoid changing a speaker's label mid-conversation.
+        // Latch pitch/roughness; speech rate can arrive later with finalized text.
         evidence.label = if (number == 1) description else "$description $number"
     }
 }
