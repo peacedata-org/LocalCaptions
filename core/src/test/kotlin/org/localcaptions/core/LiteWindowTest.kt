@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiteWindowTest {
+    @Test fun sparseRunCanConfirmAnAnonymousVoiceButNotIdentifyContact() {
+        val window = LiteWindow()
+        var decision: LiteWindow.Decision = LiteWindow.Decision.Wait
+        for (i in 0..30) {
+            decision = window.accept(AudioChunk("test", i * 1600L, 16000,
+                FloatArray(1600) { if (i in 20..25) 0f else .04f }),
+                { samples -> if (samples.any { it == 0f }) .4f else 1f },
+                { floatArrayOf(1f, 0f) }, { _, _ -> "contact" })
+        }
+        val evidence = decision as LiteWindow.Decision.Evidence
+        assertTrue(evidence.compact)
+        assertFalse(evidence.strict)
+        assertNull(evidence.verifiedContact)
+        assertEquals(250L, evidence.span.startMs)
+    }
     @Test fun rejectedWindowDoesNotDiscardFollowingSpeech() {
         val window = LiteWindow()
         var reject = false
