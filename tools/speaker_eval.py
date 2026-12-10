@@ -60,12 +60,23 @@ def prepare():
     for group in groups.values():
         group.sort(key=lambda item: item[0])
         rng.shuffle(group)
-    for index in range(8):
-        ids = [speakers[(index + offset) % len(speakers)] for offset in (0, 3, 0, 5)]
+    for index in range(32):
+        if index == 8:
+            # All eight source speakers appear in tuning; hold out utterances instead.
+            rng = random.Random(20261210)
+            for group in groups.values():
+                rng.shuffle(group)
+        if index < 8:
+            ids = [speakers[(index + offset) % len(speakers)] for offset in (0, 3, 0, 5)]
+        else:
+            a, b, c = rng.sample(speakers, 3)
+            ids = [a, b, a, b if index % 4 == 0 else c]
         out = array.array('h')
         rows = []
         for speaker in ids:
             name, samples = groups[speaker].pop()
+            if index >= 8 and (index + len(rows)) % 5 == 0:
+                samples = samples[:rng.randint(32000, 64000)]
             start = len(out)
             # Odd sessions model distant capture with reduced direct level and delayed reflection.
             if index % 2:
@@ -99,16 +110,18 @@ def summarize(rows):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', default='LITE')
+    parser.add_argument('--set', choices=('tuning', 'held-out'), default='tuning')
     parser.add_argument('--model', choices=('campplus', 'redimnet'), default='campplus')
     parser.add_argument('--thresholds', nargs=8, type=float)
     args = parser.parse_args()
     prepare()
     if args.model == 'redimnet':
         download('https://huggingface.co/chrissmartin/redimnet2-plus-onnx/resolve/e533039c919eac686e5634b65902895215fc4803/redimnet2-plus.onnx', 'redimnet2-plus.onnx')
-    config = ','.join([args.model] + [str(t) for t in args.thresholds or []])
+    config = ','.join([args.model, args.set] + [str(t) for t in args.thresholds or []])
     run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval', '-Pkotlin.compiler.execution.strategy=in-process', '-PspeakerArgs=' + config], cwd=ROOT, check=True,
                          text=True, stdout=subprocess.PIPE)
     rows = []
+    turns = {}
     windows = []
     size = None
     for line in run.stdout.splitlines():
@@ -117,13 +130,18 @@ if __name__ == '__main__':
         elif line.startswith('PAIR\t'):
             _, session, speaker, cpu_ms, vector = line.split('\t')
             windows.append((int(session.rsplit('-', 1)[1]), speaker, float(cpu_ms), list(map(float, vector.split(',')))))
+        elif line.startswith('TURN\t'):
+            _, session, turn, causes = line.split('\t')
+            turns.setdefault(session, {})[turn] = {k: int(v) for k, v in (c.split(':') for c in causes.split(',') if c)}
         elif line.startswith('SPEAKER\t'):
             _, session, total, correct, wrong, plain, labels, latencies, both_a, reused_a = line.split('\t')
             rows.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
                              labels_per_speaker=list(map(int, labels.split(','))), first_evidence_ms=list(map(int, latencies.split(','))),
                              both_a_labelled=both_a == 'true', a_reused=reused_a == 'true'))
-    if len(rows) != 8:
-        raise RuntimeError('Expected eight conversation results')
+    expected = 8 if args.set == 'tuning' else 24
+    if len(rows) != expected:
+        raise RuntimeError(f'Expected {expected} conversation results')
+    rows.sort(key=lambda row: int(row['session'].rsplit('-', 1)[1]))
     summary = {'all': summarize(rows), 'near': summarize(rows[::2]), 'simulated_far': summarize(rows[1::2])}
     for condition, parity in [('near', 0), ('simulated_far', 1)]:
         subset = [w for w in windows if w[0] % 2 == parity]
@@ -137,8 +155,8 @@ if __name__ == '__main__':
         summary[condition].update(eer_pct=50*(fr+fa), same_pairs=same, different_pairs=different,
                                   mean_cpu_ms=sum(w[2] for w in subset)/len(subset))
     summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows))
-    result = dict(label=args.label, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-                  summary=summary, rows=rows)
+    result = dict(label=args.label, dataset=args.set, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+                  summary=summary, rows=rows, turns=turns)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     path = DATA / f'result-{stamp}.json'
     path.write_text(json.dumps(result, indent=2) + '\n')

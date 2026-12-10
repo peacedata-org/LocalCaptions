@@ -18,6 +18,6 @@ dependencies {
 tasks.register<JavaExec>("speakerEval") {
     classpath = speaker.runtimeClasspath
     mainClass.set("org.localcaptions.eval.SpeakerEvalKt")
-    args(providers.gradleProperty("speakerArgs").orElse("campplus").get().split(','))
+    args(providers.gradleProperty("speakerArgs").orElse("campplus,tuning").get().split(','))
     workingDir = rootProject.projectDir
 }

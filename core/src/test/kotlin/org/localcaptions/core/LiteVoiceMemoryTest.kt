@@ -41,6 +41,15 @@ class LiteVoiceMemoryTest {
         assertEquals("A", resolve(c, start = 6000, clean = false))
     }
 
+    @Test fun compactEvidenceCannotSeedOrUpdateVoiceMemory() {
+        val compact = evidence(floatArrayOf(.8f, .6f), start = 3000, strict = false).copy(compact = true)
+        assertNull(memory.resolve(compact, { false }) { "new" })
+        resolve(floatArrayOf(1f, 0f), "A")
+        assertEquals("A", memory.resolve(compact, { false }) { "new" })
+        assertNull(resolve(floatArrayOf(.3f, .95394f), start = 6000, clean = false))
+        assertNull(memory.resolve(compact, { true }) { "new" })
+    }
+
     @Test fun boundVoiceNeedsStrictEvidenceAndSimilarity() {
         resolve(floatArrayOf(1f, 0f), "A")
         assertNull(memory.resolve(evidence(floatArrayOf(1f, 0f), strict = false), { true }) { "new" })
