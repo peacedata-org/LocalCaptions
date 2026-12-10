@@ -5,7 +5,9 @@ application { mainClass.set("org.localcaptions.eval.MainKt") }
 tasks.named<JavaExec>("run") { workingDir = rootProject.projectDir }
 val speaker by sourceSets.creating
 dependencies {
+    add(speaker.implementationConfigurationName, project(":asr"))
     add(speaker.implementationConfigurationName, project(":core"))
+    add(speaker.runtimeOnlyConfigurationName, "org.json:json:20240303")
     add(speaker.implementationConfigurationName, "com.microsoft.onnxruntime:onnxruntime:1.32.0")
     add(speaker.implementationConfigurationName, files(rootProject.file("eval-data/speaker/sherpa-jvm.jar")))
     add(speaker.runtimeOnlyConfigurationName, files(rootProject.file("eval-data/speaker/sherpa-native.jar")))

@@ -14,6 +14,14 @@ class CaptionAlignmentTest {
         val c = aligner.align(result, listOf(a("one", 0, 500))).single()
         assertNull(c.speakerId); assertTrue(c.uncertain)
     }
+    @Test fun liteColoursGappedSingleSpeakerButNotConflictsOrInsufficientCoverage() {
+        val lite = CaptionAligner.lite()
+        val evidence = listOf(a("one", 0, 250), a("one", 500, 800))
+        assertEquals("one", lite.align(result, evidence).single().speakerId)
+        assertNull(lite.align(result, evidence.take(1)).single().speakerId)
+        assertNull(lite.align(result, evidence + a("two", 800, 810)).single().speakerId)
+        assertNull(lite.align(result, evidence + a("two", 100, 200)).single().speakerId)
+    }
     @Test fun untimedSpeakerChangeDoesNotGuessTextSplit() {
         val c = aligner.align(result, listOf(a("one", 0, 500), a("two", 500, 1000))).single()
         assertNull(c.speakerId); assertEquals(result.text, c.text); assertTrue(c.uncertain)

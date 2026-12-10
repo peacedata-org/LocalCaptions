@@ -4,7 +4,7 @@ import kotlin.math.sqrt
 
 /** Shared anonymous-speaker evidence gate; VAD and embedding engines are injected. */
 class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Double = .70,
-    private val cleanBetweenMin: Double = .75, private val cleanWithinMin: Double = .82) {
+    private val cleanBetweenMin: Double = .70, private val cleanWithinMin: Double = .82) {
     private val pcm = ArrayDeque<Float>()
     private var startMs = 0L
     private var lastDecision = 0L
@@ -27,21 +27,21 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
         if (clipping > .01f) { pcm.clear(); quietSince = null; return Decision.Reject }
         if (energy < .003) {
             if (quietSince == null) quietSince = chunk.startMs
-            if (chunk.endMs - quietSince!! <= 500 && pcm.isNotEmpty()) append(chunk)
+            if (chunk.endMs - quietSince!! <= 800 && pcm.isNotEmpty()) append(chunk)
             else pcm.clear()
             return Decision.Wait
         }
         quietSince = null
         append(chunk)
-        if (pcm.size < 32_000 || chunk.endMs - lastDecision < 750) return Decision.Wait
+        if (pcm.size < 32_000 || chunk.endMs - lastDecision < 400) return Decision.Wait
         lastDecision = chunk.endMs
         val window = pcm.toFloatArray()
         try {
             val fraction = vad(window)
-            if (fraction < .55f || window.size / 16 * fraction < 1200) return Decision.Reject
+            if (fraction < .55f || window.size / 16 * fraction < 1000) return Decision.Reject
             val span = SpeechSpan(startMs, chunk.endMs)
             if (!quality.evaluate(AudioChunk(chunk.sessionId, startMs * 16, 16000, window), listOf(span)).usableForProfile) {
-                pcm.clear(); return Decision.Reject
+                return Decision.Reject
             }
             val vector = embed(window) ?: return Decision.Wait
             val first = window.copyOfRange(0, 24_000)
@@ -61,14 +61,14 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
                 // than anonymous colour; a VAD/embedding consistency check is not an overlap detector.
                 val strict = fraction >= .7f && window.size / 16 * fraction >= 1500 && af >= .8f && bf >= .8f &&
                     between >= .90 && within >= .90
-                val clean = window.size / 16 * fraction >= 1500 && af >= .65f && bf >= .65f &&
+                val clean = window.size / 16 * fraction >= 1300 && af >= .55f && bf >= .55f &&
                     between >= cleanBetweenMin && within >= cleanWithinMin
                 val contact = if (strict) candidate(a, af)?.takeIf { it == candidate(b, bf) } else null
                 accepted = true
                 return Decision.Evidence(span, vector, (window.size * 1000L / 16000 * fraction).toLong(), contact, strict, clean)
             } finally {
                 first.fill(0f); last.fill(0f); a?.fill(0f); b?.fill(0f)
-                if (!accepted) { vector.fill(0f); pcm.clear() }
+                if (!accepted) vector.fill(0f)
             }
         } finally { window.fill(0f) }
     }
@@ -76,7 +76,7 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
     private fun append(chunk: AudioChunk) {
         if (pcm.isEmpty()) startMs = chunk.startMs
         chunk.pcm.forEach { pcm.addLast(it) }
-        while (pcm.size > 48_000) { pcm.removeFirst(); startMs = chunk.endMs - 3000 }
+        while (pcm.size > 36_000) { pcm.removeFirst(); startMs = chunk.endMs - 2250 }
     }
 }
 
@@ -94,7 +94,7 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
     fun resolve(evidence: LiteWindow.Decision.Evidence, strict: (String) -> Boolean, create: () -> String): String? {
         if (evidence.span.overlap) return null
         val vector = evidence.vector
-        val clean = evidence.clean && evidence.speechMs >= 1500
+        val clean = evidence.clean && evidence.speechMs >= 1300
         val scores = voices.map { (key, voice) -> key to voice.vectors.maxOf { cosine(it, vector) } }
             .sortedByDescending { it.second }
         val best = scores.firstOrNull()

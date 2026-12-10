@@ -34,6 +34,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     @Volatile private var voiceTraits = VoiceTraits()
     val store = SessionCaptionStore()
     private val aligner = CaptionAligner()
+    private val liteAligner = CaptionAligner.lite()
     private val lock = Any()
     private val activities = mutableListOf<SpeakerActivity>()
     private val results = linkedMapOf<String, AsrResult>()
@@ -584,11 +585,15 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         synchronized(lock) {
             for (result in results.values) {
                 val previous = store.segmentCaptions(result.segmentId)
-                val aligned = aligner.align(result, activities).map { fresh ->
+                val hasLiteEvidence = activities.any { it.sessionSpeakerId in liteVoiceEvidence &&
+                    it.endMs > result.startMs && it.startMs < result.endMs }
+                val aligned = (if (hasLiteEvidence) liteAligner else aligner).align(result, activities).map { fresh ->
                     val prior = previous.firstOrNull { it.id == fresh.id }
                         ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
                     val confirmed = prior?.speakerId?.let { store.binding(it)?.status == BindingStatus.CONFIRMED } == true
-                    val identity = if (prior?.isFinal == true && prior.speakerId != null && (!prior.uncertain || confirmed)) {
+                    val preserve = prior?.speakerId?.let { it !in liteVoiceEvidence } != false ||
+                        confirmed || prior?.contactId != null
+                    val identity = if (preserve && prior?.isFinal == true && prior.speakerId != null && (!prior.uncertain || confirmed)) {
                         // Keep confirmed authorship, but late overlap/conflict MUST make the text visible again.
                         fresh.copy(speakerId = prior.speakerId, contactId = prior.contactId,
                             overlap = prior.overlap || fresh.overlap,
