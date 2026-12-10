@@ -5,6 +5,7 @@ import ai.onnxruntime.*
 import java.lang.management.ManagementFactory
 import java.nio.FloatBuffer
 import org.localcaptions.core.*
+import org.localcaptions.ml.GigaAMV4Asr
 import java.io.File
 import javax.sound.sampled.AudioSystem
 import java.nio.ByteBuffer
@@ -82,8 +83,12 @@ fun main(args: Array<String>) {
                 }
             }
             val firstLabels = LongArray(rows.size) { -1 }
+            val results = linkedMapOf<String, AsrResult>()
+            val asr = GigaAMV4Asr(File(models, "gigaam-v4"))
+            asr.start("eval")
             for (offset in pcm.indices step 1600) {
                 val chunk = AudioChunk("eval", offset.toLong(), 16000, pcm.copyOfRange(offset, minOf(offset + 1600, pcm.size)))
+                asr.acceptAudio(chunk).forEach { results[it.segmentId] = it }
                 when (val d = window.accept(chunk, ::fraction, ::embedding) { _, _ -> null }) {
                     is LiteWindow.Decision.Evidence -> {
                         val id = memory.resolve(d, { false }) { (++next).toString() }
@@ -98,17 +103,25 @@ fun main(args: Array<String>) {
                     else -> Unit
                 }
             }
-            // 100ms reference turn bins; abstain on competing evidence. One-to-one mapping penalizes fragmentation.
+            asr.flush().forEach { results[it.segmentId] = it }
+            asr.close()
+            val activities = activity.map { (id, span) -> SpeakerActivity(id, span.startMs, span.endMs) }
+            val aligner = CaptionAligner()
+            val captions = results.values.flatMap { aligner.align(it, activities) }
+            // Score the time occupied by displayed captions intersecting reference speech turns.
+            // One-to-one mapping penalizes fragmentation. Silence and missing ASR text are not scored.
             val counts = linkedMapOf<String, MutableMap<String, Int>>()
             var total = 0; var labelled = 0
             val turnLabels = rows.map { mutableSetOf<String>() }
             for ((index, r) in rows.withIndex()) {
                 val speaker = r[2]; val map = counts.getOrPut(speaker) { mutableMapOf() }
-                for (t in r[0].toLong() / 16 + 50 until r[1].toLong() / 16 step 100) {
-                    total++
-                    val ids = activity.filter { t >= it.second.startMs && t < it.second.endMs }.map { it.first }.distinct()
-                    if (ids.size == 1) {
-                        labelled++; map.merge(ids.single(), 1, Int::plus); turnLabels[index] += ids.single()
+                for (caption in captions) {
+                    val duration = (minOf(caption.endMs, r[1].toLong() / 16) -
+                        maxOf(caption.startMs, r[0].toLong() / 16)).coerceAtLeast(0).toInt()
+                    if (duration == 0) continue
+                    total += duration
+                    caption.speakerId?.let { id ->
+                        labelled += duration; map.merge(id, duration, Int::plus); turnLabels[index] += id
                     }
                 }
             }

@@ -85,13 +85,13 @@ def prepare():
 def summarize(rows):
     total, correct, wrong, plain = (sum(row[key] for row in rows) for key in ('total', 'correct', 'wrong', 'plain'))
     labels = [n for row in rows for n in row['labels_per_speaker']]
-    latencies = [n for row in rows for n in row['first_label_ms']]
+    latencies = [n for row in rows for n in row['first_evidence_ms']]
     observed = [n for n in latencies if n >= 0]
-    return {'total_bins': total, 'correct_pct': 100 * correct / total, 'wrong_pct': 100 * wrong / total,
+    return {'caption_speech_ms': total, 'correct_pct': 100 * correct / total, 'wrong_pct': 100 * wrong / total,
             'plain_pct': 100 * plain / total, 'labels_per_speaker': sum(labels) / len(labels),
             'speakers_labelled': sum(n > 0 for n in labels), 'fragmented_speakers': sum(n > 1 for n in labels),
-            'turns_labelled': len(observed), 'total_turns': len(latencies),
-            'median_first_label_ms': median(observed) if observed else None,
+            'turns_with_evidence': len(observed), 'total_turns': len(latencies),
+            'median_first_evidence_ms': median(observed) if observed else None,
             'both_a_turns_labelled': sum(row['both_a_labelled'] for row in rows),
             'a_label_reused': sum(row['a_reused'] for row in rows)}
 
@@ -120,7 +120,7 @@ if __name__ == '__main__':
         elif line.startswith('SPEAKER\t'):
             _, session, total, correct, wrong, plain, labels, latencies, both_a, reused_a = line.split('\t')
             rows.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
-                             labels_per_speaker=list(map(int, labels.split(','))), first_label_ms=list(map(int, latencies.split(','))),
+                             labels_per_speaker=list(map(int, labels.split(','))), first_evidence_ms=list(map(int, latencies.split(','))),
                              both_a_labelled=both_a == 'true', a_reused=reused_a == 'true'))
     if len(rows) != 8:
         raise RuntimeError('Expected eight conversation results')
