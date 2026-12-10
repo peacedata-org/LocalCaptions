@@ -57,14 +57,43 @@
 
 В отдельном раннем smoke JIT encoder занял 88103 мс, первый HTP шаг — 300 мс. Кеш/JIT/AOT не оптимизировались. В экспериментальную сборку входят лицензии и notices оригинальных AAR — [third_party/hexagon](../third_party/hexagon/README.md); обычная сборка не включает QAIRT. Нужна отдельная юридическая проверка для публикации проприетарного runtime.
 
+## Раунд 3 — AOT без JIT (только хост, телефона не было)
+
+Граф B скомпилирован заранее (AOT) для SM8850/v81: LiteRT 2.4.1 `ai_edge_litert.aot` + Qualcomm compiler plugin и хостовый QAIRT SDK 2.52.0.261104 (именно эту версию закрепляет LiteRT 2.4.1). Экспериментальная сборка загружает готовый граф из несжатого asset через `Environment` только с dispatch-библиотекой. Каталога compiler plugin нет, поэтому JIT невозможен. Если граф не загрузился, используется GPU FP32. Из APK исключены compiler plugin, `libQnnHtpPrepare.so` (87 MiB) и DSP-библиотеки для всех архитектур, кроме v81.
+
+| Вариант | Вход | AOT-артефакт | На HTP | Компиляция на хосте |
+|---|---|---:|---|---:|
+| **FP16** (в APK) | `nemotron3_diar_encoder_low_latency_fp16.tflite` | 218 462 176 B | весь граф, 1 `DISPATCH_OP` | 83 с |
+| INT8 (PR #19) | `encoder_head.tflite` + `feature_stacker.tflite` | 111 980 016 + 578 928 B | 2 partition; `CONV_2D` upsampler остаётся на CPU | 30 с |
+| A16W8 с калибровкой | FP16 → FP32 веса → `static_wi8_ai16`, 37 шагов calibration из conversation-4…7 | 127 883 408 B | весь граф, I/O int16 | 76–190 с |
+
+Debug APK: обычный — 771 462 301 B (не изменился). Экспериментальный AOT — 961 026 164 B, то есть +189,6 MB: AOT-граф 218 MB лежит рядом с исходным FP16 для GPU fallback, а лишние QNN-библиотеки исключены. JIT-APK раунда 1 весил 823 789 423 B. FP16-артефакт детерминирован: SHA-256 `4cb88a8fc11e9e98c76c9ea3815043c645c6b2c5c7497f6ff226d148f97af541`, `scripts/hexagon-aot.sh` повторяет его побайтово. Context binary: QNN core API 2.41.0, backend 5.52.0, blob 4.0.6, dspArch 81. В APK runtime QAIRT 2.53.0. QNN проверяет совместимость binary при загрузке и не гарантирует её между версиями. Совместимость 2.52-blob с 2.53-runtime на телефоне ещё не проверена. Если не загрузится, будет GPU fallback и запись в logcat `NemotronBackend`. Тогда вместо `qnn-runtime:2.53.0` нужен runtime 2.52.
+
+### Сверка на хосте (эмулятор HTP x86_64)
+
+`qnn-net-run` с x86_64 `libQnnHtp.so` исполняет те же context binary, что пойдут на телефон. Скорость около 1 шага в минуту на 16 потоках, поэтому сверка open-loop. JVM-копия Android frontend/stream cache (`:eval:nemotronEval` из ветки `nemotron-int8`) прогнала 8 диалогов `eval-data/speaker` (275 шагов графа B) на host LiteRT CPU и сохранила входы каждого шага. Эти входы поданы в эмулятор. Сравнивались решения `logit > 0` во всех валидных строках шага (кеш + чанк) с CPU-логитами того же шага. Дрейф кеша в замкнутом цикле этим не учитывается. В раунде 1 на телефоне FP16 JIT в замкнутом цикле дал 99,77 %.
+
+| Вариант на HTP (эмулятор) | Эталон CPU | Шаги / диалоги | Кадры | Совпадение активного набора | Бинарных решений | Отн. DER | MAE логитов |
+|---|---|---:|---:|---:|---:|---:|---:|
+| FP16 AOT | FP32 | 100 / 8 | 124 608 | **99,97 %** (99,95–99,99 % по диалогам) | 99,996 % | 0,039 % | 0,102 |
+| INT8 AOT (+ `CONV_2D` на CPU) | INT8 | 50 / 8 | 62 592 | 99,78 % (99,44–99,99 %) | 99,97 % | 0,30 % | 0,153 |
+| A16W8 AOT | FP32 | 50 / 8 | 62 592 | **60,28 %** (40–89 %; диалоги 0–3 — 57,5 %, 4–7 — 62,6 %) | 93,74 % | 57,1 % | 8,22 |
+
+INT8: CPU-часть (`CONV_2D`) в эмуляции посчитана в FP32 с деквантованными весами. От XNNPACK-ядра она отличается не более чем на 0,4 %. Эталон INT8 здесь — INT8 на CPU. Сам INT8 на CPU в замкнутом цикле совпадает с FP32 на 99,10 % (PR #19). A16W8 сравнивается напрямую с FP32 CPU. CPU-интерпретатор LiteRT не исполняет этот int16-граф (abort), поэтому оценка A16W8 есть только через эмулятор. Calibration-диалоги 4–7 входят в выборку сверки, отдельно приведены 0–3. A16W8 в таком виде непригоден. Корреляция логитов 0,59, выход не обрезан (шкала int16 допускает ±43). Значит, точность теряется внутри графа. Наиболее вероятная причина — аддитивная маска −30000 в attention: в int16 шкала attention-score ≈ 0,92, и softmax теряет разрешение. Нужен смешанный рецепт: mask/softmax в FP16 или маска не через bias. Это отдельная работа.
+
+### Что осталось для телефона
+
+`scripts/hexagon-device.sh <serial> <wav>` одной командой собирает обычный и экспериментальный APK и на телефоне измеряет: загрузку encoder и startup pipeline (холодный старт, критерий < 5 с), диагностику диаризации, 5 минут FULL на GPU и на HTP с током BatteryManager, температурой батареи и thermal status. Перед каждым длительным прогоном скрипт ждёт остывания до `COOL_C`. Нужно проверить: загрузку 2.52-blob в runtime 2.53, RTF шага и непрерывный FULL 300 с, замкнутую сверку на реальной записи. INT8/A16W8 в приложение не подключены: у INT8 другой интерфейс (ветка `nemotron-int8`), у A16W8 int16 I/O. Их стоит подключать, только если FP16 AOT окажется слишком медленным.
+
 ## Повтор эксперимента
 
 ```bash
-scripts/ci.sh
-# В экспериментальной сборке, только SM8850 пытается запускать graph B на HTP.
+scripts/ci.sh                                                     # обычная сборка, QAIRT не входит
+QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 scripts/hexagon-aot.sh  # AOT-asset (gitignored)
 scripts/docker-gradle.sh -PhexagonSpike=true :app:assembleDebug :app:assembleDebugAndroidTest
+scripts/hexagon-device.sh <serial> <public.wav> 300                # GPU против HTP на SM8850
 ```
 
-На SM8850 с установленными APK и androidTest APK: `am instrument -w -e class org.localcaptions.ml.HexagonSpikeTest -e hexagonSpike true org.localcaptions.test/androidx.test.runner.AndroidJUnitRunner`. Для реальной записи используйте `DiarizationDiagnosticTest` с `-e diarizationWavPath <локальный WAV>` и `-e hexagonSpike true` (GPU сравнение — `false`), а для 5 минут — `PipelineEnduranceBenchmark` с `-e runPipelineEndurance true -e durationSeconds 300 -e benchmarkMode FULL -e benchmarkAsr gigaam-v4 -e benchmarkWavPath <локальный WAV>`. Устройство должно быть под эксклюзивным `flock` на время операции; не хранить в Git аудио, сырые логиты, device logs или benchmark JSON. Сравнивать только одинаковые, непрерывные FULL интервалы.
+`HexagonSpikeTest` (`-e hexagonSpike true`) сравнивает GPU FP32 и AOT HTP на синтетическом входе. `DiarizationDiagnosticTest` и `PipelineEnduranceBenchmark` запускаются из `hexagon-device.sh`. Не хранить в Git аудио, сырые логиты, device logs или benchmark JSON. Сравнивать только одинаковые непрерывные интервалы FULL.
 
-**Следующее действие:** оставить GPU по умолчанию. Если продолжать HTP, первым проверить AOT, затем количественно профиль графа B/FP16 и INT8 с калибровкой streaming state; не снижать бюджет FULL ради результатов и не обещать выигрыша в температуре/заряде без сопоставимого 5-минутного теста без переключения режима.
+**Следующее действие:** GPU остаётся по умолчанию. На OnePlus 15 запустить `hexagon-device.sh`. HTP имеет смысл, если AOT-загрузка < 5 с, RTF шага не хуже GPU и FULL держится 300 с.
