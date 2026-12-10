@@ -58,6 +58,8 @@ class PipelineEnduranceBenchmark {
         val running = AtomicBoolean(false)
         val modeFailed = AtomicBoolean(false)
         val errorCount = AtomicInteger()
+        val errorMessages = java.util.concurrent.ConcurrentLinkedQueue<String>()  // pipeline messages, no transcript text
+        val createdAt = SystemClock.elapsedRealtime()
         val finalUpdates = AtomicInteger()
         val uiUpdates = AtomicInteger()
         val finalIds = ConcurrentHashMap.newKeySet<String>()
@@ -77,8 +79,9 @@ class PipelineEnduranceBenchmark {
             state.update { it.copy(preferences = change(it.preferences)) }
             pipeline.updatePreferences(state.value.preferences)
         }
-        pipeline.onError = {
+        pipeline.onError = { message ->
             errorCount.incrementAndGet()
+            errorMessages.add("+${(SystemClock.elapsedRealtime() - createdAt) / 1000} s: $message")
             state.update { value -> value.copy(error = "Ошибка проверки. Подробности — в техническом результате.") }
         }
         pipeline.onModeChanged = { effective ->
@@ -225,6 +228,7 @@ class PipelineEnduranceBenchmark {
             put("rtfFinal", measured.rtf); put("rtfMaximumCumulative", maximumRtf)
             put("stageRtf", state.value.diagnosticSummary)
             put("droppedAudioBlocks", measured.droppedAudioBlocks); put("engineErrors", errorCount.get())
+            put("engineErrorMessages", JSONArray(errorMessages.toList()))
             put("latestAudioMs", measured.latestAudioMs); put("peakCaptionCount", peakCaptionCount)
             put("meaningfulFinalUpdates", finalUpdates.get()); put("uiUpdates", uiUpdates.get())
             put("warmupSeconds", warmupSeconds); put("pssKiBAfterWarmup", baseline)

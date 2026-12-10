@@ -141,8 +141,9 @@ class LiteRtEngine(
     const val FRONTEND = "nemotron3_diar_frontend.tflite"
     const val ENCODER = "nemotron3_diar_encoder_low_latency_fp16.tflite"
 
-    /** [ENCODER] AOT-compiled for SM8850 (Hexagon v81) by scripts/hexagon-aot.sh; only in -PhexagonSpike=true APKs. */
-    const val HTP_ENCODER = "models/nemotron-htp/nemotron3_diar_encoder_low_latency_fp16_sm8850.tflite"
+    /** [ENCODER] in mixed precision (FULLY_CONNECTED W8A8, BATCH_MATMUL/CONV_2D A16W8, rest FP16), AOT-compiled for SM8850 (Hexagon v81) by
+     * scripts/hexagon-aot.sh; only in -PhexagonSpike=true APKs. Float I/O, same tensors as [ENCODER]. */
+    const val HTP_ENCODER = "models/nemotron-htp/nemotron3_diar_encoder_htp_sm8850.tflite"
 
     /** graph B of the offline pass (StreamConfig.OFFLINE, T = 684). */
     const val ENCODER_OFFLINE = "nemotron3_diar_encoder_offline_fp16.tflite"

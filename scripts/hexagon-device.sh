@@ -40,9 +40,10 @@ run() { # label, gradle flags...
   instrument -e class org.localcaptions.audio.PipelineEnduranceBenchmark -e runPipelineEndurance true -e durationSeconds "$seconds" \
     -e benchmarkMode FULL -e benchmarkAsr gigaam-v4 -e benchmarkWavPath "$path"
   a exec-out run-as org.localcaptions cat "no_backup/benchmarks/pipeline-ui-gigaam-v4-full-$seconds.json" > "$out/$label-endurance.json"
-  a logcat -d -s NemotronBackend:* HexagonSpike:* PipelineBenchmark:I LiteRt:* > "$out/$label-logcat.txt" || true
+  a logcat -d -s NemotronBackend:* HexagonSpike:* PipelineBenchmark:I LiteRt:* Pipeline.speaker:* Pipeline.asr:* Pipeline.full:* > "$out/$label-logcat.txt" || true
   a exec-out run-as org.localcaptions rm -f files/hexagon.wav
 }
+sha256sum app/src/hexagon/assets/models/nemotron-htp/*.tflite | tee -a "$out/summary.txt"
 run gpu
 run htp -PhexagonSpike=true
 python3 - "$out" <<'EOF' | tee -a "$out/summary.txt"
@@ -59,4 +60,6 @@ for label in ('gpu', 'htp'):
     print(label, d['modelLoadMs'], startup[-1] if startup else None, round(d['rtf'], 3), e['modeEverFellBack'], round(e['rtfFinal'], 3),
           round(e['rtfMaximumCumulative'], 3), e['engineErrors'], statistics.median(cur) if cur else None,
           f'{temp[0]}->{temp[-1]}' if temp else None, e['thermalStatusMax'], sep='  ')
+    for message in e.get('engineErrorMessages', []): print(f'  {label} error {message}')
+    if any(o.get('chargingPlug') for o in obs): print(f'  {label}: charging during the run, battery current is not a drain measurement')
 EOF

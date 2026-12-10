@@ -27,7 +27,7 @@ android {
         }
     }
     if (hexagonSpike) {
-        check(file("src/hexagon/assets/models/nemotron-htp").isDirectory) { "Run scripts/hexagon-aot.sh first" }
+        check(file("src/hexagon/assets/models/nemotron-htp/nemotron3_diar_encoder_htp_sm8850.tflite").isFile) { "Run scripts/hexagon-aot.sh first" }
         sourceSets.getByName("main").assets.srcDirs("../third_party/hexagon", "src/hexagon/assets")
     }
     androidResources { noCompress += listOf("onnx", "tflite", "litert") }

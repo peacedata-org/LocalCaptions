@@ -63,7 +63,7 @@
 
 | Вариант | Вход | AOT-артефакт | На HTP | Компиляция на хосте |
 |---|---|---:|---|---:|
-| **FP16** (в APK) | `nemotron3_diar_encoder_low_latency_fp16.tflite` | 218 462 176 B | весь граф, 1 `DISPATCH_OP` | 83 с |
+| **FP16** (в APK до раунда 4) | `nemotron3_diar_encoder_low_latency_fp16.tflite` | 218 462 176 B | весь граф, 1 `DISPATCH_OP` | 83 с |
 | INT8 (PR #19) | `encoder_head.tflite` + `feature_stacker.tflite` | 111 980 016 + 578 928 B | 2 partition; `CONV_2D` upsampler остаётся на CPU | 30 с |
 | A16W8 с калибровкой | FP16 → FP32 веса → `static_wi8_ai16`, 37 шагов calibration из conversation-4…7 | 127 883 408 B | весь граф, I/O int16 | 76–190 с |
 
@@ -81,19 +81,46 @@ Debug APK: обычный — 771 462 301 B (не изменился). Эксп�
 
 INT8: CPU-часть (`CONV_2D`) в эмуляции посчитана в FP32 с деквантованными весами. От XNNPACK-ядра она отличается не более чем на 0,4 %. Эталон INT8 здесь — INT8 на CPU. Сам INT8 на CPU в замкнутом цикле совпадает с FP32 на 99,10 % (PR #19). A16W8 сравнивается напрямую с FP32 CPU. CPU-интерпретатор LiteRT не исполняет этот int16-граф (abort), поэтому оценка A16W8 есть только через эмулятор. Calibration-диалоги 4–7 входят в выборку сверки, отдельно приведены 0–3. A16W8 в таком виде непригоден. Корреляция логитов 0,59, выход не обрезан (шкала int16 допускает ±43). Значит, точность теряется внутри графа. Наиболее вероятная причина — аддитивная маска −30000 в attention: в int16 шкала attention-score ≈ 0,92, и softmax теряет разрешение. Нужен смешанный рецепт: mask/softmax в FP16 или маска не через bias. Это отдельная работа.
 
-### Что осталось для телефона
+### Телефон: FP16 AOT на OnePlus 15 (2026-12-10)
 
-`scripts/hexagon-device.sh <serial> <wav>` одной командой собирает обычный и экспериментальный APK и на телефоне измеряет: загрузку encoder и startup pipeline (холодный старт, критерий < 5 с), диагностику диаризации, 5 минут FULL на GPU и на HTP с током BatteryManager, температурой батареи и thermal status. Перед каждым длительным прогоном скрипт ждёт остывания до `COOL_C`. Нужно проверить: загрузку 2.52-blob в runtime 2.53, RTF шага и непрерывный FULL 300 с, замкнутую сверку на реальной записи. INT8/A16W8 в приложение не подключены: у INT8 другой интерфейс (ветка `nemotron-int8`), у A16W8 int16 I/O. Их стоит подключать, только если FP16 AOT окажется слишком медленным.
+`hexagon-device.sh`, 300 с Golos, FULL, GigaAM-v4. 2.52-blob загрузился в runtime 2.53 из APK.
+
+| | GPU | HTP FP16 AOT |
+|---|---:|---:|
+| Загрузка encoder | 3790 мс | **1223 мс** (JIT был 135 с) |
+| RTF диаризации (диагностика) | 0,263 | 0,467 |
+| RTF pipeline: конечный / max | 0,621 / 0,621 | 0,712 / 0,876 |
+| FULL 300 с | да | нет, LITE примерно через 2,5 мин |
+| `engineErrors` | 0 | 1 |
+
+Ток не измерен: телефон заряжался по USB (`chargingPlug=2`). Единственная «ошибка движка» — не исключение инференса. Это сообщение `onError` из `CaptionPipeline` (переход FULL → LITE по `FullRealtimeBudget`: «Телефон не успевает за „Все собеседники“»). Benchmark считает любой `onError` ошибкой. Исключение HTP перевело бы pipeline в TEXT_ONLY, а не в LITE. По `stageRtf` (CAM++ 0,05) после перехода работал LITE. Теперь benchmark пишет тексты в `engineErrorMessages`, а `hexagon-device.sh` выводит их в summary, добавляет теги `Pipeline.*` в logcat и отмечает зарядку.
+
+## Раунд 4 — смешанная точность (только хост)
+
+Шаг FP16 на HTP медленнее GPU. В A16W8 точность падала, гипотеза — аддитивная маска −30000 и softmax в int16. Поэтому квантуем только матричные операции (99 % из 125,5 GFLOP шага: FC 106, BATCH_MATMUL 18,6, CONV 1,0). Mask add, softmax, нормализация (ABS/REDUCE_MAX/DIV/RSQRT), GELU, RoPE и residual остаются float, на HTP это FP16. Сверка по-прежнему FP32 CPU (тот же dump, 16 шагов: по 2 на каждый из 8 диалогов). Калибровка — conversation-0/2/4/6, каждый 4-й шаг (38 шагов). Значит, 1/3/5/7 — hold-out.
+
+| Вариант (AOT, эмулятор HTP) | Активный набор: все / calib / hold-out | Мин. по диалогу | MAE логитов | AOT-артефакт | Q/DQ в графе |
+|---|---:|---:|---:|---:|---:|
+| FP16 | 99,97 % / 99,94 % / 100 % (8 шагов) | — | 0,10 | 218 462 176 B | — |
+| A16W8 весь граф (раунд 3) | 60,28 % | 40 % | 8,22 | 127 883 408 B | I/O int16 |
+| v2: FC+CONV A16W8, BMM FP16 | 99,66 % (12 шагов, диалоги 0–1) | — | 0,55 | 126 674 880 B | — |
+| v1: FC+BMM+CONV A16W8 | 99,77 % / 99,72 % / 99,83 % (22 шага: 99,77 %) | 99,30 % | 0,56 | 126 855 104 B | 251 / 251 |
+| **v5: FC W8A8, BMM+CONV A16W8** (в APK) | **99,77 % / 99,76 % / 99,78 %** | 99,47 % | 0,67 | **122 398 656 B** | 251 / 251 |
+
+Справочно: только FC W8A8 на CPU LiteRT, остальное FP32 — 99,75 %. Ещё перевести RESHAPE/TRANSPOSE/GELU в int16 нельзя: Q/DQ растёт до 350/350, поэтому вариант отброшен без эмуляции. Гипотеза подтверждена: если mask add и softmax остаются FP16, совпадение растёт с 60 % до 99,8 %. Вход и выход v5 — float32, тензоры те же, что у FP16. Kotlin менять не нужно. Debug APK `-PhexagonSpike=true` — 869 419 327 B вместо 961 026 436 B.
+
+**Скорость на хосте не измерить.** `qnn-net-run --profiling_level detailed` в x86-эмуляторе даёт cycles по операциям, но это время эмуляции. Для FP16 в нём доминирует Softmax (45 %), Mul/Add — 27 %, FC — 9 %. Для v1 GELU (float в обоих графах) вырос примерно в 30 раз, Q/DQ — 40 %. Цифры зависят от нагрузки хоста и не отражают HMX/HVX. Оценка по устройству: FP16 даёт около 336 мс на 125,5 GFLOP, то есть ~0,37 TFLOPS, далеко от пика HMX. 99 % FLOP теперь int8×int8 (FC) и int16×int8 (BMM). Ожидание: если FP16-шаг ограничен матмулами, RTF диаризации снизится с 0,467 до уровня GPU (≈0,25) или ниже. Если ограничен softmax/elementwise или 251 парой Q/DQ, выигрыш небольшой. Нужен замер на телефоне. Полезно также QNN profiling на устройстве (`HexagonSpikeTest`, step ms).
 
 ## Повтор эксперимента
 
 ```bash
 scripts/ci.sh                                                     # обычная сборка, QAIRT не входит
-QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 scripts/hexagon-aot.sh  # AOT-asset (gitignored)
+QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 CALIB=<dump> scripts/hexagon-aot.sh  # v5 mixed AOT-asset (gitignored); `fp16` — прежний
+STEPS=13,26 QAIRT_SDK_ROOT=… python scripts/hexagon/emulate.py <ctx.bin> <dump> <tag> 2 <inputs>  # сверка; compare.py, extract_ctx.py
 scripts/docker-gradle.sh -PhexagonSpike=true :app:assembleDebug :app:assembleDebugAndroidTest
 scripts/hexagon-device.sh <serial> <public.wav> 300                # GPU против HTP на SM8850
 ```
 
 `HexagonSpikeTest` (`-e hexagonSpike true`) сравнивает GPU FP32 и AOT HTP на синтетическом входе. `DiarizationDiagnosticTest` и `PipelineEnduranceBenchmark` запускаются из `hexagon-device.sh`. Не хранить в Git аудио, сырые логиты, device logs или benchmark JSON. Сравнивать только одинаковые непрерывные интервалы FULL.
 
-**Следующее действие:** GPU остаётся по умолчанию. На OnePlus 15 запустить `hexagon-device.sh`. HTP имеет смысл, если AOT-загрузка < 5 с, RTF шага не хуже GPU и FULL держится 300 с.
+**Следующее действие:** GPU остаётся по умолчанию. На OnePlus 15 (не на зарядке, если нужен ток) повторить `hexagon-device.sh` с v5. HTP имеет смысл, если RTF диаризации не хуже GPU (0,263) и FULL держится 300 с; затем замкнутая сверка на телефоне (`DiarizationDiagnosticTest`). Если v5 не быстрее FP16 — узкое место не матмулы, нужен device-профиль QNN.
