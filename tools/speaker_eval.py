@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare deterministic Russian synthetic conversations; run shared JVM LITE logic in Docker."""
+"""Prepare deterministic Russian synthetic conversations; run shared JVM LITE or FULL logic in Docker.
+
+FULL runs the Nemotron graphs here: start with a host venv that has numpy and ai-edge-litert.
+"""
 import argparse
 import array
 import hashlib
@@ -9,7 +12,10 @@ import random
 from datetime import datetime, timezone
 from statistics import median
 import subprocess
+import socket
 import tarfile
+import threading
+import time
 import urllib.request
 import wave
 from pathlib import Path
@@ -93,6 +99,32 @@ def prepare():
     download(RELEASE + 'sherpa-onnx-native-lib-linux-x64-2.0.3.jar', 'sherpa-native.jar')
 
 
+def serve_nemotron(server, timing):
+    """Execute graph calls from the JVM HostEngine with the production FP32 low_latency graphs."""
+    import numpy as np
+    from ai_edge_litert.interpreter import Interpreter
+    models = [Interpreter(model_path=str(ROOT / 'app/src/main/assets/models/nemotron' / name), num_threads=4)
+              for name in ('nemotron3_diar_frontend.tflite', 'nemotron3_diar_encoder_low_latency_fp16.tflite')]
+    for model in models:
+        model.allocate_tensors()
+    frontend, encoder = (model.get_signature_runner() for model in models)
+    connection, _ = server.accept()
+    with connection, connection.makefile('rb') as source:
+        def read(shape):
+            return np.frombuffer(source.read(int(np.prod(shape)) * 4), dtype='>f4').astype(np.float32).reshape(shape)
+        while (operation := source.read(1)) not in (b'', b'\0'):
+            if operation == b'\1':
+                inputs = (frontend, dict(mel=read((1, 104, 128))))
+            else:
+                packed, bias = read((1, 541, 512)), read((1, 1, 1, 541))
+                cos, sin = (read((1, 541, 64))[:, None] for _ in range(2))
+                inputs = (encoder, dict(packed_embeds=packed, attn_bias=bias, rope_cos=cos, rope_sin=sin))
+            start = time.perf_counter()
+            result = inputs[0](**inputs[1])
+            timing.append(time.perf_counter() - start)
+            connection.sendall(next(iter(result.values())).astype('>f4').tobytes())
+
+
 def summarize(rows):
     total, correct, wrong, plain = (sum(row[key] for row in rows) for key in ('total', 'correct', 'wrong', 'plain'))
     labels = [n for row in rows for n in row['labels_per_speaker']]
@@ -104,23 +136,30 @@ def summarize(rows):
             'turns_with_evidence': len(observed), 'total_turns': len(latencies),
             'median_first_evidence_ms': median(observed) if observed else None,
             'both_a_turns_labelled': sum(row['both_a_labelled'] for row in rows),
-            'a_label_reused': sum(row['a_reused'] for row in rows)}
+            'a_label_reused': sum(row['a_reused'] for row in rows),
+            # Wall time of the speaker path only (FULL includes socket transfer to the host graphs).
+            'speaker_s_per_audio_s': sum(row['speaker_ns'] for row in rows) / 1e6 / sum(row['audio_ms'] for row in rows)}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', default='LITE')
     parser.add_argument('--set', choices=('tuning', 'held-out'), default='tuning')
-    parser.add_argument('--model', choices=('campplus', 'redimnet'), default='campplus')
+    parser.add_argument('--model', choices=('campplus', 'redimnet', 'full'), default='campplus')
     parser.add_argument('--thresholds', nargs=8, type=float)
     args = parser.parse_args()
     prepare()
     if args.model == 'redimnet':
         download('https://huggingface.co/chrissmartin/redimnet2-plus-onnx/resolve/e533039c919eac686e5634b65902895215fc4803/redimnet2-plus.onnx', 'redimnet2-plus.onnx')
     config = ','.join([args.model, args.set] + [str(t) for t in args.thresholds or []])
+    timing = []
+    if args.model == 'full':
+        server = socket.create_server(('127.0.0.1', 18743))
+        threading.Thread(target=serve_nemotron, args=(server, timing), daemon=True).start()
     run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval', '-Pkotlin.compiler.execution.strategy=in-process', '-PspeakerArgs=' + config], cwd=ROOT, check=True,
                          text=True, stdout=subprocess.PIPE)
     rows = []
+    costs = {}
     turns = {}
     baseline_rows = []
     baseline_turns = {}
@@ -132,6 +171,9 @@ if __name__ == '__main__':
         elif line.startswith('PAIR\t'):
             _, session, speaker, cpu_ms, vector = line.split('\t')
             windows.append((int(session.rsplit('-', 1)[1]), speaker, float(cpu_ms), list(map(float, vector.split(',')))))
+        elif line.startswith('COST\t'):
+            _, session, audio_ms, speaker_ns = line.split('\t')
+            costs[session] = dict(audio_ms=int(audio_ms), speaker_ns=int(speaker_ns))
         elif line.startswith(('TURN\t', 'BASE_TURN\t')):
             kind, session, turn, causes = line.split('\t')
             target = baseline_turns if kind.startswith('BASE_') else turns
@@ -141,7 +183,7 @@ if __name__ == '__main__':
             target = baseline_rows if kind.startswith('BASE_') else rows
             target.append(dict(session=session, total=int(total), correct=int(correct), wrong=int(wrong), plain=int(plain),
                              labels_per_speaker=list(map(int, labels.split(','))), first_evidence_ms=list(map(int, latencies.split(','))),
-                             both_a_labelled=both_a == 'true', a_reused=reused_a == 'true'))
+                             both_a_labelled=both_a == 'true', a_reused=reused_a == 'true', **costs[session]))
     expected = 8 if args.set == 'tuning' else 24
     if len(rows) != expected or len(baseline_rows) != expected:
         raise RuntimeError(f'Expected {expected} conversation results')
@@ -150,7 +192,7 @@ if __name__ == '__main__':
     baseline = {'all': summarize(baseline_rows), 'near': summarize(baseline_rows[::2]),
                 'simulated_far': summarize(baseline_rows[1::2])}
     summary = {'all': summarize(rows), 'near': summarize(rows[::2]), 'simulated_far': summarize(rows[1::2])}
-    for condition, parity in [('near', 0), ('simulated_far', 1)]:
+    for condition, parity in [('near', 0), ('simulated_far', 1)] if windows else []:
         subset = [w for w in windows if w[0] % 2 == parity]
         pairs = [(a[1] == b[1], sum(x*y for x, y in zip(a[3], b[3]))) for a, b in combinations(subset, 2)]
         same = sum(s for s, _ in pairs)
@@ -161,7 +203,8 @@ if __name__ == '__main__':
                      key=lambda rates: abs(rates[0]-rates[1]))
         summary[condition].update(eer_pct=50*(fr+fa), same_pairs=same, different_pairs=different,
                                   mean_cpu_ms=sum(w[2] for w in subset)/len(subset))
-    summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows))
+    summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows) if windows else None,
+                          graph_s_per_audio_s=sum(timing) * 1000 / sum(row['audio_ms'] for row in rows) if timing else None)
     result = dict(label=args.label, dataset=args.set, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                   summary=summary, rows=rows, turns=turns, baseline=baseline,
                   baseline_rows=baseline_rows, baseline_turns=baseline_turns)

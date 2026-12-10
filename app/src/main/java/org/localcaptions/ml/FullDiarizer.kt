@@ -9,7 +9,7 @@ import org.localcaptions.core.SpeakerActivity
 import org.localcaptions.ml.nemotron.LiteRtEngine
 import org.localcaptions.ml.nemotron.MelFrontend
 import org.localcaptions.ml.nemotron.Nemotron3Diarizer
-import org.localcaptions.ml.nemotron.SpeakerCache
+import org.localcaptions.core.fullSpeakerActivity
 import org.localcaptions.ml.nemotron.Step
 
 interface FullDiarizer : AutoCloseable {
@@ -76,33 +76,8 @@ class NemotronFullDiarizer(private val modelDir: File) : FullDiarizer {
     private fun activities(steps: List<Step>): List<SpeakerActivity> = buildList {
         for (step in steps) {
             onPosteriorStep?.invoke(originMs + step.firstFrame * 10L, step.numFrames, step.logits.copyOf())
-            // Split each speaker's run when overlap status changes. Never mark a mixed interval as clean speech.
-            for (speaker in 0 until 8) {
-                var start = -1
-                var previousOverlap = false
-                var minScore = 1f
-                for (frame in 0..step.numFrames) {
-                    val scores = if (frame < step.numFrames) FloatArray(8) {
-                        SpeakerCache.sigmoid(step.logits[frame * 8 + it])
-                    } else FloatArray(8)
-                    val active = frame < step.numFrames && scores[speaker] > 0.5f
-                    val overlap = active && scores.count { it > 0.5f } > 1
-                    if (start >= 0 && (!active || overlap != previousOverlap)) {
-                        add(SpeakerActivity(
-                            sessionSpeakerId = "$sessionId:full:$epoch:${speaker + 1}",
-                            startMs = originMs + (step.firstFrame + start) * 10L,
-                            endMs = originMs + (step.firstFrame + frame) * 10L,
-                            score = minScore, overlap = previousOverlap,
-                        ))
-                        start = -1
-                    }
-                    if (active) {
-                        if (start < 0) { start = frame; minScore = 1f }
-                        previousOverlap = overlap
-                        minScore = minOf(minScore, scores[speaker])
-                    }
-                }
-            }
+            addAll(fullSpeakerActivity(sessionId, epoch, originMs + step.firstFrame * 10L,
+                step.numFrames, step.logits))
         }
     }.sortedWith(compareBy({ it.startMs }, { it.sessionSpeakerId }))
 

@@ -4,6 +4,11 @@ tasks.withType<JavaCompile>().configureEach { sourceCompatibility = "17"; target
 application { mainClass.set("org.localcaptions.eval.MainKt") }
 tasks.named<JavaExec>("run") { workingDir = rootProject.projectDir }
 val speaker by sourceSets.creating
+kotlin.sourceSets.named("speaker") {
+    // FULL host evaluation: the app's Nemotron frontend and cache; graphs run in tools/speaker_eval.py.
+    kotlin.srcDir(rootProject.file("app/src/main/java/org/localcaptions/ml/nemotron"))
+    kotlin.exclude("**/LiteRtEngine.kt")
+}
 dependencies {
     add(speaker.implementationConfigurationName, project(":asr"))
     add(speaker.implementationConfigurationName, project(":core"))
