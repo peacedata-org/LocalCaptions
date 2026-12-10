@@ -79,6 +79,8 @@ data class AsrResult(
     val isFinal: Boolean = false,
     /** False for engines supplying segment boundaries only; no invented word timestamps. */
     val exactWordTimings: Boolean = false,
+    /** Approximate token-emission intervals, suitable only for anonymous caption splitting. */
+    val emissionWordTimings: Boolean = false,
 ) {
     init { require(startMs >= 0 && endMs >= startMs) }
     override fun toString() = "AsrResult(final=$isFinal, words=${words.size})"
