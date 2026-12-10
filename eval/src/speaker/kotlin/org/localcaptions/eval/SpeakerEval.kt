@@ -21,7 +21,9 @@ fun main(args: Array<String>) {
         "redimnet" -> File(data, "redimnet2-plus.onnx")
         else -> error("Unknown model: $model")
     }
-    val thresholds = args.drop(1).map(String::toDouble)
+    val dataset = args[1]
+    require(dataset == "tuning" || dataset == "held-out")
+    val thresholds = args.drop(2).map(String::toDouble)
     require(thresholds.isEmpty() || thresholds.size == 8)
     val extractor = if (model == "campplus") SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
         .setModel(modelFile.path).setNumThreads(2).setDebug(false).setProvider("cpu").build()) else null
@@ -61,7 +63,9 @@ fun main(args: Array<String>) {
         return FloatArray(v.size) { (v[it] / norm).toFloat() }
     }
     try {
-        for (file in data.listFiles()!!.filter { it.name.endsWith(".tsv") }.sorted()) {
+        val indices = if (dataset == "tuning") 0..7 else 8..31
+        for (index in indices) {
+            val file = File(data, "conversation-$index.tsv")
             val audio = AudioSystem.getAudioInputStream(File(data, file.nameWithoutExtension + ".wav")).use { it.readAllBytes() }
             val short = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             val pcm = FloatArray(short.remaining()) { short.get() / 32768f }
