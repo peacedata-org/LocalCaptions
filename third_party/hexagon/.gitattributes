@@ -1,0 +1,5 @@
+# Preserve upstream documents byte for byte, including CRLF.
+**/LICENSE -text
+**/*NOTICE*.txt -text
+**/*.pdf -text
+**/*.pom -text
