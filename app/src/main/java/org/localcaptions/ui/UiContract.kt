@@ -20,6 +20,7 @@ data class UiCaption(
     val startMs: Long = 0,
     val endMs: Long = 0,
     val isSelf: Boolean = false,
+    val voiceDescription: String? = null,
 )
 
 data class UiAudioInput(
