@@ -78,8 +78,26 @@ def evaluate(directory, int8, threads):
     return result
 
 
+def matched_changes(a, b, tolerance):
+    """Maximum one-to-one matching of sorted change indices within tolerance."""
+    i = j = matches = 0
+    while i < len(a) and j < len(b):
+        if a[i] < b[j] - tolerance:
+            i += 1
+        elif b[j] < a[i] - tolerance:
+            j += 1
+        else:
+            matches += 1
+            i += 1
+            j += 1
+    return matches
+
+
 def compare(ref, candidate):
-    frames = agree = errors = speakers = changes_a = changes_b = changes_both = 0
+    frames = agree = errors = speakers = changes_a = changes_b = 0
+    tolerances = (0, 5, 10)  # logits are on the 10 ms mel-frame grid
+    matches = dict.fromkeys(tolerances, 0)
+    turns = turn_agree = 0
     for session, a in ref.items():
         b = candidate[session]
         assert a.shape == b.shape
@@ -93,9 +111,21 @@ def compare(ref, candidate):
         errors += (np.maximum(n_a, n_b) - (a & b).sum(1)).sum()
         speakers += n_a.sum()
         ca, cb = np.any(a[1:] != a[:-1], axis=1), np.any(b[1:] != b[:-1], axis=1)
-        changes_a += ca.sum(); changes_b += cb.sum(); changes_both += (ca & cb).sum()
-    print(f'Frames: {frames}; exact active-set agreement: {agree / frames:.2%}; relative DER: {errors / speakers:.2%}; '
-          f'frame-exact activity-change F1: {2 * changes_both / (changes_a + changes_b):.2%}')
+        changes_a += ca.sum(); changes_b += cb.sum()
+        for tolerance in tolerances:
+            matches[tolerance] += matched_changes(np.flatnonzero(ca), np.flatnonzero(cb), tolerance)
+        # Reference utterance intervals are a caption-span proxy, not ASR captions.
+        for row in (DATA.parent / f'{session}.tsv').read_text().splitlines():
+            start, end = map(int, row.split('\t')[:2])
+            def dominant(activity):
+                counts = activity[start // 160:(end + 159) // 160].sum(axis=0)
+                return tuple(np.flatnonzero(counts == counts.max())) if counts.max() else ()
+            turns += 1
+            turn_agree += dominant(a) == dominant(b)
+    print(f'Frames: {frames}; exact active-set agreement: {agree / frames:.2%}; relative DER: {errors / speakers:.2%}')
+    for tolerance, count in matches.items():
+        print(f'Activity-change F1 ±{tolerance * 10} ms: {2 * count / (changes_a + changes_b):.2%}')
+    print(f'Reference utterance dominant-slot agreement (caption proxy): {turn_agree}/{turns} ({turn_agree / turns:.2%})')
 
 
 if __name__ == '__main__':
