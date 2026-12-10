@@ -1,7 +1,27 @@
 package org.localcaptions.ml
 
+import org.localcaptions.core.WordTiming
+
 /** Pure publication policy over model token boundaries. No acoustic state is changed here. */
 internal object GigaAmPublication {
+    fun emissionWords(text: String, from: Int, to: Int, ends: IntArray, frames: IntArray,
+        origin: Long, start: Long, end: Long): List<WordTiming> {
+        val words = mutableListOf<WordTiming>()
+        for (word in Regex("\\S+").findAll(text.substring(from, to))) {
+            val first = ends.indexOfFirst { it > from + word.range.first }
+            val last = ends.indexOfFirst { it > from + word.range.last }
+            if (first < 0 || last < first) return emptyList()
+            val a = (origin + frames[first] * 40L).coerceIn(start, end)
+            val b = (origin + (frames[last] + 1) * 40L).coerceIn(a, end)
+            if (b <= a) return emptyList()
+            val previous = words.lastOrNull()
+            if (previous != null && previous.endMs > a) {
+                words[words.lastIndex] = previous.copy(text = previous.text + " " + word.value, endMs = maxOf(previous.endMs, b))
+            } else words.add(WordTiming(word.value, a, b))
+        }
+        return words
+    }
+
     fun nextSentenceBoundary(text: String, cursor: Int, ends: IntArray, endpoint: Boolean): Int? {
         for (index in ends.indices) {
             val start = if (index == 0) 0 else ends[index - 1]

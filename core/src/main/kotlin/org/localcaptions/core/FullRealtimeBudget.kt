@@ -5,7 +5,10 @@ class FullRealtimeBudget {
     private var startSamples: Long? = null
     private var startComputeNs = 0L
 
-    fun reset() { startSamples = null }
+    var checked = false
+        private set
+
+    fun reset() { startSamples = null; checked = false }
 
     fun overloaded(samples: Long, computeNs: Long): Boolean {
         val origin = startSamples
@@ -16,6 +19,7 @@ class FullRealtimeBudget {
         }
         val elapsed = samples - origin
         if (elapsed < 48_000) return false
+        checked = true
         val overloaded = computeNs - startComputeNs > elapsed * 62_500.0 * 0.95
         startSamples = samples
         startComputeNs = computeNs

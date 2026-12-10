@@ -76,6 +76,7 @@ data class AppUiState(
     val paused: Boolean = false,
     val summaries: List<ConversationSummary> = emptyList(),
     val savingSummary: Boolean = false,
+    val activeMode: SpeakerMode? = null,
 )
 
 /** All persistent changes and audio work belong to the host, never to composables. */
@@ -83,6 +84,7 @@ data class AppActions(
     val onStart: () -> Unit = {},
     val onStop: () -> Unit = {},
     val onMode: (SpeakerMode) -> Unit = {},
+    val onAutoFull: (Boolean) -> Unit = {},
     val onTextSize: (Int) -> Unit = {},
     val onTheme: (ThemeMode) -> Unit = {},
     val onHideExcluded: (Boolean) -> Unit = {},

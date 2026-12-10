@@ -163,7 +163,12 @@ fun main(args: Array<String>) {
             println("COST\t${file.nameWithoutExtension}\t${pcm.size / 16}\t$speakerNs")
             // The app uses the LITE aligner only for captions with LITE voice evidence.
             val aligner = if (engine == null) CaptionAligner.lite() else CaptionAligner()
-            val captions = results.values.flatMap { aligner.align(it, activities) }
+            for (baseline in listOf(true, false)) {
+            val captions = results.values.flatMap {
+                aligner.align(if (baseline) it.copy(emissionWordTimings = false) else it, activities)
+            }
+            val turnCauses = causes.map { it.toMutableMap() }
+            val prefix = if (baseline) "BASE_" else ""
             // Score the time occupied by displayed captions intersecting reference speech turns.
             // One-to-one mapping penalizes fragmentation. Silence and missing ASR text are not scored.
             val counts = linkedMapOf<String, MutableMap<String, Int>>()
@@ -176,7 +181,7 @@ fun main(args: Array<String>) {
                         maxOf(caption.startMs, r[0].toLong() / 16)).coerceAtLeast(0).toInt()
                     if (duration == 0) continue
                     total += duration
-                    causes[index].merge("caption_ms", duration, Int::plus)
+                    turnCauses[index].merge("caption_ms", duration, Int::plus)
                     if (caption.speakerId == null) {
                         val relevant = activities.filter { it.startMs < caption.endMs && it.endMs > caption.startMs }
                         val cause = when {
@@ -184,25 +189,55 @@ fun main(args: Array<String>) {
                             caption.overlap || relevant.map { it.sessionSpeakerId }.distinct().size > 1 -> "competing_ms"
                             else -> "coverage_ms"
                         }
-                        causes[index].merge(cause, duration, Int::plus)
+                        turnCauses[index].merge(cause, duration, Int::plus)
                     }
                     caption.speakerId?.let { id ->
                         labelled += duration; map.merge(id, duration, Int::plus); turnLabels[index] += id
                     }
                 }
             }
-            fun best(maps: List<Map<String, Int>>, used: Set<String>): Int {
-                if (maps.isEmpty()) return 0
+            fun best(maps: List<Map<String, Int>>, used: Set<String>): Pair<Int, List<String?>> {
+                if (maps.isEmpty()) return 0 to emptyList()
                 val rest = maps.drop(1)
-                return maxOf(best(rest, used), maps.first().filterKeys { it !in used }.maxOfOrNull { (id, count) -> count + best(rest, used + id) } ?: 0)
+                val options = listOf(null to 0) + maps.first().filterKeys { it !in used }.toList()
+                return options.map { (id, count) ->
+                    val (score, labels) = best(rest, if (id == null) used else used + id)
+                    score + count to (listOf(id) + labels)
+                }.maxBy { it.first }
             }
-            causes.forEachIndexed { turn, cause ->
-                println("TURN\t${file.nameWithoutExtension}\t$turn\t${cause.entries.joinToString(",") { "${it.key}:${it.value}" }}")
+            val (correct, labels) = best(counts.values.toList(), emptySet())
+            val mapping = counts.keys.zip(labels).toMap()
+            for ((index, r) in rows.withIndex()) {
+                for (caption in captions) {
+                    val id = caption.speakerId ?: continue
+                    if (id == mapping[r[2]]) continue
+                    val duration = (minOf(caption.endMs, r[1].toLong() / 16) -
+                        maxOf(caption.startMs, r[0].toLong() / 16)).coerceAtLeast(0).toInt()
+                    if (duration == 0) continue
+                    val cause = if (mapping.values.contains(id)) "wrong_reused_ms" else "wrong_fragment_ms"
+                    turnCauses[index].merge(cause, duration, Int::plus)
+                    turnCauses[index].merge("wrong_captions", 1, Int::plus)
+                    val start = maxOf(caption.startMs, r[0].toLong() / 16)
+                    val end = minOf(caption.endMs, r[1].toLong() / 16)
+                    var coveredUntil = start
+                    var supported = 0
+                    for (span in activities.filter { it.sessionSpeakerId == id && it.endMs > start && it.startMs < end }
+                        .sortedBy { it.startMs }) {
+                        val from = maxOf(start, coveredUntil, span.startMs)
+                        val to = minOf(end, span.endMs)
+                        if (to > from) { supported += (to - from).toInt(); coveredUntil = to }
+                    }
+                    turnCauses[index].merge("wrong_supported_ms", supported, Int::plus)
+                    turnCauses[index].merge("wrong_extrapolated_ms", duration - supported, Int::plus)
+                }
             }
-            val correct = best(counts.values.toList(), emptySet())
+            turnCauses.forEachIndexed { turn, cause ->
+                println("${prefix}TURN\t${file.nameWithoutExtension}\t$turn\t${cause.entries.joinToString(",") { "${it.key}:${it.value}" }}")
+            }
             val bothA = turnLabels[0].isNotEmpty() && turnLabels[2].isNotEmpty()
             val reusedA = bothA && turnLabels[0].size == 1 && turnLabels[2] == turnLabels[0]
-            println("SPEAKER\t${file.nameWithoutExtension}\t$total\t$correct\t${labelled - correct}\t${total - labelled}\t${counts.values.joinToString(",") { it.size.toString() }}\t${firstLabels.joinToString(",")}\t$bothA\t$reusedA")
+            println("${prefix}SPEAKER\t${file.nameWithoutExtension}\t$total\t$correct\t${labelled - correct}\t${total - labelled}\t${counts.values.joinToString(",") { it.size.toString() }}\t${firstLabels.joinToString(",")}\t$bothA\t$reusedA")
+            }
             memory.clear()
         }
     } finally { extractor?.release(); ort?.close(); engine?.close(); vad.release() }

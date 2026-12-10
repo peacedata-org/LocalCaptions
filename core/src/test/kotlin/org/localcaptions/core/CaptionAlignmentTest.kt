@@ -73,6 +73,28 @@ class CaptionAlignmentTest {
         assertEquals(listOf("Как дела", "Хорошо"), captions.map { it.text })
         assertEquals(listOf(0L, 600L), captions.map { it.startMs })
     }
+    @Test fun emissionTimesSplitFinalConflictsWithoutConfidentIdentity() {
+        val words = listOf(WordTiming("Как", 0, 200), WordTiming("дела", 200, 400), WordTiming("хорошо", 600, 1000))
+        val timed = result.copy(words = words, emissionWordTimings = true)
+        val activities = listOf(a("one", 0, 500), a("two", 500, 1000))
+        val captions = aligner.align(timed, activities)
+        assertEquals(result.text, captions.joinToString(" ") { it.text })
+        assertEquals(listOf("one", "two"), captions.map { it.speakerId })
+        assertEquals(listOf(0L, 500L), captions.map { it.startMs })
+        assertEquals(listOf(500L, 1000L), captions.map { it.endMs })
+        assertTrue(captions.all { it.uncertain })
+        assertEquals(1, aligner.align(timed.copy(isFinal = false), activities).size)
+        assertEquals(1, aligner.align(timed, listOf(a("one", 0, 1000))).size)
+    }
+    @Test fun emissionPauseDoesNotCarryKnownColorIntoUnidentifiedSpeech() {
+        val timed = AsrResult("long", 0, 3000, "Да. Нет.",
+            listOf(WordTiming("Да.", 0, 900), WordTiming("Нет.", 2000, 3000)),
+            isFinal = true, emissionWordTimings = true)
+        val captions = CaptionAligner.lite().align(timed, listOf(a("one", 0, 1600)))
+        assertEquals(listOf("one", null), captions.map { it.speakerId })
+        assertEquals(timed.text, captions.joinToString(" ") { it.text })
+        assertEquals(3000L, captions.last().endMs)
+    }
     @Test fun estimatedAndMalformedWordTimingsAreNotUsedToSplit() {
         val words = listOf(WordTiming("Как", 0, 700), WordTiming("дела", 200, 1000))
         val activities = listOf(a("one", 0, 500), a("two", 500, 1000))

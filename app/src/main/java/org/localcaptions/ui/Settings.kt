@@ -40,6 +40,8 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
         ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
         HorizontalDivider()
         Text("Голоса и микрофон", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
+            "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
             "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
         ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
