@@ -143,7 +143,9 @@ class PipelineEnduranceBenchmark {
                     CaptionsApp(liveState, actions)
                 }
             }
+            val startup = SystemClock.elapsedRealtime()
             val session = pipeline.start(requestedMode)
+            Log.i("PipelineBenchmark", "startupMs=${SystemClock.elapsedRealtime() - startup}")
             assertEquals("Requested engine did not start", requestedMode, pipeline.effectiveMode)
             running.set(true)
             state.update { it.copy(listening = true, busy = false, status = "Проверка $requestedMode · микрофон выключен") }
@@ -221,6 +223,7 @@ class PipelineEnduranceBenchmark {
             put("productionCaptionPipeline", true); put("productionCaptionsAppRendered", true)
             put("liveMicrophoneOpened", false); put("userStopped", userStopped.get())
             put("rtfFinal", measured.rtf); put("rtfMaximumCumulative", maximumRtf)
+            put("stageRtf", state.value.diagnosticSummary)
             put("droppedAudioBlocks", measured.droppedAudioBlocks); put("engineErrors", errorCount.get())
             put("latestAudioMs", measured.latestAudioMs); put("peakCaptionCount", peakCaptionCount)
             put("meaningfulFinalUpdates", finalUpdates.get()); put("uiUpdates", uiUpdates.get())

@@ -1,4 +1,5 @@
 plugins { id("com.android.application"); kotlin("android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
+val hexagonSpike = providers.gradleProperty("hexagonSpike").map(String::toBoolean).orElse(false).get()
 android {
     namespace = "org.localcaptions"
     compileSdk = 35
@@ -8,6 +9,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("boolean", "HEXAGON_SPIKE", hexagonSpike.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -17,7 +19,9 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         // The upstream STATIC AAR still ships a dynamic x86 ORT. This ARM64-only app never packages it.
         jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**")
+        if (hexagonSpike) jniLibs.useLegacyPackaging = true
     }
+    if (hexagonSpike) sourceSets.getByName("main").assets.srcDir("../third_party/hexagon")
     androidResources { noCompress += listOf("onnx", "tflite", "litert") }
     testOptions { unitTests.isIncludeAndroidResources = true; animationsDisabled = true }
 }
@@ -26,9 +30,14 @@ dependencies {
     implementation(project(":asr"))
     implementation(files("../third_party/sherpa/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
-    implementation("com.google.ai.edge.litert:litert:2.2.0") {
+    implementation("com.google.ai.edge.litert:litert:${if (hexagonSpike) "2.4.1" else "2.2.0"}") {
         // Offline file-based inference does not use optional Play AI-pack delivery.
         exclude(group = "com.google.android.play", module = "ai-delivery")
+    }
+    if (hexagonSpike) {
+        implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
+        implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
+        implementation("com.qualcomm.qti:qnn-runtime:2.53.0")
     }
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
     implementation("androidx.activity:activity-compose:1.10.1")

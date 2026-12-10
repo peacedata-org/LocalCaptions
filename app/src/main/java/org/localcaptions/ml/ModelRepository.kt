@@ -1,6 +1,8 @@
 package org.localcaptions.ml
 
 import android.content.Context
+import android.os.Build
+import org.localcaptions.BuildConfig
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -22,6 +24,11 @@ class ModelRepository(private val context: Context) {
                 })
         }
     }
+
+    // The experimental APK only attempts HTP on the verified SoC; all other devices keep GPU.
+    val hexagonLibraryDir: String?
+        get() = if (BuildConfig.HEXAGON_SPIKE && Build.SOC_MODEL.equals("SM8850", ignoreCase = true))
+            context.applicationInfo.nativeLibraryDir else null
 
     fun directory(id: String): File {
         require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }
