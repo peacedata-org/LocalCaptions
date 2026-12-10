@@ -4,6 +4,16 @@ tasks.withType<JavaCompile>().configureEach { sourceCompatibility = "17"; target
 application { mainClass.set("org.localcaptions.eval.MainKt") }
 tasks.named<JavaExec>("run") { workingDir = rootProject.projectDir }
 val speaker by sourceSets.creating
+val nemotron by sourceSets.creating
+kotlin.sourceSets.named("nemotron") {
+    kotlin.srcDir(rootProject.file("app/src/main/java/org/localcaptions/ml/nemotron"))
+    kotlin.exclude("**/LiteRtEngine.kt")
+}
+tasks.register<JavaExec>("nemotronEval") {
+    classpath = nemotron.runtimeClasspath
+    mainClass.set("org.localcaptions.eval.NemotronEvalKt")
+    workingDir = rootProject.projectDir
+}
 dependencies {
     add(speaker.implementationConfigurationName, project(":core"))
     add(speaker.implementationConfigurationName, "com.microsoft.onnxruntime:onnxruntime:1.32.0")
