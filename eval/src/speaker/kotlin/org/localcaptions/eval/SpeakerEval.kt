@@ -6,11 +6,30 @@ import java.lang.management.ManagementFactory
 import java.nio.FloatBuffer
 import org.localcaptions.core.*
 import org.localcaptions.ml.GigaAMV4Asr
-import java.io.File
+import org.localcaptions.ml.nemotron.*
+import java.io.*
+import java.net.Socket
 import javax.sound.sampled.AudioSystem
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
+
+/** FULL graphs executed by tools/speaker_eval.py on the host; frontend and cache are the app's code. */
+private class HostEngine : Engine {
+    private val socket = Socket("127.0.0.1", 18743)
+    private val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+    private val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+    private fun run(operation: Int, size: Int, vararg arrays: FloatArray): FloatArray {
+        output.writeByte(operation)
+        for (array in arrays) for (v in array) output.writeFloat(v)
+        output.flush()
+        return FloatArray(size) { input.readFloat() }
+    }
+    override fun frontend(mel: FloatArray) = run(1, 13 * 512, mel)
+    override fun encoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray) =
+        run(2, 4328 * 8, packed, bias, cos, sin)
+    override fun close() { output.writeByte(0); output.flush(); socket.close() }
+}
 
 fun main(args: Array<String>) {
     val data = File("eval-data/speaker")
@@ -19,6 +38,7 @@ fun main(args: Array<String>) {
     val modelFile = when (model) {
         "campplus" -> File(models, "campplus.onnx")
         "redimnet" -> File(data, "redimnet2-plus.onnx")
+        "full" -> File(models, "nemotron/nemotron3_diar_encoder_low_latency_fp16.tflite")
         else -> error("Unknown model: $model")
     }
     val dataset = args[1]
@@ -28,11 +48,14 @@ fun main(args: Array<String>) {
     val extractor = if (model == "campplus") SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
         .setModel(modelFile.path).setNumThreads(2).setDebug(false).setProvider("cpu").build()) else null
     val env = OrtEnvironment.getEnvironment()
-    val ort = if (extractor == null) OrtSession.SessionOptions().use { options ->
+    val ort = if (model == "redimnet") OrtSession.SessionOptions().use { options ->
         options.setIntraOpNumThreads(2)
         options.setInterOpNumThreads(1)
         env.createSession(modelFile.path, options)
     } else null
+    val engine = if (model == "full") HostEngine() else null
+    fun floats(name: String): FloatArray = ByteBuffer.wrap(File(models, "nemotron/$name").readBytes())
+        .order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().let { b -> FloatArray(b.remaining()).also { b.get(it) } }
     val cpu = ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
     println("MODEL\t$model\t${modelFile.length()}")
     val vad = Vad(VadModelConfig.builder().setSileroVadModelConfig(SileroVadModelConfig.builder()
@@ -71,13 +94,13 @@ fun main(args: Array<String>) {
             val pcm = FloatArray(short.remaining()) { short.get() / 32768f }
             val window = if (thresholds.isEmpty()) LiteWindow() else LiteWindow(thresholds[0], thresholds[1], thresholds[2], thresholds[3])
             val memory = if (thresholds.isEmpty()) LiteVoiceMemory() else LiteVoiceMemory(thresholds[4], thresholds[5], thresholds[6], thresholds[7])
-            val activity = mutableListOf<Pair<String, SpeechSpan>>()
+            val activities = mutableListOf<SpeakerActivity>()
             var lastMs = 0L; var next = 0
             val rows = file.readLines().map { it.split('\t') }
             // Non-overlapping complete 2-second windows within reference turns.
             // Warm up separately, then measure process CPU time (both inference threads).
-            embedding(pcm.copyOfRange(0, 32000))
-            for (r in rows) {
+            if (engine == null) embedding(pcm.copyOfRange(0, 32000))
+            for (r in rows.takeIf { engine == null }.orEmpty()) {
                 for (start in r[0].toInt()..r[1].toInt() - 32000 step 32000) {
                     val samples = pcm.copyOfRange(start, start + 32000)
                     val before = cpu.processCpuTime
@@ -95,32 +118,51 @@ fun main(args: Array<String>) {
             val results = linkedMapOf<String, AsrResult>()
             val asr = GigaAMV4Asr(File(models, "gigaam-v4"))
             asr.start("eval")
-            for (offset in pcm.indices step 1600) {
-                val chunk = AudioChunk("eval", offset.toLong(), 16000, pcm.copyOfRange(offset, minOf(offset + 1600, pcm.size)))
-                asr.acceptAudio(chunk).forEach { results[it.segmentId] = it }
+            fun lite(chunk: AudioChunk): List<SpeakerActivity> {
                 when (val d = window.accept(chunk, ::fraction, ::embedding) { _, _ -> null }) {
                     is LiteWindow.Decision.Evidence -> {
                         val id = memory.resolve(d, { false }) { (++next).toString() }
+                        d.vector.fill(0f)
                         countAt(chunk.endMs, "window_accepted")
                         if (id == null) {
                             countAt(chunk.endMs, memory.rejection ?: "memory")
-                            d.vector.fill(0f); memory.deactivate(); continue
+                            memory.deactivate(); return emptyList()
                         }
                         countAt(chunk.endMs, "resolved")
-                        lastMs = chunk.endMs; activity += id to d.span; d.vector.fill(0f)
-                        rows.forEachIndexed { i, r ->
-                            if (firstLabels[i] < 0 && d.span.startMs < r[1].toLong() / 16 && d.span.endMs > r[0].toLong() / 16)
-                                firstLabels[i] = chunk.endMs - r[0].toLong() / 16
-                        }
+                        lastMs = chunk.endMs
+                        return listOf(SpeakerActivity(id, d.span.startMs, d.span.endMs))
                     }
                     LiteWindow.Decision.Wait -> if (chunk.endMs - lastMs > 15_000) memory.deactivate()
                     LiteWindow.Decision.Reject -> countAt(chunk.endMs, window.rejection ?: "rejected")
                 }
+                return emptyList()
             }
+            val diarizer = engine?.let { Nemotron3Diarizer(it, MelFrontend(floats("frontend_mel128_257.bin"),
+                floats("hann400.bin")), floats("silence_embeds.bin")) }
+            // Same posterior-to-activity conversion as NemotronFullDiarizer, one epoch per session.
+            fun full(steps: List<Step>) = steps.flatMap { fullSpeakerActivity("eval", 1, it.firstFrame * 10L, it.numFrames, it.logits) }
+            var speakerNs = 0L
+            fun record(nowMs: Long, block: () -> List<SpeakerActivity>) {
+                val start = System.nanoTime()
+                val new = block()
+                speakerNs += System.nanoTime() - start
+                activities += new
+                for (a in new) rows.forEachIndexed { i, r ->
+                    if (firstLabels[i] < 0 && a.startMs < r[1].toLong() / 16 && a.endMs > r[0].toLong() / 16)
+                        firstLabels[i] = nowMs - r[0].toLong() / 16
+                }
+            }
+            for (offset in pcm.indices step 1600) {
+                val chunk = AudioChunk("eval", offset.toLong(), 16000, pcm.copyOfRange(offset, minOf(offset + 1600, pcm.size)))
+                asr.acceptAudio(chunk).forEach { results[it.segmentId] = it }
+                record(chunk.endMs) { diarizer?.let { full(it.push(chunk.pcm)) } ?: lite(chunk) }
+            }
+            diarizer?.let { record(pcm.size / 16L) { full(it.finish()) } }
             asr.flush().forEach { results[it.segmentId] = it }
             asr.close()
-            val activities = activity.map { (id, span) -> SpeakerActivity(id, span.startMs, span.endMs) }
-            val aligner = CaptionAligner.lite()
+            println("COST\t${file.nameWithoutExtension}\t${pcm.size / 16}\t$speakerNs")
+            // The app uses the LITE aligner only for captions with LITE voice evidence.
+            val aligner = if (engine == null) CaptionAligner.lite() else CaptionAligner()
             val captions = results.values.flatMap { aligner.align(it, activities) }
             // Score the time occupied by displayed captions intersecting reference speech turns.
             // One-to-one mapping penalizes fragmentation. Silence and missing ASR text are not scored.
@@ -163,5 +205,5 @@ fun main(args: Array<String>) {
             println("SPEAKER\t${file.nameWithoutExtension}\t$total\t$correct\t${labelled - correct}\t${total - labelled}\t${counts.values.joinToString(",") { it.size.toString() }}\t${firstLabels.joinToString(",")}\t$bothA\t$reusedA")
             memory.clear()
         }
-    } finally { extractor?.release(); ort?.close(); vad.release() }
+    } finally { extractor?.release(); ort?.close(); engine?.close(); vad.release() }
 }
