@@ -193,7 +193,7 @@ private fun ReaderControlsPanel(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-                        FilterChip(selected = state.preferences.speakerMode == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+                        FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
                             enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable), modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }

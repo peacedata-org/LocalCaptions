@@ -41,6 +41,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private var probeEvaluator: VoiceProbe? = null
     private var stopping = false
     private var activeSession: String? = null
+    @Volatile private var realtimeModelKey = ""
+    private fun realtimeKey(asr: String) = android.os.Build.FINGERPRINT + ":" + asr + ":" +
+        models.models.filter { it.id in setOf(if (asr == "t-one") "tone" else asr, "nemotron", "campplus", "silero") }
+            .joinToString(":") { "${it.id}/${it.version}" }
     @Volatile private var lastCapturedSample = 0L
     private var pauseAtMs = 0L
     @Volatile private var screenVisible = false
@@ -71,7 +75,14 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
         }
         pipeline.onError = { message -> update { it.copy(error = message) } }
-        pipeline.onModeChanged = { mode -> preference { it.copy(speakerMode = mode) } }
+        pipeline.onModeChanged = { mode ->
+            update { it.copy(activeMode = mode) }
+            preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
+        }
+        pipeline.onFullRealtime = { healthy ->
+            val key = realtimeModelKey
+            preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
+        }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
         pipeline.onMetrics = { metrics -> update { it.copy(diagnosticSummary = metrics + " · thermal: ${power.currentThermalStatus}") } }
         val changes = Channel<Unit>(Channel.CONFLATED)
@@ -123,6 +134,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },
         onPause = { manuallyPaused = true; pause(null) },
         onMode = ::mode,
+        onAutoFull = { enabled -> preference { it.copy(autoFull = enabled) } },
         onTextSize = { size -> preference { it.copy(textSizeSp = size) } },
         onTheme = { theme -> preference { it.copy(theme = theme) } },
         onHideExcluded = { enabled -> preference { it.copy(hideExcluded = enabled) } },
@@ -234,7 +246,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val chosenAsr = state.value.preferences.asrModel
             check(models.isInstalled(if (chosenAsr == "gigaam-v4") "gigaam-v4" else "tone")) { "Выбранная модель распознавания не установлена" }
-            val mode = state.value.preferences.speakerMode
+            val key = realtimeKey(chosenAsr)
+            val mode = state.value.preferences.startMode(key, state.value.fullModeAvailable)
             val session: String
             val startSample: Long
             val resuming = state.value.paused && activeSession != null
@@ -244,7 +257,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 summaryBuffer.clear()
                 conversationStartedAt = null
+                realtimeModelKey = key
                 session = pipeline.start(mode)
+                update { it.copy(activeMode = pipeline.effectiveMode) }
                 activeSession = session
                 lastCapturedSample = 0
                 startSample = 0
@@ -334,7 +349,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun mode(mode: SpeakerMode) { viewModelScope.launch { operations.withLock {
         if (state.value.enrollment != null) { showError("Сначала завершите запись голосового образца"); return@withLock }
-        val old = state.value.preferences.speakerMode
+        val old = if (state.value.listening || state.value.paused) pipeline.effectiveMode else state.value.preferences.speakerMode
         if (old == mode) return@withLock
         update { it.copy(busy = true, status = "Переключение режима…") }
         try {

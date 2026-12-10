@@ -133,4 +133,12 @@ data class AppPreferences(
     val preferBuiltInInput: Boolean = true,
     val saveSummaries: Boolean = true,
     val bluetoothInputAccepted: Boolean = false,
-)
+    val autoFull: Boolean = true,
+    val fullRealtimeResults: Set<String> = emptySet(),
+) {
+    fun startMode(modelKey: String, fullAvailable: Boolean): SpeakerMode = when {
+        !autoFull -> speakerMode
+        fullAvailable && "+$modelKey" in fullRealtimeResults && "-$modelKey" !in fullRealtimeResults -> SpeakerMode.FULL
+        else -> SpeakerMode.LITE
+    }
+}

@@ -83,6 +83,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     var onError: (String) -> Unit = {}
     var onMetrics: (String) -> Unit = {}
     var onModeChanged: (SpeakerMode) -> Unit = {}
+    var onFullRealtime: (Boolean) -> Unit = {}
     fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) { contacts = value; profiles = vectors; onChanged() }
     fun updatePreferences(value: AppPreferences) { preferences = value; onChanged() }
 
@@ -145,13 +146,16 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     try {
                         processSpeaker(chunk)
                         updateVoiceTraits(chunk.endMs)
-                        if (currentMode == SpeakerMode.FULL && fullBudget.overloaded(
-                                capturedSamples, asrComputeNs + speakerComputeNs + System.nanoTime() - t)) {
+                        val checked = fullBudget.checked
+                        val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
+                            capturedSamples, asrComputeNs + speakerComputeNs + System.nanoTime() - t)
+                        if (overloaded) {
+                            onFullRealtime(false)
                             configureSpeaker(SpeakerMode.LITE)
                             onModeChanged(currentMode)
                             onStatus("Телефон не успевает: включён режим «Знакомые голоса».")
                             onError("Телефон не успевает за «Все собеседники» — включены «Знакомые голоса».")
-                        }
+                        } else if (!checked && fullBudget.checked) onFullRealtime(true)
                     }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {

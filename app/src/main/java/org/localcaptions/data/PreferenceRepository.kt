@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +31,8 @@ class PreferenceRepository(context: Context) {
         store.edit { values ->
             val next = transform(decode(values))
             values[MODE] = next.speakerMode.name
+            values[AUTO_FULL] = next.autoFull
+            values[FULL_RESULTS] = next.fullRealtimeResults
             values[SIZE] = next.textSizeSp.coerceIn(18, 42)
             values[THEME] = next.theme.name
             values[HIDE] = next.hideExcluded
@@ -56,10 +59,14 @@ class PreferenceRepository(context: Context) {
         preferBuiltInInput = p[BUILT_IN] ?: true,
         saveSummaries = p[SUMMARIES] ?: true,
         bluetoothInputAccepted = p[BLUETOOTH] ?: false,
+        autoFull = p[AUTO_FULL] ?: true,
+        fullRealtimeResults = p[FULL_RESULTS] ?: emptySet(),
     )
 
     private companion object {
         val MODE = stringPreferencesKey("speaker_mode")
+        val AUTO_FULL = booleanPreferencesKey("auto_full")
+        val FULL_RESULTS = stringSetPreferencesKey("full_realtime_results")
         val SIZE = intPreferencesKey("text_size_sp")
         val THEME = stringPreferencesKey("theme")
         val HIDE = booleanPreferencesKey("hide_excluded")
