@@ -19,9 +19,17 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         // The upstream STATIC AAR still ships a dynamic x86 ORT. This ARM64-only app never packages it.
         jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**")
-        if (hexagonSpike) jniLibs.useLegacyPackaging = true
+        if (hexagonSpike) {
+            jniLibs.useLegacyPackaging = true
+            // AOT graph only: drop the JIT compiler (plugin, HtpPrepare) and DSP libraries other than v81 (SM8850).
+            jniLibs.excludes += listOf("libLiteRtCompilerPlugin_Qualcomm", "libQnnHtpPrepare", "libQnnDsp*", "libQnnGpu",
+                "libQnnHtpV6*", "libQnnHtpV7*", "libQnnHtpV85*").map { "**/$it.so" }
+        }
     }
-    if (hexagonSpike) sourceSets.getByName("main").assets.srcDir("../third_party/hexagon")
+    if (hexagonSpike) {
+        check(file("src/hexagon/assets/models/nemotron-htp").isDirectory) { "Run scripts/hexagon-aot.sh first" }
+        sourceSets.getByName("main").assets.srcDirs("../third_party/hexagon", "src/hexagon/assets")
+    }
     androidResources { noCompress += listOf("onnx", "tflite", "litert") }
     testOptions { unitTests.isIncludeAndroidResources = true; animationsDisabled = true }
 }

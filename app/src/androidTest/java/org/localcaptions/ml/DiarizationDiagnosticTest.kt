@@ -44,8 +44,8 @@ class DiarizationDiagnosticTest {
                     var overlapFrames = 0L
                     val loadStarted = System.nanoTime()
                     val hexagon = InstrumentationRegistry.getArguments().getString("hexagonSpike") == "true"
-                    if (hexagon) checkNotNull(models.hexagonLibraryDir) { "Requires SM8850 and -PhexagonSpike=true" }
-                    NemotronFullDiarizer(models.directory("nemotron"), models.hexagonLibraryDir.takeIf { hexagon }).use { engine ->
+                    if (hexagon) checkNotNull(models.hexagon) { "Requires SM8850 and -PhexagonSpike=true" }
+                    NemotronFullDiarizer(models.directory("nemotron"), models.hexagon.takeIf { hexagon }).use { engine ->
                         if (hexagon) assertEquals(Accelerator.NPU, engine.encoderAccelerator)
                         val loadMs = (System.nanoTime() - loadStarted) / 1_000_000
                         engine.onPosteriorStep = { startMs, frames, logits ->
