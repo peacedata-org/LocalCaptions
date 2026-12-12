@@ -136,3 +136,14 @@ scripts/hexagon-device.sh <serial> <public.wav> 300                # GPU про�
 | HTP v5 (FC W8A8, BMM+Conv A16W8) | 701 | **0,728** | yes, after 6 s | 0,449 / 1,037 | 865 MB |
 
 v5 keeps 99,77 % frame agreement on the host emulator but runs ~1,6× slower than FP16 on the phone, so the step is not bound by the matrix ops; the 251 quantize/dequantize pairs around FP16 mask/softmax/GELU likely dominate. After the fallback the pipeline also dropped audio once (+59 s). GPU stays the FULL backend; the NPU only wins on load time.
+
+## On battery, no fallback: HTP FP16 vs GPU (2026-12-12)
+
+OnePlus 15 unplugged, 120 s of the same WAV per backend, FULL→LITE budget disabled locally for the measurement only (not committed), HTP = FP16 AOT graph (`scripts/hexagon-aot.sh fp16`). One short run each, HTP second; treat as indicative.
+
+| backend | load, ms | diarization RTF | pipeline RTF final | dropped audio blocks | median battery current (BatteryManager raw) | PSS after warm-up | temp °C |
+|---|---:|---:|---:|---:|---:|---:|---|
+| GPU FP32 | 3901 | 0,253 | 0,708 | **178** | 397 | 1,22 GB | 33,6→35,1 |
+| HTP FP16 | 659 | 0,444 | 0,802 | 4 | **226** (−43 %) | 0,61 GB | 35,1→35,1 |
+
+On battery the NPU draws about 43 % less current, uses half the memory and loses fewer audio blocks than the GPU, even though its own step is slower. The GPU run kept FULL only because the budget was off and dropped audio repeatedly, which points at the budget check (it sums ASR CPU time and diarization accelerator time although they run in parallel) and at GPU/UI contention. Next: a longer unplugged run and a budget based on queue backlog instead of summed compute.
