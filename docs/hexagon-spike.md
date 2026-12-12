@@ -124,3 +124,15 @@ scripts/hexagon-device.sh <serial> <public.wav> 300                # GPU про�
 `HexagonSpikeTest` (`-e hexagonSpike true`) сравнивает GPU FP32 и AOT HTP на синтетическом входе. `DiarizationDiagnosticTest` и `PipelineEnduranceBenchmark` запускаются из `hexagon-device.sh`. Не хранить в Git аудио, сырые логиты, device logs или benchmark JSON. Сравнивать только одинаковые непрерывные интервалы FULL.
 
 **Следующее действие:** GPU остаётся по умолчанию. На OnePlus 15 (не на зарядке, если нужен ток) повторить `hexagon-device.sh` с v5. HTP имеет смысл, если RTF диаризации не хуже GPU (0,263) и FULL держится 300 с; затем замкнутая сверка на телефоне (`DiarizationDiagnosticTest`). Если v5 не быстрее FP16 — узкое место не матмулы, нужен device-профиль QNN.
+
+## Round 4 on device: v5 mixed precision is slower than FP16 (2026-12-12)
+
+`scripts/hexagon-device.sh`, OnePlus 15, same 300 s Golos WAV, phone on AC charger (current not comparable).
+
+| backend | load, ms | diarization RTF | fell back to LITE | pipeline RTF final / max | APK |
+|---|---:|---:|---|---:|---:|
+| GPU FP32 | 3151 | 0,288 | no | 0,562 / 0,681 | 771 MB |
+| HTP FP16 (round 3) | 1223 | 0,467 | yes | 0,712 / 0,876 | 961 MB |
+| HTP v5 (FC W8A8, BMM+Conv A16W8) | 701 | **0,728** | yes, after 6 s | 0,449 / 1,037 | 865 MB |
+
+v5 keeps 99,77 % frame agreement on the host emulator but runs ~1,6× slower than FP16 on the phone, so the step is not bound by the matrix ops; the 251 quantize/dequantize pairs around FP16 mask/softmax/GELU likely dominate. After the fallback the pipeline also dropped audio once (+59 s). GPU stays the FULL backend; the NPU only wins on load time.
