@@ -1,5 +1,6 @@
 package org.localcaptions.ml
 
+import android.util.Log
 import com.google.ai.edge.litert.Environment
 import java.io.File
 import java.nio.ByteBuffer
@@ -20,16 +21,37 @@ interface FullDiarizer : AutoCloseable {
 
 /**
  * Real eight-speaker streaming Nemotron with AOSC cache + FIFO. Compile and use on one worker thread.
- * FP32 GPU compilation is required; unsupported GPUs throw a clear error for the UI's LITE/text fallback.
+ * FP32 GPU is the default and the fallback if the experimental AOT HTP encoder cannot initialize.
  */
-class NemotronFullDiarizer(private val modelDir: File) : FullDiarizer {
-    private val environment = Environment.create()
-    private val engine = try {
-        LiteRtEngine(environment, modelDir, precision = LiteRtEngine.Precision.FP32)
-    } catch (failure: Throwable) {
-        environment.close()
+class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.Hexagon? = null) : FullDiarizer {
+    private fun backend(hexagon: ModelRepository.Hexagon? = null): Pair<Environment, LiteRtEngine> {
+        // No compiler plugin directory: the HTP graph must be the AOT asset, never a JIT compile.
+        val environment = if (hexagon == null) Environment.create()
+            else Environment.create(mapOf(Environment.Option.DispatchLibraryDir to hexagon.libraryDir))
+        try {
+            val engine = LiteRtEngine(environment, modelDir, htpAssets = hexagon?.assets)
+            Log.i("NemotronBackend", "${engine.encoderAccelerator} encoder load ${engine.encoderCompileMs} ms")
+            return environment to engine
+        } catch (failure: Throwable) {
+            environment.close()
+            throw failure
+        }
+    }
+
+    private val backend = (hexagon?.let {
+        try { backend(it) }
+        catch (failure: Throwable) {
+            if (failure !is Exception && failure !is LinkageError) throw failure
+            Log.w("NemotronBackend", "HTP initialization failed; trying GPU", failure)
+            null
+        }
+    }) ?: try { backend() }
+    catch (failure: Throwable) {
         throw IllegalStateException("Nemotron FULL не запустился на GPU. Выберите LITE или «Только текст».", failure)
     }
+    private val environment = backend.first
+    private val engine = backend.second
+    val encoderAccelerator get() = engine.encoderAccelerator
     private var diarizer: Nemotron3Diarizer? = null
     private var sessionId = ""
     private var epoch = 0

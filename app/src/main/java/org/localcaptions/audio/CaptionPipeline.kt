@@ -262,7 +262,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 speechGate = SileroSpeechGate(vadFile)
             }
             if (mode == SpeakerMode.FULL) {
-                full = NemotronFullDiarizer(models.directory("nemotron")).also { it.start(sessionId, latestMs) }
+                full = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon).also { it.start(sessionId, latestMs) }
             }
             currentMode = mode
         } catch (failure: Exception) {

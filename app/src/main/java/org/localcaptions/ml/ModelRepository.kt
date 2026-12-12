@@ -1,6 +1,9 @@
 package org.localcaptions.ml
 
 import android.content.Context
+import android.content.res.AssetManager
+import android.os.Build
+import org.localcaptions.BuildConfig
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -22,6 +25,13 @@ class ModelRepository(private val context: Context) {
                 })
         }
     }
+
+    class Hexagon(val libraryDir: String, val assets: AssetManager)
+
+    // The experimental APK only attempts HTP on the SoC its AOT graph targets; all other devices keep GPU.
+    val hexagon: Hexagon?
+        get() = if (BuildConfig.HEXAGON_SPIKE && Build.SOC_MODEL.equals("SM8850", ignoreCase = true))
+            Hexagon(context.applicationInfo.nativeLibraryDir, context.assets) else null
 
     fun directory(id: String): File {
         require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }
