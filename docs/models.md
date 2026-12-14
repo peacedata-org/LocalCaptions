@@ -155,6 +155,8 @@ JAR SHA-256 закреплён в tool; `--compare-upstream` требует ок
 
 ### GigaAM-v4 int8
 
+ASR работает на CPU в том числе на Snapdragon. [Проверка GigaAM на Hexagon](gigaam-htp.md): статический энкодер, WER/CER, замеры и причины не включать HTP. Пункт подготовки NPU относится к Nemotron, не к GigaAM.
+
 Step-граф `rnnt_dynamic_stream_step.onnx` (948 МБ FP32) квантован динамически в int8 — только веса MatMul/Gemm:
 
 ```bash

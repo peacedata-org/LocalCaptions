@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.test.core.app.ActivityScenario
@@ -19,6 +20,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -134,12 +136,17 @@ class PipelineEnduranceBenchmark {
         var maximumRtf = 0.0
         var finalMetrics: PipelineMetrics? = null
         var attribution = JSONArray()
+        var audioStartNs = 0L
+        val firstCaptionNs = AtomicLong()
         try {
             scenario.onActivity { activity ->
                 activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 activity.setContent {
                     val liveState by state.collectAsState()
                     CaptionsApp(liveState, actions)
+                    if (firstCaptionNs.get() == 0L && liveState.captions.any { it.text.isNotBlank() }) {
+                        SideEffect { firstCaptionNs.compareAndSet(0L, SystemClock.elapsedRealtimeNanos()) }
+                    }
                 }
             }
             val startup = SystemClock.elapsedRealtime()
@@ -148,7 +155,7 @@ class PipelineEnduranceBenchmark {
             assertEquals("Requested engine did not start", requestedMode, pipeline.effectiveMode)
             running.set(true)
             state.update { it.copy(listening = true, busy = false, status = "Проверка $requestedMode · микрофон выключен") }
-            val began = SystemClock.elapsedRealtimeNanos()
+            audioStartNs = SystemClock.elapsedRealtimeNanos()
             for (packet in 0 until durationSeconds * 10) {
                 if (userStopped.get()) break
                 val block = FloatArray(1600) { samples[(packet * 1600 + it) % samples.size] }
@@ -182,7 +189,7 @@ class PipelineEnduranceBenchmark {
                     Log.i("PipelineBenchmark", "elapsedSeconds=${packet / 10}; pssKiB=${Debug.getPss()}; thermal=${power.currentThermalStatus}; drops=${metrics.droppedAudioBlocks}")
                     state.update { it.copy(status = "Проверка $requestedMode · ${packet / 10} / $durationSeconds с · микрофон выключен") }
                 }
-                val remainingNs = began + (packet + 1) * 100_000_000L - SystemClock.elapsedRealtimeNanos()
+                val remainingNs = audioStartNs + (packet + 1) * 100_000_000L - SystemClock.elapsedRealtimeNanos()
                 if (remainingNs > 0) delay((remainingNs + 999_999) / 1_000_000)
             }
             // Allow the finite queue and delayed FULL output to reach the final UI state before stop clears text.
@@ -223,6 +230,8 @@ class PipelineEnduranceBenchmark {
             put("liveMicrophoneOpened", false); put("userStopped", userStopped.get())
             put("rtfFinal", measured.rtf); put("rtfMaximumCumulative", maximumRtf)
             put("stageRtf", state.value.diagnosticSummary)
+            put("firstCaptionMs", firstCaptionNs.get().takeIf { it >= audioStartNs && it != 0L }
+                ?.let { (it - audioStartNs) / 1_000_000 } ?: JSONObject.NULL)
             put("droppedAudioBlocks", measured.droppedAudioBlocks); put("engineErrors", errorCount.get())
             put("engineErrorMessages", JSONArray(errorMessages.toList()))
             put("latestAudioMs", measured.latestAudioMs); put("peakCaptionCount", peakCaptionCount)
