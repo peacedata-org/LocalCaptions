@@ -37,11 +37,12 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
     suspend fun saveConversation(summary: ConversationSummary, lines: List<SummaryUtterance>, samples: Map<String, VoiceProfile>, prefs: AppPreferences) = withContext(Dispatchers.IO) {
         database.withTransaction {
             save(summary)
-            lines.forEachIndexed { index, line ->
+            val merged = mergeHistoryVoices(lines, samples)
+            merged.forEachIndexed { index, line ->
                 val json = JSONArray().put(line.text).put(line.speakerName.orEmpty()).toString()
                 history.insert(HistoryLine(summary.id, index, line.speakerId, protect(json, summary.id, "line:$index")))
             }
-            for (id in lines.mapNotNull { it.speakerId }.distinct()) {
+            for (id in merged.mapNotNull { it.speakerId }.distinct()) {
                 val sample = samples[id]
                 val protected = sample?.embedding?.let { vector ->
                     val bytes = ByteArray(vector.size * 4)

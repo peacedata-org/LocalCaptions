@@ -23,6 +23,17 @@ class HistoryTest {
         assertTrue(samples.take().isEmpty())
     }
 
+    @Test fun mergeUsesBestCompatibleSampleAndPreservesContactNames() {
+        val ids = (1..4).map { "s:1:$it" }
+        val samples = ids.mapIndexed { i, id -> id to VoiceProfile(contactId = id, embedding = floatArrayOf(1f, 0f),
+            modelId = "test", modelVersion = if (i == 2) "2" else "1", quality = ProfileQuality(1500L+i)) }.toMap()
+        val lines = ids.mapIndexed { i, id -> SummaryUtterance(id, 0, 1000, "слова", if (i == 3) "Анна" else voiceName(id), speakerId = id) }
+        val merged = mergeHistoryVoices(lines, samples)
+        assertEquals(listOf(ids[1], ids[1], ids[2], ids[3]), merged.map { it.speakerId })
+        assertEquals(voiceName(ids[1]), merged.first().speakerName)
+        assertEquals("Анна", merged.last().speakerName)
+    }
+
     @Test fun expiryBeforeOldestFirstCap() {
         val now = 40 * 86_400_000L
         fun row(id: String, age: Int) = HistorySize(id, now - age * 86_400_000L, 10, 40)
