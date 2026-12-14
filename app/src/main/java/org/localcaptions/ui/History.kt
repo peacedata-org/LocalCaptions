@@ -168,10 +168,10 @@ private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, ac
         fun bind(contact: Contact, create: Boolean) {
             actions.onHistoryBind(summary.id, checkNotNull(line.speakerId), contact, create); selected = null
         }
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text("Кто это?") }, text = {
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text("Кто это? · " + historyLabel(line)) }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(line.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (line.hasVoice) "Имя появится у всех реплик этого голоса. Голос добавится к контакту."
+                Text(if (line.hasVoice) "Имя появится у всех реплик этого голоса. Подходящий образец дополнит голос контакта."
                     else "Имя появится у всех реплик этого голоса. Образца для узнавания нет.")
                 state.contacts.forEach { contact -> TextButton(onClick = { bind(contact, false) }) { Text(contact.name) } }
                 OutlinedTextField(value = name, onValueChange = { name = it.take(120) }, singleLine = true, label = { Text("Новый контакт") })

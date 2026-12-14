@@ -34,6 +34,16 @@ class HistoryTest {
         assertEquals("Анна", merged.last().speakerName)
     }
 
+    @Test fun boundedMergeFinishesWithinOneSecondWithoutInference() {
+        val random = java.util.Random(1)
+        val samples = (1..256).associate { i -> "test:1:$i" to VoiceProfile(contactId = "slot", modelId = "cam", modelVersion = "1",
+            embedding = FloatArray(192) { random.nextFloat() - .5f }, quality = ProfileQuality(1500)) }
+        val lines = samples.keys.map { SummaryUtterance(it, 0, 1000, "слова", speakerId = it) }
+        val start = System.nanoTime()
+        assertEquals(lines, mergeHistoryVoices(lines, samples))
+        assertTrue(System.nanoTime() - start < 1_000_000_000L)
+    }
+
     @Test fun expiryBeforeOldestFirstCap() {
         val now = 40 * 86_400_000L
         fun row(id: String, age: Int) = HistorySize(id, now - age * 86_400_000L, 10, 40)
