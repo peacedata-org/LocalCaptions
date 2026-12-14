@@ -61,6 +61,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     @Volatile private var active = false
     @Volatile private var latestMs = 0L
     @Volatile private var capturedSamples = 0L
+    @Volatile private var asrEndMs = 0L
     @Volatile private var dropped = 0
     @Volatile private var asrComputeNs = 0L
     @Volatile private var speakerComputeNs = 0L
@@ -99,7 +100,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             liteVoiceEvidence.clear(); liteAutoEvidence.clear()
             fullAutoEvidence.clear()
         }
-        dropped = 0; asrComputeNs = 0; speakerComputeNs = 0; latestMs = 0; capturedSamples = 0
+        dropped = 0; asrComputeNs = 0; speakerComputeNs = 0; latestMs = 0; asrEndMs = 0; capturedSamples = 0
         nemotronNs = 0; embeddingNs = 0; vadNs = 0
         withContext(asrWorker) {
             asr = when (preferences.asrModel) {
@@ -125,6 +126,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     expected = chunk.startSample + chunk.pcm.size
                     val t = System.nanoTime()
                     asr?.acceptAudio(chunk)?.forEach(::acceptResult)
+                    asrEndMs = chunk.endMs
                     asrComputeNs += System.nanoTime() - t
                 }
                 asr?.flush()?.forEach(::acceptResult)
@@ -148,7 +150,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
-                            capturedSamples, asrComputeNs + speakerComputeNs + System.nanoTime() - t)
+                            latestMs, minOf(asrEndMs, chunk.endMs))
                         if (overloaded) {
                             onFullRealtime(false)
                             configureSpeaker(SpeakerMode.LITE)
