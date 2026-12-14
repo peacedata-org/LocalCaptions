@@ -38,6 +38,10 @@ import androidx.compose.ui.res.painterResource
 import org.localcaptions.R
 import org.localcaptions.core.SpeakerMode
 
+// Alternate lighter and deeper markers so adjacent voices remain distinct in grayscale.
+private val lightMarkers = listOf(0xFF83B4DA, 0xFFF2D18C, 0xFF9BA7CA, 0xFFBFE2BC, 0xFFD49784, 0xFFF0CCD9).map { Color(it) }
+private val darkMarkers = listOf(0xFF244562, 0xFF816239, 0xFF44375E, 0xFF496D58, 0xFF593733, 0xFF80596B).map { Color(it) }
+
 private val UiCaption.bound get() = contactId != null && !uncertain
 private val UiCaption.label get() = when {
     isSelf -> "Я"
@@ -117,15 +121,13 @@ internal fun CaptionReader(
     }
 
     val speakers = remember(state.captions) { state.captions.filter { it.speakerId != null }.associateBy { it.speakerId }.values.toList() }
-    val colors = remember(speakers, state.contacts, dark) { speakers.filterNot { it.isSelf }.mapIndexed { i, c ->
-        val blue = when (state.contacts.find { c.bound && it.id == c.contactId }?.color) {
-            0xFF405774 -> true
-            0xFF704D39 -> false
-            else -> i % 2 == 0
-        }
-        c.speakerId to if (blue) (if (dark) Color(0xFF303E4D) else Color(0xFFDFE6EE))
-            else (if (dark) Color(0xFF473A31) else Color(0xFFECDFD3))
-    }.toMap() }
+    val colors = remember(speakers, state.contacts, dark) {
+        val palette = if (dark) darkMarkers else lightMarkers
+        val voices = speakers.filterNot { it.isSelf }
+        val first = voices.firstOrNull()
+        val offset = if (first?.bound == true && state.contacts.any { it.id == first.contactId && it.color == 0xFF704D39 }) 1 else 0
+        voices.mapIndexed { i, c -> c.speakerId to palette[(i + offset) % palette.size] }.toMap()
+    }
     fun marker(c: UiCaption) = colors[c.speakerId] ?: Color.Transparent
     val close = { scope.launch { drawer.close() }; Unit }
     ModalNavigationDrawer(drawerState = drawer, drawerContent = {
