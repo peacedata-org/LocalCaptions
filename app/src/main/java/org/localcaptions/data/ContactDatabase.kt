@@ -54,6 +54,7 @@ internal interface ContactDao {
     @Upsert suspend fun upsertContact(contact: ContactEntity)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertProfile(profile: ProfileEntity)
     @Query("DELETE FROM contacts WHERE id = :contactId") suspend fun deleteContact(contactId: String)
+    @Query("DELETE FROM voice_profiles WHERE contactId = :id") suspend fun clearProfiles(id: String)
     @Query("DELETE FROM voice_profiles WHERE id = :profileId") suspend fun deleteProfile(profileId: String)
 }
 

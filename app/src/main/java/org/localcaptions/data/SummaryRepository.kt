@@ -37,11 +37,12 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
     suspend fun saveConversation(summary: ConversationSummary, lines: List<SummaryUtterance>, samples: Map<String, VoiceProfile>, prefs: AppPreferences) = withContext(Dispatchers.IO) {
         database.withTransaction {
             save(summary)
-            lines.forEachIndexed { index, line ->
+            val merged = mergeHistoryVoices(lines, samples)
+            merged.forEachIndexed { index, line ->
                 val json = JSONArray().put(line.text).put(line.speakerName.orEmpty()).toString()
                 history.insert(HistoryLine(summary.id, index, line.speakerId, protect(json, summary.id, "line:$index")))
             }
-            for (id in lines.mapNotNull { it.speakerId }.distinct()) {
+            for (id in merged.mapNotNull { it.speakerId }.distinct()) {
                 val sample = samples[id]
                 val protected = sample?.embedding?.let { vector ->
                     val bytes = ByteArray(vector.size * 4)
@@ -69,15 +70,14 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
             val voice = history.voice(id, speaker) ?: return@withTransaction
             if (create) contacts.upsert(contact)
             var profileId = voice.profileId
-            profileId?.let { contacts.moveHistoryProfile(it, contact.id) }
+            profileId = profileId?.let { contacts.moveHistoryProfile(it, contact.id) }
             voice.vector?.let { encrypted ->
                 val bytes = cipher.decrypt(encrypted, aad(id, "voice:$speaker"))
                 val vector = FloatArray(bytes.size / 4)
                 try {
                     ByteBuffer.wrap(bytes).asFloatBuffer().get(vector)
                     val profile = VoiceProfile(contactId = contact.id, modelId = checkNotNull(voice.model), modelVersion = checkNotNull(voice.version), embedding = vector, quality = ProfileQuality(voice.duration))
-                    contacts.insertProtectedProfile(profile)
-                    profileId = profile.id
+                    profileId = contacts.insertProtectedProfile(profile)
                 } finally { bytes.fill(0); vector.fill(0f) }
             }
             history.bind(id, speaker, protect(contact.name, id, "label:$speaker"), profileId)

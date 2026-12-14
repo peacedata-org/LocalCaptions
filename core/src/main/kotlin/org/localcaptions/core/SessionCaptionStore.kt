@@ -122,13 +122,28 @@ class SpeakerIdRegistry(private val sessionId: String) {
     private var epoch = 0
     private var next = 1
     private val ids = mutableMapOf<String, String>()
+    private val seeds = mutableMapOf<String, VoiceProfile>()
+    fun pending(slot: String) = "pending:$epoch:$slot"
+    fun known(slot: String) = ids[slot]
+    fun resolveEvidence(slot: String, sample: VoiceProfile): String? {
+        ids[slot]?.let { return it }
+        val candidates = seeds.filterKeys { it !in ids.values }.mapNotNull { (id, seed) ->
+            seed.similarity(sample)?.let { id to it }
+        }.sortedByDescending { it.second }
+        val best = candidates.firstOrNull()
+        val id = if (best != null && best.second >= .90 && best.second - (candidates.getOrNull(1)?.second ?: -1.0) >= .08)
+            best.first.also { ids[slot] = it }
+        else if (sample.quality.usable) resolve(slot) else return null
+        if (id !in seeds && seeds.size < 256) seeds[id] = sample
+        return id
+    }
     @Synchronized fun newEpoch() { epoch++; ids.clear() }
     @Synchronized fun resolve(engineSpeakerId: String): String = ids.getOrPut(engineSpeakerId) {
         val number = next++
         "$sessionId:$epoch:$number"
     }
     fun label(speakerId: String, description: String? = null): String {
-        val number = speakerId.substringAfterLast(':')
-        return if (description == null) "Голос $number" else "Голос $number · $description"
+        val name = voiceName(speakerId)
+        return if (description == null) name else "$name · $description"
     }
 }

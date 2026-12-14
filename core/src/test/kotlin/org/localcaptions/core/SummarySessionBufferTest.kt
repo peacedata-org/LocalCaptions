@@ -10,7 +10,7 @@ class SummarySessionBufferTest {
                   text: String = "Важная реплика $id", final: Boolean = true) =
         Caption(id, start, start + 500, text, speaker, contact, isFinal = final)
     private fun record(buffer: SummarySessionBuffer, values: List<Caption>, bindings: List<SpeakerBinding> = emptyList()) =
-        buffer.record(CaptionStoreSnapshot(values, bindings)) { "Голос ${if (it == "one") 1 else 2}" }
+        buffer.record(CaptionStoreSnapshot(values, bindings)) { if (it == "one") "Рыжий лис" else "Тихая сова" }
 
     @Test fun olderReaderCardsRemainInVolatileSessionInputAndFinalReplacesPartial() {
         val b = SummarySessionBuffer().apply { begin(true) }
@@ -27,8 +27,8 @@ class SummarySessionBufferTest {
         val b = SummarySessionBuffer().apply { begin(true) }
         val early = c("early", 0)
         record(b, listOf(early))
-        b.record(CaptionStoreSnapshot(listOf(c("late", 1000), c("plain", 2000).copy(speakerId = null)), emptyList())) { "Голос 1 · низкий" }
-        assertEquals(listOf("Голос 1 · низкий", "Голос 1 · низкий", null),
+        b.record(CaptionStoreSnapshot(listOf(c("late", 1000), c("plain", 2000).copy(speakerId = null)), emptyList())) { "Рыжий лис · низкий" }
+        assertEquals(listOf("Рыжий лис · низкий", "Рыжий лис · низкий", null),
             b.snapshot(emptyList(), true).utterances.map { it.speakerName })
     }
 
@@ -41,14 +41,14 @@ class SummarySessionBufferTest {
         assertEquals(listOf("answer"), b.snapshot(listOf(mother), true).utterances.map { it.id })
         b.undoBinding()
         assertEquals(listOf("early", "answer"), b.snapshot(listOf(mother), true).utterances.map { it.id })
-        assertEquals("Голос 1", b.snapshot(listOf(mother), true).utterances.first().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(listOf(mother), true).utterances.first().speakerName)
     }
 
     @Test fun manualUnbindingOverridesRecordedAutomaticIdentityAndUndoRestoresOriginal() {
         val b = SummarySessionBuffer().apply { begin(true) }
         record(b, listOf(c("a", 0, contact = guest.id)))
         b.bindManual("one", null)
-        assertEquals("Голос 1", b.snapshot(listOf(guest), true).utterances.single().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(listOf(guest), true).utterances.single().speakerName)
         b.undoBinding()
         assertEquals(guest.name, b.snapshot(listOf(guest), true).utterances.single().speakerName)
     }
@@ -59,9 +59,9 @@ class SummarySessionBufferTest {
         b.bindManual("one", mother.id)
         b.deleteContact(mother.id)
         b.undoBinding()
-        assertEquals("Голос 1", b.snapshot(listOf(guest), true).utterances.single().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(listOf(guest), true).utterances.single().speakerName)
         b.deleteContact(guest.id)
-        assertEquals("Голос 1", b.snapshot(emptyList(), true).utterances.single().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(emptyList(), true).utterances.single().speakerName)
     }
 
     @Test fun overlapAndUncertaintyStayVisibleWithoutFalseSinglePersonAttribution() {

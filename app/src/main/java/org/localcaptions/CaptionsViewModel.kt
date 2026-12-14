@@ -214,6 +214,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 if (remember) rememberSpeaker(speaker, contact.id)
             }.onFailure { logFailure("VM.createSpeakerContact", it); showError("Не удалось назначить новый контакт") }
         } },
+        onClearProfiles = { id -> viewModelScope.launch { operations.withLock {
+            if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
+            runCatching { repository.clearProfiles(id) }.onFailure { showError("Не удалось удалить голосовые образцы") }
+        } } },
         onDeleteContact = { id -> viewModelScope.launch { operations.withLock {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
             runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
@@ -270,7 +274,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         val byId = contacts.associateBy { it.id }
         val captions = pipeline.visibleCaptions().map { caption ->
             val contact = byId[caption.contactId]
-            val name = contact?.name ?: caption.speakerId?.let(pipeline::speakerName).orEmpty()
+            val name = contact?.name ?: caption.speakerId?.let(pipeline::speakerName) ?: "Речь"
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)

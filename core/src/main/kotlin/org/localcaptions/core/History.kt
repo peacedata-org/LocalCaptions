@@ -40,6 +40,25 @@ class HistorySamples {
     @Synchronized fun take() = samples.toMap().also { samples.clear() }
 }
 
+/** Compare only bounded, already extracted best samples; never run inference during save. */
+fun mergeHistoryVoices(lines: List<SummaryUtterance>, samples: Map<String, VoiceProfile>): List<SummaryUtterance> {
+    val groups = lines.filter { it.speakerId != null }.groupBy { checkNotNull(it.speakerId) }
+    val named = groups.mapValues { (id, rows) -> rows.mapNotNull { it.speakerName?.substringBefore(" · ") }.filter { it != voiceName(id) }.toSet() }
+    val representatives = mutableListOf<String>()
+    val redirects = mutableMapOf<String, String>()
+    for (id in groups.keys.sortedByDescending { samples[it]?.quality?.cleanSpeechMs ?: 0 }) {
+        val sample = samples[id]?.takeIf { it.quality.usable } ?: continue
+        val best = representatives.filter { named[it] == named[id] }.mapNotNull { other ->
+            sample.similarity(samples.getValue(other))?.takeIf { it > .93 }?.let { other to it }
+        }.maxByOrNull { it.second }
+        if (best == null) representatives += id else redirects[id] = best.first
+    }
+    return lines.map { line ->
+        val target = redirects[line.speakerId] ?: return@map line
+        line.copy(speakerId = target, speakerName = if (line.speakerName?.substringBefore(" · ") == voiceName(checkNotNull(line.speakerId))) voiceName(target) else line.speakerName)
+    }
+}
+
 fun List<SummaryUtterance>.withHistoryLabels(names: Map<String, String>) = map { line ->
     names[line.speakerId]?.let { line.copy(speakerName = it) } ?: line
 }

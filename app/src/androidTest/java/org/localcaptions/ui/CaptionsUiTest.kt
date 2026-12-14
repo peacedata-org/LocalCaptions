@@ -143,10 +143,10 @@ class CaptionsUiTest {
     @Test fun readerHasOnlySpeakersAndTextUntilTheUserRequestsControls() {
         compose.setContent {
             CaptionsApp(AppUiState(listening = true, captions = listOf(
-                UiCaption("one", "speaker-one", "Голос 1", "Спокойно читаем разговор.", isFinal = false, timeLabel = "12:34"))), AppActions())
+                UiCaption("one", "speaker-one", "Рыжий лис", "Спокойно читаем разговор.", isFinal = false, timeLabel = "12:34"))), AppActions())
         }
         compose.onNodeWithText("Спокойно читаем разговор.").assertIsDisplayed()
-        compose.onNodeWithText("Голос 1").assertIsDisplayed()
+        compose.onNodeWithText("Рыжий лис").assertIsDisplayed()
         listOf("Рядом", "Настройки", "Контакты", "История", "A+", "Знакомые голоса", "Остановить разговор", "12:34", "Речь продолжается…", "К новым репликам").forEach {
             compose.onNodeWithText(it).assertIsNotDisplayed()
         }
@@ -158,7 +158,7 @@ class CaptionsUiTest {
     }
 
     @Test fun sequentialSpeakerMetadataShowsAnUnsplitTextWithoutBindingOrContactNames() {
-        val label = "Смена голоса: Голос 1, Голос 2"
+        val label = "Смена голоса: Рыжий лис, Тихая сова"
         var bindingCalls = 0
         compose.setContent {
             CaptionsApp(AppUiState(listening = true, contacts = listOf(Contact(name = "Личное имя", type = ContactType.EXCLUDED)),
@@ -186,9 +186,9 @@ class CaptionsUiTest {
 
     @Test fun speakerPanelIsBoundedAndLiveTextKeepsUpdating() {
         var state by mutableStateOf(AppUiState(listening = true, contacts = List(12) { Contact(id = "contact-$it", name = "Контакт $it") },
-            captions = listOf(UiCaption("one", "speaker-one", "Голос 1", "Первая реплика разговора."))))
+            captions = listOf(UiCaption("one", "speaker-one", "Рыжий лис", "Первая реплика разговора."))))
         compose.setContent { CaptionsApp(state, AppActions()) }
-        compose.onNodeWithText("Голос 1").performClick()
+        compose.onNodeWithText("Рыжий лис").performClick()
         compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
         compose.onNodeWithTag("reader-speaker-panel").assertIsDisplayed()
         compose.runOnIdle { state = state.copy(captions = listOf(state.captions.single().copy(text = "Новая реплика продолжает появляться."))) }
@@ -201,7 +201,7 @@ class CaptionsUiTest {
 
     @Test fun scrollingTheReaderDoesNotOpenControls() {
         compose.setContent {
-            CaptionsApp(AppUiState(listening = true, captions = List(24) { UiCaption("line-$it", "speaker-one", "Голос 1", "Общедоступная тестовая реплика номер $it.") }), AppActions())
+            CaptionsApp(AppUiState(listening = true, captions = List(24) { UiCaption("line-$it", "speaker-one", "Рыжий лис", "Общедоступная тестовая реплика номер $it.") }), AppActions())
         }
         compose.onNodeWithTag("reader-transcript").performTouchInput { swipeDown() }
         compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
@@ -271,7 +271,7 @@ class CaptionsUiTest {
 
     @Test fun historyOpensOnDemandAndReturnsToTheContinuingReader() {
         var state by mutableStateOf(AppUiState(listening = true, summaries = listOf(summaryFixture("fixture")),
-            captions = listOf(UiCaption("one", "speaker-one", "Голос 1", "Текущий разговор продолжается."))))
+            captions = listOf(UiCaption("one", "speaker-one", "Рыжий лис", "Текущий разговор продолжается."))))
         compose.setContent { CaptionsApp(state, AppActions()) }
         compose.onNodeWithText("История").assertIsNotDisplayed()
         openDrawer()
