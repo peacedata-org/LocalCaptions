@@ -1,28 +1,25 @@
 package org.localcaptions.core
 
-/** Compare combined compute to the PCM clock, not wall time or session-wide averages. */
+/** A short inference burst is fine. Fall back if a worker stays behind the PCM clock or audio gets dropped. */
 class FullRealtimeBudget {
-    private var startSamples: Long? = null
-    private var startComputeNs = 0L
-
+    private var startMs: Long? = null
+    private var behindSinceMs: Long? = null
+    private var lastDropped = -1
     var checked = false
         private set
 
-    fun reset() { startSamples = null; checked = false }
+    fun reset() { startMs = null; behindSinceMs = null; lastDropped = -1; checked = false }
 
-    fun overloaded(samples: Long, computeNs: Long): Boolean {
-        val origin = startSamples
-        if (origin == null) {
-            startSamples = samples
-            startComputeNs = computeNs
-            return false
-        }
-        val elapsed = samples - origin
-        if (elapsed < 48_000) return false
-        checked = true
-        val overloaded = computeNs - startComputeNs > elapsed * 62_500.0 * 0.95
-        startSamples = samples
-        startComputeNs = computeNs
-        return overloaded
+    /** [dropped]: total audio blocks lost so far. Dropped blocks advance [processedMs] without hiding the loss. */
+    fun overloaded(capturedMs: Long, processedMs: Long, dropped: Int): Boolean {
+        if (startMs == null) startMs = capturedMs
+        if (capturedMs - startMs!! >= 3_000) checked = true
+        val newDrops = lastDropped in 0 until dropped && checked
+        lastDropped = dropped
+        if (newDrops) return true
+        // 800 ms tolerates one 720 ms Nemotron step but leaves headroom in the 12 × 100 ms queues.
+        if (capturedMs - processedMs < 800) behindSinceMs = null
+        else if (behindSinceMs == null) behindSinceMs = capturedMs
+        return behindSinceMs?.let { capturedMs - it >= 3_000 } ?: false
     }
 }
