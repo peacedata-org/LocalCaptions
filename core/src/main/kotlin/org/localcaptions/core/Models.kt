@@ -32,7 +32,7 @@ data class ProfileQuality(
     val overlap: Boolean = false,
     val accepted: Boolean = true,
 ) {
-    val usable: Boolean get() = accepted && cleanSpeechMs >= 1500 &&
+    val usable: Boolean get() = accepted && cleanSpeechMs >= 1000 &&
         clippingFraction.isFinite() && clippingFraction in 0f..0.01f && !overlap
 }
 
@@ -132,6 +132,8 @@ data class AppPreferences(
     /** Android device IDs are transient; this policy survives reconnects and distinguishes Auto. */
     val preferBuiltInInput: Boolean = true,
     val saveSummaries: Boolean = true,
+    val textRetention: Retention = Retention.WEEK,
+    val voiceRetention: Retention = Retention.WEEK,
     val bluetoothInputAccepted: Boolean = false,
     val autoFull: Boolean = true,
     val fullRealtimeResults: Set<String> = emptySet(),

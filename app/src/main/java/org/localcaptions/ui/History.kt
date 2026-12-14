@@ -1,7 +1,11 @@
 package org.localcaptions.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import org.localcaptions.core.Contact
+import org.localcaptions.core.SummaryUtterance
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -44,23 +48,26 @@ private fun summaryTiming(summary: ConversationSummary): SummaryTiming = runCatc
 }.getOrElse { SummaryTiming("Дата недоступна", "Время недоступно", "") }
 
 @Composable
-internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
+internal fun HistoryScreen(state: AppUiState, actions: AppActions, onReader: () -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var clearing by rememberSaveable { mutableStateOf(false) }
     val selected = state.summaries.firstOrNull { it.id == selectedId }
     BackHandler(enabled = selected != null) { selectedId = null }
 
-    if (selected != null) SummaryDetail(selected, onBack = { selectedId = null }, onDelete = { deletingId = selected.id })
+    if (selected?.sourceKind == SummarySourceKind.TRANSCRIPT) TranscriptDetail(selected, state, actions,
+        onBack = { selectedId = null }, onDelete = { deletingId = selected.id })
+    else if (selected != null) SummaryDetail(selected, onBack = { selectedId = null }, onDelete = { deletingId = selected.id })
     else LazyColumn(Modifier.fillMaxSize().testTag("summary-history"), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onReader) { Text("← К чтению") }
                 Text("История разговоров", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("Здесь хранятся только краткие итоги на этом телефоне. Полная стенограмма и звук не сохраняются.",
+                Text("Текст разговоров хранится на этом телефоне. Коснитесь реплики в разговоре, чтобы подписать голос.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                ToggleRow("Сохранять новые итоги", state.preferences.saveSummaries, actions.onSaveSummaries,
-                    "Итог создаётся после завершения разговора. Изменение настройки не удаляет прежние итоги.")
+                ToggleRow("Сохранять разговоры", state.preferences.saveSummaries, actions.onSaveSummaries,
+                    "После завершения сохраняются текст и временные образцы голосов, но не звук.")
                 if (state.summaries.isNotEmpty()) OutlinedButton(onClick = { clearing = true }, modifier = Modifier.fillMaxWidth()) { Text("Очистить историю") }
             }
         }
@@ -68,16 +75,16 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
             Card {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator(Modifier.size(24.dp))
-                    Text("Готовим итог завершённого разговора…", modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+                    Text("Сохраняем разговор…", modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
                 }
             }
         }
         if (state.summaries.isEmpty() && !state.savingSummary) item {
             Card {
                 Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (state.preferences.saveSummaries) "Итогов пока нет" else "Сохранение итогов выключено", style = MaterialTheme.typography.titleLarge)
-                    Text(if (state.preferences.saveSummaries) "После завершения разговора здесь появится его краткий итог с датой и временем."
-                        else "Новые разговоры не попадут в историю. Чтобы сохранять краткие итоги, включите переключатель выше.")
+                    Text(if (state.preferences.saveSummaries) "Разговоров пока нет" else "Сохранение выключено", style = MaterialTheme.typography.titleLarge)
+                    Text(if (state.preferences.saveSummaries) "После завершения разговора здесь появится его текст."
+                        else "Новые разговоры не попадут в историю. Чтобы сохранять разговоры, включите переключатель выше.")
                 }
             }
         }
@@ -92,9 +99,9 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
                     Text(summary.body, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { selectedId = summary.id }, modifier = Modifier.weight(1f).testTag("summary-open-${summary.id}")
-                            .semantics { contentDescription = "Открыть итог: ${summary.title}, ${timing.date}, ${timing.interval}" }) { Text("Открыть итог") }
+                            .semantics { contentDescription = "Открыть разговор: ${summary.title}, ${timing.date}, ${timing.interval}" }) { Text("Открыть") }
                         TextButton(onClick = { deletingId = summary.id }, modifier = Modifier.weight(1f).testTag("summary-delete-${summary.id}")
-                            .semantics { contentDescription = "Удалить итог: ${summary.title}, ${timing.date}, ${timing.interval}" }) { Text("Удалить") }
+                            .semantics { contentDescription = "Удалить разговор: ${summary.title}, ${timing.date}, ${timing.interval}" }) { Text("Удалить") }
                     }
                 }
             }
@@ -103,10 +110,10 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
 
     deletingId?.let { id ->
         val target = state.summaries.firstOrNull { it.id == id }
-        if (target != null) AlertDialog(onDismissRequest = { deletingId = null }, title = { Text("Удалить итог?") },
+        if (target != null) AlertDialog(onDismissRequest = { deletingId = null }, title = { Text("Удалить разговор?") },
             text = {
                 val timing = summaryTiming(target)
-                Text("${target.title}\n${timing.date}, ${timing.interval}\n\nИтог будет удалён с этого телефона. Восстановить его не получится.",
+                Text("${target.title}\n${timing.date}, ${timing.interval}\n\nТекст и временные голоса будут удалены с этого телефона. Восстановить его не получится.",
                     modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()))
             }, confirmButton = { TextButton(onClick = {
                 actions.onDeleteSummary(id)
@@ -115,10 +122,62 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
             }) { Text("Удалить", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { deletingId = null }) { Text("Отмена") } })
     }
-    if (clearing) AlertDialog(onDismissRequest = { clearing = false }, title = { Text("Удалить все итоги?") },
-        text = { Text("Все сохранённые итоги разговоров будут удалены с этого телефона. Восстановить их не получится. Настройка сохранения новых итогов останется прежней.") },
+    if (clearing) AlertDialog(onDismissRequest = { clearing = false }, title = { Text("Очистить историю?") },
+        text = { Text("Тексты и временные голоса будут удалены. Контакты и их голосовые профили останутся.") },
         confirmButton = { TextButton(onClick = { clearing = false; selectedId = null; actions.onDeleteAllSummaries() }) { Text("Удалить все", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { clearing = false }) { Text("Отмена") } })
+}
+
+private fun historyLabel(line: SummaryUtterance): String {
+    val voice = line.speakerId?.let { "Голос " + it.substringAfterLast(':') }
+    val name = line.speakerName ?: return voice ?: "Речь"
+    return if (voice != null && name.startsWith("$voice · ")) voice else name
+}
+
+@Composable
+private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, actions: AppActions, onBack: () -> Unit, onDelete: () -> Unit) {
+    val lines by remember(summary.id) { actions.transcript(summary.id) }.collectAsState(emptyList())
+    var selected by remember(summary.id) { mutableStateOf<SummaryUtterance?>(null) }
+    val speakers = remember(lines) { lines.filter { it.speakerId != null }.distinctBy { it.speakerId } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            TextButton(onClick = onBack) { Text("← К истории") }
+            val timing = summaryTiming(summary)
+            Text(timing.date + " · " + timing.interval, style = MaterialTheme.typography.titleLarge)
+            Text(summary.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            summary.coverageNote?.let { Text(it) }
+            if (speakers.isNotEmpty()) {
+                Text("Коснитесь голоса или реплики, чтобы подписать.")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(speakers) { line -> AssistChip(onClick = { selected = line }, label = { Text(historyLabel(line)) }) }
+                }
+            }
+        }
+        items(lines, key = { it.id }) { line ->
+            Column(Modifier.fillMaxWidth().clickable(enabled = line.speakerId != null) { selected = line }.padding(8.dp)) {
+                Text(historyLabel(line),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(line.text, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        item { OutlinedButton(onClick = onDelete) { Text("Удалить разговор") } }
+    }
+    selected?.let { line ->
+        var name by remember { mutableStateOf("") }
+        fun bind(contact: Contact, create: Boolean) {
+            actions.onHistoryBind(summary.id, checkNotNull(line.speakerId), contact, create); selected = null
+        }
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text("Кто это?") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(line.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(if (line.hasVoice) "Имя появится у всех реплик этого голоса. Голос добавится к контакту."
+                    else "Имя появится у всех реплик этого голоса. Образца для узнавания нет.")
+                state.contacts.forEach { contact -> TextButton(onClick = { bind(contact, false) }) { Text(contact.name) } }
+                OutlinedTextField(value = name, onValueChange = { name = it.take(120) }, singleLine = true, label = { Text("Новый контакт") })
+            }
+        }, confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { bind(Contact(name = name.trim()), true) }) { Text("Создать и подписать") } },
+            dismissButton = { TextButton(onClick = { selected = null }) { Text("Отмена") } })
+    }
 }
 
 @Composable
@@ -133,6 +192,7 @@ private fun SummaryDetail(summary: ConversationSummary, onBack: () -> Unit, onDe
         Text(summary.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(summary.sourceKind.label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Text(when (summary.sourceKind) {
+            SummarySourceKind.TRANSCRIPT -> "Текст разговора"
             SummarySourceKind.EXTRACTIVE -> "Автоматически выбраны важные реплики без перефразирования. Это выдержки из распознанной речи."
             SummarySourceKind.LOCAL_LLM -> "Краткий итог составлен языковой моделью на этом телефоне."
         }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

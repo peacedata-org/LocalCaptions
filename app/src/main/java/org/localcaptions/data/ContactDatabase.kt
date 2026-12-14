@@ -50,6 +50,7 @@ internal interface ContactDao {
     @Query("SELECT * FROM voice_profiles WHERE contactId = :contactId ORDER BY createdAt")
     suspend fun profiles(contactId: String): List<ProfileEntity>
     @Query("SELECT * FROM voice_profiles ORDER BY createdAt") suspend fun allProfiles(): List<ProfileEntity>
+    @Query("SELECT * FROM voice_profiles WHERE id=:id") suspend fun profile(id: String): ProfileEntity?
     @Upsert suspend fun upsertContact(contact: ContactEntity)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertProfile(profile: ProfileEntity)
     @Query("DELETE FROM contacts WHERE id = :contactId") suspend fun deleteContact(contactId: String)
@@ -91,8 +92,22 @@ internal val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class], version = 2, exportSchema = true)
+internal val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE history_lines (conversation TEXT NOT NULL, position INTEGER NOT NULL, speaker TEXT, payload BLOB NOT NULL, PRIMARY KEY(conversation, position), FOREIGN KEY(conversation) REFERENCES conversation_summaries(id) ON DELETE CASCADE)")
+        db.execSQL("CREATE TABLE history_voices (conversation TEXT NOT NULL, speaker TEXT NOT NULL, label BLOB, vector BLOB, model TEXT, version TEXT, duration INTEGER NOT NULL, PRIMARY KEY(conversation, speaker), FOREIGN KEY(conversation) REFERENCES conversation_summaries(id) ON DELETE CASCADE)")
+    }
+}
+
+internal val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE history_voices ADD COLUMN profileId TEXT")
+    }
+}
+
+@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class, HistoryLine::class, HistoryVoice::class], version = 4, exportSchema = true)
 internal abstract class ContactDatabase : RoomDatabase() {
     abstract fun contacts(): ContactDao
     abstract fun summaries(): SummaryDao
+    abstract fun history(): HistoryDao
 }

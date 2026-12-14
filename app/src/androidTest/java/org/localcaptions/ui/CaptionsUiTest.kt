@@ -259,7 +259,7 @@ class CaptionsUiTest {
         }
         openDrawer()
         compose.onNodeWithText("История").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Сохранять новые итоги").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Сохранять разговоры").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(false, save); assertEquals(0, clearCalls) }
         compose.onNodeWithText("Очистить историю").performScrollTo().performClick()
         compose.onNodeWithText("Отмена").performClick()

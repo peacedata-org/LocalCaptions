@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.map
 import org.localcaptions.core.AppPreferences
 import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
+import org.localcaptions.core.Retention
 
 private val Context.captionPreferences by preferencesDataStore("settings",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
@@ -41,6 +42,8 @@ class PreferenceRepository(context: Context) {
             values[SCREEN] = next.keepScreenOn
             values[BUILT_IN] = next.preferBuiltInInput
             values[SUMMARIES] = next.saveSummaries
+            values[TEXT_RETENTION] = next.textRetention.name
+            values[VOICE_RETENTION] = next.voiceRetention.name
             values[BLUETOOTH] = next.bluetoothInputAccepted
             values[ASR] = next.asrModel
             val inputId = next.preferredInputId
@@ -60,6 +63,8 @@ class PreferenceRepository(context: Context) {
         asrModel = p[ASR] ?: AppPreferences().asrModel,
         preferBuiltInInput = p[BUILT_IN] ?: true,
         saveSummaries = p[SUMMARIES] ?: true,
+        textRetention = Retention.entries.find { it.name == p[TEXT_RETENTION] } ?: Retention.WEEK,
+        voiceRetention = Retention.entries.find { it.name == p[VOICE_RETENTION] } ?: Retention.WEEK,
         bluetoothInputAccepted = p[BLUETOOTH] ?: false,
         autoFull = p[AUTO_FULL] ?: true,
         fullRealtimeResults = p[FULL_RESULTS] ?: emptySet(),
@@ -78,6 +83,8 @@ class PreferenceRepository(context: Context) {
         val INPUT = intPreferencesKey("input_id")
         val ASR = stringPreferencesKey("asr_model")
         val BUILT_IN = booleanPreferencesKey("prefer_built_in_input")
+        val TEXT_RETENTION = stringPreferencesKey("text_retention")
+        val VOICE_RETENTION = stringPreferencesKey("voice_retention")
         val SUMMARIES = booleanPreferencesKey("save_summaries")
         val BLUETOOTH = booleanPreferencesKey("bluetooth_input_accepted")
     }

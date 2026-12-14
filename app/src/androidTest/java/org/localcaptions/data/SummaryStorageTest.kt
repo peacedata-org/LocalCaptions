@@ -13,7 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.localcaptions.core.ConversationSummary
+import org.localcaptions.core.*
 
 @RunWith(AndroidJUnit4::class)
 class SummaryStorageTest {
@@ -49,6 +49,43 @@ class SummaryStorageTest {
         } finally { repository.delete(earlier.id); repository.delete(later.id); repository.close() }
     }
 
+    @Test fun bindingMovesOnlyItsOwnTemporaryVectorAndLabelsAllOccurrences() = runBlocking {
+        val contacts = ContactRepository(Room.inMemoryDatabaseBuilder(context, ContactDatabase::class.java).build())
+        val history = SummaryRepository(contacts)
+        try {
+            val now = System.currentTimeMillis()
+            val prefs = AppPreferences()
+            val summary = ConversationSummary(startedAt = now, endedAt = now, zoneId = "UTC", title = "Тест", body = "…")
+            val registry = SpeakerIdRegistry(summary.id).apply { newEpoch() }
+            val window = LiteWindow()
+            val evidence = (0..19).map { i -> window.accept(AudioChunk(summary.id, i * 1600L, 16000, FloatArray(1600) { .04f }),
+                { .68f }, { floatArrayOf(1f, 0f) }, { _, _ -> null }) }.last() as LiteWindow.Decision.Evidence
+            val a = checkNotNull(LiteVoiceMemory().resolve(evidence, { false }) { registry.resolve("lite:1") })
+            assertFalse(evidence.strict)
+            val samples = HistorySamples().apply { offerLite(a, evidence, "fixture", "1") }
+            val lines = listOf(a, "b", a).mapIndexed { i, speaker -> SummaryUtterance("$i", 0, 100, "…", speakerId = speaker) }
+            val contact = Contact(name = "Тест")
+            history.saveConversation(summary, lines, samples.take(), prefs)
+            assertTrue(history.transcript(summary.id).first().first().hasVoice)
+            history.bind(summary.id, a, contact, true, prefs)
+            assertEquals(listOf(contact.name, null, contact.name), history.transcript(summary.id).first().map { it.speakerName })
+            assertEquals(1, contacts.profiles(contact.id).size)
+            history.bind(summary.id, "b", contact, false, prefs)
+            assertEquals(1, contacts.profiles(contact.id).size)
+            val unrelated = VoiceProfile(contactId = contact.id, modelId = "fixture", modelVersion = "1", embedding = floatArrayOf(0f, 1f), quality = ProfileQuality(2000))
+            contacts.saveProfile(unrelated, true)
+            val corrected = Contact(name = "Другой")
+            history.bind(summary.id, a, corrected, true, prefs)
+            assertEquals(listOf(unrelated.id), contacts.profiles(contact.id).map { it.id })
+            assertEquals(1, contacts.profiles(corrected.id).size)
+            assertArrayEquals(floatArrayOf(1f, 0f), contacts.profiles(corrected.id).single().embedding, .0001f)
+            assertEquals(listOf(corrected.name, contact.name, corrected.name), history.transcript(summary.id).first().map { it.speakerName })
+            history.delete(summary.id)
+            assertTrue(history.transcript(summary.id).first().isEmpty())
+            assertEquals(1, contacts.profiles(contact.id).size)
+        } finally { contacts.close() }
+    }
+
     @Test fun versionOneMigrationPreservesEncryptedContactsAndProfilesAndAddsEmptyHistory() = runBlocking {
         val name = "migration-summary-${UUID.randomUUID()}.db"
         val cipher = ProfileCipher()
@@ -70,9 +107,9 @@ class SummaryStorageTest {
                 arrayOf<Any>("legacy-profile", "legacy-contact", protectedVector))
             old.version = 1
         }
-        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2).build()
+        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
         try {
-            assertEquals(2, migrated.openHelper.writableDatabase.version)
+            assertEquals(4, migrated.openHelper.writableDatabase.version)
             val contact = migrated.contacts().observeContacts().first().single()
             assertEquals("legacy-contact", contact.id)
             assertEquals("EXCLUDED", contact.type)

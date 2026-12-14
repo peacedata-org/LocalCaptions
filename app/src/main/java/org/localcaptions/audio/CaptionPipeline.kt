@@ -86,10 +86,17 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     var onModeChanged: (SpeakerMode) -> Unit = {}
     var onFullRealtime: (Boolean) -> Unit = {}
     fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) { contacts = value; profiles = vectors; onChanged() }
-    fun updatePreferences(value: AppPreferences) { preferences = value; onChanged() }
+    private val historySamples = HistorySamples()
+    fun takeHistorySamples() = historySamples.take()
+    fun updatePreferences(value: AppPreferences) {
+        preferences = value
+        if (!value.saveSummaries) takeHistorySamples()
+        onChanged()
+    }
 
     suspend fun start(mode: SpeakerMode): String {
         stop()
+        takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
         voiceTraits = VoiceTraits()
@@ -360,6 +367,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 vector.fill(0f); liteMemory.deactivate(); realign(); return
             }
         }
+        if (preferences.saveSummaries && engine != null) historySamples.offerLite(id, decision, engine.modelId, engine.modelVersion)
         vector.fill(0f)
         lastLiteEvidenceMs = chunk.endMs
         val span = decision.span
@@ -455,7 +463,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             lastFullEmbedding[id] = nowMs
             val newStart = newActivity.filter { it.sessionSpeakerId == id }.minOf { it.startMs }
             // Require one contiguous, single-speaker interval; never concatenate a mixture into a profile.
-            val run = cleanFullRuns(id, nowMs - 4000, .8f).lastOrNull { it.endMs - it.startMs >= 2000 }
+            val identityRun = cleanFullRuns(id, nowMs - 4000, .8f).lastOrNull { it.endMs - it.startMs >= 2000 }
+            val run = identityRun ?: if (preferences.saveSummaries) cleanFullRuns(id, nowMs - 4000, .5f)
+                .filter { it.endMs - it.startMs >= 1500 }.maxByOrNull { it.endMs - it.startMs } else null
             if (run == null) { revokeFullAutomatic(id, newStart); matchers[id]?.reset(); continue }
             val start = maxOf(run.startMs, run.endMs - 3000)
             val pcm = samples(start, run.endMs) ?: continue
@@ -463,7 +473,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             val speechFraction: Float
             try {
                 speechFraction = measuredVad(pcm)
-                if (speechFraction < .8f) { revokeFullAutomatic(id, start); matchers[id]?.reset(); continue }
+                if (speechFraction < .5f || (!preferences.saveSummaries && speechFraction < .8f)) { revokeFullAutomatic(id, start); matchers[id]?.reset(); continue }
                 val audio = AudioChunk(sessionId, start * 16, 16000, pcm)
                 if (!quality.evaluate(audio, listOf(SpeechSpan(audio.startMs, audio.endMs))).usableForProfile) {
                     revokeFullAutomatic(id, start); matchers[id]?.reset(); continue
@@ -471,7 +481,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 vector = measuredEmbedding(pcm) ?: continue
             } finally { pcm.fill(0f) }
             val match = try {
-                matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
+                val duration = ((run.endMs - start) * speechFraction).toLong()
+                embedding?.takeIf { preferences.saveSummaries }?.let { historySamples.offer(id, vector, duration, it.modelId, it.modelVersion) }
+                if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
                     automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)

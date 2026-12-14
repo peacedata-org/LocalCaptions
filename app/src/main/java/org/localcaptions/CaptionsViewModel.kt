@@ -17,9 +17,9 @@ import org.localcaptions.ui.*
 
 class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = ContactRepository(app)
-    private val summaryRepository = SummaryRepository(app)
+    private val summaryRepository = SummaryRepository(repository)
     private val summaryBuffer = SummarySessionBuffer()
-    private val summarizer: ConversationSummarizer = RussianExtractiveSummarizer(maxInputCharacters = 1_000_000)
+    private val summarizer = RussianExtractiveSummarizer(maxInputCharacters = 1_000_000)
     @Volatile private var summaryPreferenceEnabled = true
     private var conversationStartedAt: Long? = null
     private var conversationZoneId = java.time.ZoneId.systemDefault().id
@@ -136,8 +136,17 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            summaryRepository.summaries.catch { logFailure("VM.summaries", it)
-                showError("Не удалось открыть защищённую историю итогов разговора")
+            settings.preferences.map { it.textRetention to it.voiceRetention }.distinctUntilChanged().collectLatest { (texts, voices) ->
+                while (isActive) {
+                    runCatching { summaryRepository.purge(AppPreferences(textRetention = texts, voiceRetention = voices)) }
+                        .onFailure { if (it !is CancellationException) showError("Не удалось очистить историю") }
+                    delay(3_600_000)
+                }
+            }
+        }
+        viewModelScope.launch {
+            summaryRepository.summaries.onStart { summaryRepository.purge(settings.preferences.first()) }.catch { logFailure("VM.summaries", it)
+                showError("Не удалось открыть защищённую историю разговоров")
             }.collect { summaries -> update { it.copy(summaries = summaries) } }
         }
         viewModelScope.launch {
@@ -173,6 +182,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onFinishOnboarding = { preference { it.copy(onboardingComplete = true) } },
         onPrepareNpu = ::prepareNpu, onCancelNpu = ::cancelNpu,
         onKeepScreenOn = { enabled -> preference { it.copy(keepScreenOn = enabled) } },
+        onTextRetention = { period -> preference { it.copy(textRetention = period) } },
+        onVoiceRetention = { period -> preference { it.copy(voiceRetention = period) } },
+        transcript = summaryRepository::transcript,
+        onHistoryBind = { id, speaker, contact, create -> viewModelScope.launch { operations.withLock {
+            runCatching { summaryRepository.bind(id, speaker, contact, create, state.value.preferences) }
+                .onFailure { showError("Не удалось подписать голос") }
+        } } },
         onSaveSummaries = { enabled ->
             // Destroy the volatile text immediately when disabled, without waiting for DataStore IO.
             summaryPreferenceEnabled = enabled
@@ -349,14 +365,19 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 if (activeSession != null && startedAt != null && summaryPreferenceEnabled) {
                     val input = summaryBuffer.snapshot(contacts, state.value.preferences.hideExcluded)
                     if (input.utterances.isNotEmpty()) {
-                        update { it.copy(savingSummary = true, status = "Выбираем ключевые реплики на телефоне…") }
-                        // All ASR/FULL native resources have been released before summary CPU work.
+                        update { it.copy(savingSummary = true, status = "Сохраняем разговор…") }
                         val summary = withContext(Dispatchers.Default) {
-                            summarizer.summarize(input.utterances, startedAt, maxOf(endedAt, startedAt),
-                                conversationZoneId, input.coverageNote)
+                            // The preview contains words, not names which could go stale after a correction.
+                            val end = maxOf(endedAt, startedAt)
+                            val excerpt = summarizer.summarize(input.utterances.map { it.copy(speakerName = null) },
+                                startedAt, end, conversationZoneId, input.coverageNote)
+                            excerpt?.copy(sourceKind = SummarySourceKind.TRANSCRIPT) ?: ConversationSummary(
+                                startedAt = startedAt, endedAt = end, zoneId = conversationZoneId, title = "Разговор",
+                                body = input.utterances.first().text.take(180), sourceKind = SummarySourceKind.TRANSCRIPT,
+                                engine = "transcript-v1", coverageNote = input.coverageNote)
                         }
-                        if (summary != null && summaryPreferenceEnabled) {
-                            summaryRepository.save(summary)
+                        if (summaryPreferenceEnabled) {
+                            summaryRepository.saveConversation(summary, input.utterances, pipeline.takeHistorySamples(), state.value.preferences)
                             savedSummary = true
                         }
                     }
@@ -366,12 +387,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 showError(if (enginesStopped) "Разговор завершён, но итог не сохранён. История предыдущих разговоров доступна."
                     else "При завершении записи возникла ошибка. Текст очищен; если микрофон недоступен, перезапустите приложение.")
             } finally {
+                pipeline.takeHistorySamples()
                 summaryBuffer.clear()
                 conversationStartedAt = null
                 activeSession = null
                 update { it.copy(listening = false, paused = false, busy = false, savingSummary = false,
                     captions = emptyList(), signalLevel = 0f,
-                    status = if (savedSummary) "Разговор завершён · ключевые реплики сохранены в истории" else "Разговор завершён · текст очищен") }
+                    status = if (savedSummary) "Разговор завершён · текст сохранён в истории" else "Разговор завершён · текст очищен") }
                 stopping = false
             }
         } }

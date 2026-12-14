@@ -103,7 +103,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
             else Scaffold(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
-                    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
+                    if (screen != 3) Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
                         TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
                     }
                 },
@@ -122,7 +122,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
                             onEdit = { editingContact = it; editVisible = true }, onEnroll = { enrollmentConsent = it })
                         2 -> SettingsScreen(state, actions, onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, onHistory = { screen = 3 })
-                        3 -> HistoryScreen(state, actions)
+                        3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
                 }
             }

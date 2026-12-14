@@ -16,11 +16,11 @@ import org.localcaptions.core.ProfileQuality
 import org.localcaptions.core.VoiceProfile
 
 /** Contacts and consented vectors only. Raw enrollment audio and transcripts are never persisted. */
-class ContactRepository(context: Context) : AutoCloseable {
-    private val database = Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
+class ContactRepository internal constructor(internal val database: ContactDatabase) : AutoCloseable {
+    constructor(context: Context) : this(Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
         .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-        .addMigrations(MIGRATION_1_2)
-        .build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .build())
     private val dao = database.contacts()
     private val cipher = ProfileCipher()
 
@@ -52,11 +52,11 @@ class ContactRepository(context: Context) : AutoCloseable {
     /** A multi-window enrollment is all-or-nothing, including validation and SQL failures. */
     suspend fun saveProfiles(profiles: List<VoiceProfile>, consent: Boolean) = withContext(Dispatchers.IO) {
         require(consent) { "Speaker consent required" }
-        require(profiles.isNotEmpty()) { "No voice samples supplied" }
+        require(profiles.isNotEmpty() && profiles.all { it.quality.cleanSpeechMs >= 1500 }) { "Insufficient enrollment speech" }
         database.withTransaction { profiles.forEach { insertProtectedProfile(it) } }
     }
 
-    private suspend fun insertProtectedProfile(profile: VoiceProfile) {
+    internal suspend fun insertProtectedProfile(profile: VoiceProfile) {
         require(profile.quality.usable) { "Voice sample is not suitable for enrollment" }
         val embedding = profile.embedding
         require(embedding.size <= MAX_DIMENSIONS)
@@ -80,6 +80,20 @@ class ContactRepository(context: Context) : AutoCloseable {
         color = row.color, type = ContactType.valueOf(row.type), isSelf = row.isSelf,
         createdAt = row.createdAt, updatedAt = row.updatedAt,
     )
+
+    /** Called inside the history binding transaction. Keep its sample ID, but reauthenticate the
+     * ciphertext because its protection context includes the owner. Never touch other samples. */
+    internal suspend fun moveHistoryProfile(id: String, owner: String) {
+        val row = dao.profile(id) ?: return
+        if (row.contactId == owner) return
+        val source = profileContext(id, row.contactId, row.modelId, row.modelVersion)
+        val target = profileContext(id, owner, row.modelId, row.modelVersion)
+        val clear = cipher.decrypt(row.encryptedEmbedding, source)
+        try {
+            dao.deleteProfile(id)
+            dao.insertProfile(row.copy(contactId = owner, encryptedEmbedding = cipher.encrypt(clear, target)))
+        } finally { clear.fill(0) }
+    }
 
     private fun decode(row: ProfileEntity): VoiceProfile {
         val bytes = cipher.decrypt(row.encryptedEmbedding,

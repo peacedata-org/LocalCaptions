@@ -2,6 +2,10 @@ package org.localcaptions.ui
 
 import org.localcaptions.core.AppPreferences
 import org.localcaptions.core.Contact
+import org.localcaptions.core.Retention
+import org.localcaptions.core.SummaryUtterance
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.localcaptions.core.ConversationSummary
 import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
@@ -112,6 +116,10 @@ data class AppActions(
     val onCancelInstall: (String) -> Unit = {},
     val onDismissError: () -> Unit = {},
     val onPause: () -> Unit = {},
+    val onTextRetention: (Retention) -> Unit = {},
+    val onVoiceRetention: (Retention) -> Unit = {},
+    val transcript: (String) -> Flow<List<SummaryUtterance>> = { flowOf(emptyList()) },
+    val onHistoryBind: (String, String, Contact, Boolean) -> Unit = { _, _, _, _ -> },
     val onSaveSummaries: (Boolean) -> Unit = {},
     val onDeleteSummary: (String) -> Unit = {},
     val onDeleteAllSummaries: () -> Unit = {},

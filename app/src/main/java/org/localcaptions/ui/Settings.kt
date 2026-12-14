@@ -17,6 +17,19 @@ import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import kotlin.math.roundToInt
 
+@Composable
+private fun RetentionChoice(title: String, value: org.localcaptions.core.Retention, choose: (org.localcaptions.core.Retention) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text(title + " · " + value.label) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            org.localcaptions.core.Retention.entries.forEach { period ->
+                DropdownMenuItem(text = { Text(period.label) }, onClick = { open = false; choose(period) })
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone: () -> Unit, onHistory: () -> Unit) {
@@ -123,12 +136,15 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
         }
         HorizontalDivider()
         Text("История разговоров", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        ToggleRow("Сохранять краткие итоги после завершения", state.preferences.saveSummaries, actions.onSaveSummaries,
-            "Только на этом телефоне. Итог может содержать выбранные реплики; полный текст разговора и звук не сохраняются.")
-        OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("Открыть историю итогов") }
+        ToggleRow("Сохранять разговоры", state.preferences.saveSummaries, actions.onSaveSummaries,
+            "Текст и временные образцы голосов остаются на телефоне. Звук не записывается в историю.")
+        RetentionChoice("Хранить текст", state.preferences.textRetention, actions.onTextRetention)
+        RetentionChoice("Хранить временные голоса", state.preferences.voiceRetention, actions.onVoiceRetention)
+        Text("При заполнении 500 МБ сначала удаляются самые старые разговоры.")
+        OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("Открыть историю") }
         HorizontalDivider()
         Text("Приватность", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Без аккаунта и облачного распознавания. Полная стенограмма и звук не сохраняются после завершения. Если включены краткие итоги, их можно удалить в истории. Голосовые профили защищены локальным хранилищем; удалить их можно вместе с контактом.")
+        Text("Без аккаунта и облачного распознавания. Текст и голоса зашифрованы. Сохранённый голос знакомого можно удалить вместе с контактом.")
         Text("Диагностика", style = MaterialTheme.typography.titleMedium)
         Text(state.diagnosticSummary, style = MaterialTheme.typography.bodyMedium)
         Text("Только технические показатели: без текста разговора, аудио и голосовых векторов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
