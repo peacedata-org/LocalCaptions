@@ -129,9 +129,10 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions, onReader: () 
 }
 
 private fun historyLabel(line: SummaryUtterance): String {
-    val voice = line.speakerId?.let { "Голос " + it.substringAfterLast(':') }
+    val voice = line.speakerId?.let { org.localcaptions.core.voiceName(it) }
     val name = line.speakerName ?: return voice ?: "Речь"
-    return if (voice != null && name.startsWith("$voice · ")) voice else name
+    val legacy = "Голос " + line.speakerId?.substringAfterLast(':')
+    return if (voice != null && name.substringBefore(" · ") in listOf(voice, legacy)) voice else name
 }
 
 @Composable

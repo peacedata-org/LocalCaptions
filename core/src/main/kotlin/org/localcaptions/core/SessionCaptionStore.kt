@@ -128,7 +128,7 @@ class SpeakerIdRegistry(private val sessionId: String) {
         "$sessionId:$epoch:$number"
     }
     fun label(speakerId: String, description: String? = null): String {
-        val number = speakerId.substringAfterLast(':')
-        return if (description == null) "Голос $number" else "Голос $number · $description"
+        val name = voiceName(speakerId)
+        return if (description == null) name else "$name · $description"
     }
 }

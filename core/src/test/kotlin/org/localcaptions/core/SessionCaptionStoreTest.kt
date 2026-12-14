@@ -109,10 +109,10 @@ class SessionCaptionStoreTest {
         ids.newEpoch()
         val fresh = ids.resolve("0")
         assertNotEquals(old, fresh)
-        assertEquals("Голос 1", ids.label(old))
-        assertEquals("Голос 2", ids.label(fresh))
-        assertEquals("Голос 1 · низкий", ids.label(old, "низкий"))
-        assertEquals("Голос 2 · низкий", ids.label(fresh, "низкий"))
+        assertEquals(voiceName(old), ids.label(old))
+        assertEquals(voiceName(fresh), ids.label(fresh))
+        assertEquals(voiceName(old) + " · низкий", ids.label(old, "низкий"))
+        assertEquals(voiceName(fresh) + " · низкий", ids.label(fresh, "низкий"))
     }
     @Test fun audioTimestampsUseSampleClockWithoutWallClockDrift() {
         val chunk = AudioChunk("session", 48000, 48000, FloatArray(24000))
