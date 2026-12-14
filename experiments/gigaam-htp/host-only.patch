@@ -1,0 +1,39 @@
+--- a/asr/src/main/java/org/localcaptions/ml/gigaam/GigaAmEngine.java
++++ b/asr/src/main/java/org/localcaptions/ml/gigaam/GigaAmEngine.java
+@@ -96,6 +96,7 @@
+         return features;
+     }
+     public float[] debugFeatures(float[] pcm){int n=pcm.length<FFT?0:(pcm.length-FFT)/HOP+1;float[] out=new float[MELS*n];for(int t=0;t<n;t++){float[] f=mel(pcm,t*HOP);for(int m=0;m<MELS;m++)out[m*n+t]=f[m];}return out;}
++    private DataInputStream rx; private DataOutputStream tx;
+     private void encode(int count)throws OrtException{
+         int physical=(count+CHUNK-1)/CHUNK*CHUNK;
+         float[] mel=new float[MELS*physical];for(int t=0;t<count;t++)for(int m=0;m<MELS;m++)mel[m*physical+t]=pending.get(t)[m];pending.subList(0,count).clear();
+@@ -107,14 +108,20 @@
+                 float[] features=copy(result,0);long[] shape=((OnnxTensor)result.get(0)).getInfo().getShape();long valid=number(result,1);
+                 for(int i=0;i<frontState.length;i++)frontState[i]=copy(result,i+2);
+                 closeAll(values);values.clear();
+-                values.add(f(features,shape));values.add(l(valid));values.add(l(4));values.add(l(position));values.add(l(cacheValid));
+-                for(int i=0;i<encoderState.length;i++)values.add(f(encoderState[i],encoderSpec.shapes[i]));
+-                try(OrtSession.Result encoded=run(encoder,encoderSpec,values)){
+-                    float[] signal=copy(encoded,0);long[] encodedShape=((OnnxTensor)encoded.get(0)).getInfo().getShape();int length=(int)number(encoded,1);
+-                    position=number(encoded,2);cacheValid=number(encoded,3);
+-                    for(int i=0;i<encoderState.length;i++)encoderState[i]=copy(encoded,i+4);
+-                    decode(signal,Math.toIntExact(encodedShape[2]),length);
+-                }
++                if(features.length!=4*DIM)throw new IllegalStateException("expected one physical step");
++                try {
++                    if(rx==null){
++                        var s=java.nio.channels.SocketChannel.open(java.net.UnixDomainSocketAddress.of("/src/asr.sock"));
++                        rx=new DataInputStream(new BufferedInputStream(java.nio.channels.Channels.newInputStream(s)));
++                        tx=new DataOutputStream(new BufferedOutputStream(java.nio.channels.Channels.newOutputStream(s)));
++                    }
++                    tx.writeInt((int)valid);tx.writeInt((int)position);tx.writeInt((int)cacheValid);
++                    for(float x:features)tx.writeFloat(x);
++                    tx.flush();
++                    int length=rx.readInt();position=rx.readInt();cacheValid=rx.readInt();
++                    float[] signal=new float[4*DIM];for(int i=0;i<signal.length;i++)signal[i]=rx.readFloat();
++                    decode(signal,4,length);
++                }catch(IOException e){throw new UncheckedIOException(e);}
+             }
+         }finally{closeAll(values);}
+     }
