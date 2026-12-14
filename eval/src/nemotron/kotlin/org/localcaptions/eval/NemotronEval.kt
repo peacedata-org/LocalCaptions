@@ -30,7 +30,8 @@ fun main() {
         .order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().let { b -> FloatArray(b.remaining()).also { b.get(it) } }
     HostEngine().use { engine ->
         val destination = File("eval-data/speaker/nemotron-output").apply { mkdirs() }
-        for (wav in File("eval-data/speaker").listFiles()!!.filter { it.extension == "wav" }.sorted()) {
+        for (i in 0 until 8) {
+            val wav = File("eval-data/speaker/conversation-$i.wav")
             val pcm = AudioSystem.getAudioInputStream(wav).use { it.readAllBytes() }
             val b = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             val samples = FloatArray(b.remaining()) { b.get() / 32768f }

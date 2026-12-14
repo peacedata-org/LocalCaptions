@@ -20,8 +20,8 @@ DATA = ROOT / 'eval-data/speaker/nemotron-output'
 def evaluate(directory, int8, threads):
     names = ('feature_stacker.tflite', 'encoder_head.tflite') if int8 else (
         'nemotron3_diar_frontend.tflite', 'nemotron3_diar_encoder_low_latency_fp16.tflite')
-    sessions = sorted(DATA.parent.glob('conversation-*.wav'))
-    if len(sessions) != 8:
+    sessions = [DATA.parent / f'conversation-{i}.wav' for i in range(8)]
+    if not all(p.is_file() for p in sessions):
         raise RuntimeError('Prepare the eight speaker_eval conversations first')
     DATA.mkdir(parents=True, exist_ok=True)
     for output in DATA.glob('conversation-*.bin'):
