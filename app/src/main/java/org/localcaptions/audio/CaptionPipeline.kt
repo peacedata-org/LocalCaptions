@@ -323,7 +323,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val pending = registry.pending(slot)
         val run = cleanFullRuns(pending, now - 4000, .5f).lastOrNull() ?: return
         val start = maxOf(run.startMs, run.endMs - 2000)
-        if (run.endMs - start < 1000 || run.endMs - (lastFullEmbedding[pending] ?: -1000) < 500) return
+        if (run.endMs - start < 750 || run.endMs - (lastFullEmbedding[pending] ?: -1000) < 500) return
         lastFullEmbedding[pending] = run.endMs
         val engine = embedding ?: return
         val pcm = samples(start, run.endMs) ?: return
@@ -633,7 +633,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     val prior = previous.firstOrNull { it.id == fresh.id }
                         ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
                     val confirmed = prior?.speakerId?.let { store.binding(it)?.status == BindingStatus.CONFIRMED } == true
-                    val preserve = prior?.speakerId?.let { it !in liteVoiceEvidence } != false ||
+                    val preserve = !hasLiteEvidence ||
                         confirmed || prior?.contactId != null
                     val emissionSplit = result.emissionWordTimings && fresh.id != result.segmentId
                     val identity = if (!emissionSplit && preserve && prior?.isFinal == true && prior.speakerId != null && (!prior.uncertain || confirmed)) {

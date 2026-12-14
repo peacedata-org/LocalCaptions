@@ -274,7 +274,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         val byId = contacts.associateBy { it.id }
         val captions = pipeline.visibleCaptions().map { caption ->
             val contact = byId[caption.contactId]
-            val name = contact?.name ?: caption.speakerId?.let(pipeline::speakerName).orEmpty()
+            val name = contact?.name ?: caption.speakerId?.let(pipeline::speakerName) ?: "Речь"
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
