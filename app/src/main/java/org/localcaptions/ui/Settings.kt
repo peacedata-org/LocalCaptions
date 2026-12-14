@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import kotlin.math.roundToInt
 
@@ -40,6 +41,12 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
         ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
         HorizontalDivider()
         Text("Голоса и микрофон", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
+                FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable), modifier = Modifier.heightIn(min = 48.dp))
+            }
+        }
         ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
             "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
@@ -132,7 +139,7 @@ internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: ()
         if (input.bluetooth && !state.preferences.bluetoothInputAccepted) confirmation = input
         else { actions.onInput(input.id); onClose() }
     }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ModalBottomSheet(onDismissRequest = onClose, contentWindowInsets = { WindowInsets.safeDrawing }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Микрофон для субтитров", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

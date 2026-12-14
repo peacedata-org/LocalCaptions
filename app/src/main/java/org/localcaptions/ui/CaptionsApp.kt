@@ -20,20 +20,28 @@ import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
+import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import kotlinx.coroutines.flow.first
 
-private val Teal = Color(0xFF176B61)
-private val LightColors = lightColorScheme(
-    primary = Teal, onPrimary = Color.White, primaryContainer = Color(0xFFCCEDE4),
-    secondary = Color(0xFF4D635E), background = Color(0xFFF6F8F5), surface = Color(0xFFF6F8F5),
-    surfaceContainer = Color(0xFFEDF1EC), surfaceContainerHigh = Color(0xFFE7ECE6),
-)
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF8FD5C3), onPrimary = Color(0xFF00382F), primaryContainer = Color(0xFF155047),
-    secondary = Color(0xFFB4CCC4), background = Color(0xFF111613), surface = Color(0xFF111613),
-    surfaceContainer = Color(0xFF1C241F), surfaceContainerHigh = Color(0xFF27302A),
-)
+private fun calmColors(dark: Boolean): ColorScheme {
+    fun tone(light: Long, night: Long) = Color(if (dark) night else light)
+    val bg = tone(0xFFF0EFEC, 0xFF1A1B19)
+    val surface = tone(0xFFFFFFFF, 0xFF252623)
+    val ink = tone(0xFF212220, 0xFFF4F3ED)
+    val sub = tone(0xFF61625C, 0xFFB6B7AF)
+    val line = tone(0xFFD8D8D2, 0xFF40413C)
+    val control = tone(0xFFECECE8, 0xFF353632)
+    return (if (dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = ink, onPrimary = surface, secondary = sub, onSecondary = surface,
+        primaryContainer = control, onPrimaryContainer = ink, secondaryContainer = control, onSecondaryContainer = ink,
+        background = bg, onBackground = ink, surface = surface, onSurface = ink, onSurfaceVariant = sub,
+        surfaceContainerLowest = surface, surfaceContainerLow = surface, surfaceContainer = surface,
+        surfaceContainerHigh = surface, surfaceContainerHighest = surface, surfaceVariant = control,
+        surfaceTint = surface, outline = sub, outlineVariant = line, inversePrimary = control,
+        error = ink, errorContainer = control, onError = surface, onErrorContainer = ink,
+    )
+}
 
 private val ContactSaver = Saver<Contact?, List<Any>>(
     save = { contact ->
@@ -60,7 +68,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors) {
+    MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) {
         val compactHeight = hasCompactHeight()
         val largeText = LocalDensity.current.fontScale >= 1.5f
         val compactChrome = compactHeight || largeText
@@ -70,9 +78,8 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         var bindingSpeaker by remember { mutableStateOf<UiCaption?>(null) }
         var microphoneVisible by rememberSaveable { mutableStateOf(false) }
         var enrollmentConsent by remember { mutableStateOf<Contact?>(null) }
-        var pendingSpeaker by rememberSaveable { mutableStateOf<String?>(null) }
-        val names = remember { mutableStateMapOf<String, String>() }
         val sessionActive = state.listening || state.paused
+        var highlight by rememberSaveable { mutableStateOf(SpeakerMode.FULL) }
         val reading = screen == 0
         val currentState by rememberUpdatedState(state)
         val autoStart by rememberUpdatedState(onAutoStart)
@@ -84,26 +91,24 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         }
         ReaderImmersion(reading && !editVisible && !microphoneVisible && state.enrollment == null)
         BackHandler(enabled = screen != 0) { screen = 0 }
-        LaunchedEffect(sessionActive) { if (!sessionActive) { bindingSpeaker = null; names.clear() } }
+        LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
 
-        Surface(Modifier.fillMaxSize()) {
-            if (reading) CaptionReader(state, actions, names,
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (reading) CaptionReader(state, actions,
                 speaker = bindingSpeaker,
                 onSpeaker = { bindingSpeaker = it }, onCloseSpeaker = { bindingSpeaker = null },
-                onCreateContact = { caption ->
-                    pendingSpeaker = caption.speakerId; bindingSpeaker = null; editingContact = null; editVisible = true
-                },
                 onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
                 onHistory = { bindingSpeaker = null; screen = 3 },
-                onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark)
+                onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark, highlight = highlight, onHighlight = { highlight = it })
             else Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
-                    Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
+                    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
                         TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
                     }
                 },
             ) { inset ->
-                Column(Modifier.fillMaxSize().padding(inset)) {
+                Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
                     state.error?.let { error ->
                         Surface(color = MaterialTheme.colorScheme.errorContainer) {
                             Column(Modifier.fillMaxWidth().heightIn(max = if (compactChrome) 100.dp else 200.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -123,11 +128,9 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
             }
         }
 
-        if (editVisible) ContactEditor(editingContact, onClose = { editVisible = false; pendingSpeaker = null },
+        if (editVisible) ContactEditor(editingContact, onClose = { editVisible = false },
             onSave = { contact ->
                 actions.onSaveContact(contact)
-                pendingSpeaker?.let { actions.onBindSpeaker(it, contact.id) }
-                pendingSpeaker = null
                 editVisible = false
             }, onDelete = { actions.onDeleteContact(it); editVisible = false },
             onEnroll = if (editingContact?.id in state.contacts.map { it.id }) {
