@@ -115,7 +115,7 @@ INT8: CPU-часть (`CONV_2D`) в эмуляции посчитана в FP32 
 
 ```bash
 # В окружении AOT: восстановить FP16 assets для обеих SoC.
-QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 LIBCXX_DIR=<libcxx-dir> scripts/hexagon-aot.sh
+QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 LIBCXX_DIR=~/.cache/hexagon-parity/work/libcxx scripts/hexagon-aot.sh
 scripts/ci.sh                                                     # обычная сборка с QAIRT
 STEPS=13,26 QAIRT_SDK_ROOT=… python scripts/hexagon/emulate.py <ctx.bin> <dump> <tag> 2 <inputs>  # сверка; compare.py, extract_ctx.py
 scripts/docker-gradle.sh -PgpuOnly=true :app:assembleDebug        # необязательный APK без QAIRT
