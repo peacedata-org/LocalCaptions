@@ -37,8 +37,12 @@ run() { # label, gradle flags...
   a exec-out run-as org.localcaptions cat no_backup/diagnostics/diarization-private.json > "$out/$label-diarization.json"
   cool
   a shell am force-stop org.localcaptions
-  instrument -e class org.localcaptions.audio.PipelineEnduranceBenchmark -e runPipelineEndurance true -e durationSeconds "$seconds" \
-    -e benchmarkMode FULL -e benchmarkAsr gigaam-v4 -e benchmarkWavPath "$path"
+  ( # Retain backend selection and any GPU retry even if Android rotates its log buffer.
+    adb -s "$serial" logcat -T 1 -s NemotronBackend:I > "$out/$label-backend.txt" & logger=$!
+    trap 'kill "$logger" 2>/dev/null || true' EXIT
+    instrument -e class org.localcaptions.audio.PipelineEnduranceBenchmark -e runPipelineEndurance true -e durationSeconds "$seconds" \
+      -e benchmarkMode FULL -e benchmarkAsr gigaam-v4 -e benchmarkWavPath "$path"
+  )
   a exec-out run-as org.localcaptions cat "no_backup/benchmarks/pipeline-ui-gigaam-v4-full-$seconds.json" > "$out/$label-endurance.json"
   a logcat -d -s NemotronBackend:* HexagonSpike:* PipelineBenchmark:I LiteRt:* Pipeline.speaker:* Pipeline.asr:* Pipeline.full:* > "$out/$label-logcat.txt" || true
   a exec-out run-as org.localcaptions rm -f files/hexagon.wav
