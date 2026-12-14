@@ -49,6 +49,10 @@ class VoiceProfile(
     private val values = normalizeEmbedding(embedding)
     val embedding: FloatArray get() = values.copyOf()
     init { require(contactId.isNotBlank()); require(modelId.isNotBlank()); require(modelVersion.isNotBlank()) }
+    fun similarity(other: VoiceProfile): Double? {
+        if (modelId != other.modelId || modelVersion != other.modelVersion || values.size != other.values.size) return null
+        return values.indices.sumOf { (values[it] * other.values[it]).toDouble() }.coerceIn(-1.0, 1.0)
+    }
     override fun toString() = "VoiceProfile(redacted)"
 }
 

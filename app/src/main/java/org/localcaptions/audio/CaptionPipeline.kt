@@ -307,13 +307,35 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     onError("FULL недоступен на этом устройстве. Включён режим «Только текст». Можно выбрать LITE.")
                     return
                 } finally { nemotronNs += System.nanoTime() - start }
-                val mapped = raw.map { it.copy(sessionSpeakerId = registry.resolve(it.sessionSpeakerId)) }
-                currentFullSpeakers.addAll(mapped.map { it.sessionSpeakerId })
+                val mapped = raw.map { it.copy(sessionSpeakerId = registry.known(it.sessionSpeakerId) ?: registry.pending(it.sessionSpeakerId)) }
                 synchronized(lock) { activities.addAll(mapped); trimActivities(chunk.endMs) }
-                identifyFull(mapped, chunk.endMs)
+                for (slot in raw.map { it.sessionSpeakerId }.distinct()) {
+                    if (registry.known(slot) == null) promoteFull(slot, chunk.endMs)
+                }
+                val confirmed = raw.mapNotNull { a -> registry.known(a.sessionSpeakerId)?.let { a.copy(sessionSpeakerId = it) } }
+                currentFullSpeakers.addAll(confirmed.map { it.sessionSpeakerId })
+                identifyFull(confirmed, chunk.endMs)
                 realign()
             }
         }
+    }
+    private fun promoteFull(slot: String, now: Long) {
+        val pending = registry.pending(slot)
+        val run = cleanFullRuns(pending, now - 4000, .5f).lastOrNull() ?: return
+        val start = maxOf(run.startMs, run.endMs - 2000)
+        if (run.endMs - start < 1000 || run.endMs - (lastFullEmbedding[pending] ?: -1000) < 500) return
+        lastFullEmbedding[pending] = run.endMs
+        val engine = embedding ?: return
+        val pcm = samples(start, run.endMs) ?: return
+        try {
+            val duration = ((run.endMs - start) * measuredVad(pcm)).toLong()
+            if (duration < 500) return
+            val vector = measuredEmbedding(pcm) ?: return
+            val id = try { registry.resolveEvidence(slot, VoiceProfile(contactId = slot, modelId = engine.modelId,
+                modelVersion = engine.modelVersion, embedding = vector, quality = ProfileQuality(duration))) }
+                finally { vector.fill(0f) }
+            if (id != null) synchronized(lock) { activities.replaceAll { if (it.sessionSpeakerId == pending) it.copy(sessionSpeakerId = id) else it } }
+        } finally { pcm.fill(0f) }
     }
     private fun processLite(chunk: AudioChunk) {
         val engine = embedding
@@ -345,7 +367,11 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
         val vector = decision.vector
         val previous = liteMemory.id
-        val id = liteMemory.resolve(decision, { store.binding(it) != null }, ::newLiteVoice)
+        val id = liteMemory.resolve(decision, { store.binding(it) != null }) {
+            val sample = VoiceProfile(contactId = "lite", modelId = engine!!.modelId, modelVersion = engine.modelVersion,
+                embedding = vector, quality = ProfileQuality(decision.speechMs))
+            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
+        }
         if (id == null) {
             vector.fill(0f)
             previous?.let { store.revokeAutomatic(it); matchers[it]?.reset() }
@@ -380,7 +406,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         realign()
     }
 
-    private fun newLiteVoice(): String = registry.resolve("lite:${++liteNext}")
+
 
     private fun recordLiteVoiceEvidence(id: String, span: SpeechSpan) = synchronized(lock) {
         val spans = liteVoiceEvidence.getOrPut(id) { mutableListOf() }
@@ -440,7 +466,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     /** Experimental score/freshness vetoes, not calibrated probabilities of speaker identity. */
     private fun applyFullConfidence(caption: Caption): Caption {
         val id = caption.speakerId ?: return caption
-        if (id in liteVoiceEvidence) return caption
         val binding = store.binding(id)
         if (binding?.source == BindingSource.MANUAL) return caption
         val contact = caption.contactId ?: binding?.contactId ?: return caption
@@ -603,8 +628,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         synchronized(lock) {
             for (result in results.values) {
                 val previous = store.segmentCaptions(result.segmentId)
-                val hasLiteEvidence = activities.any { it.sessionSpeakerId in liteVoiceEvidence &&
-                    it.endMs > result.startMs && it.startMs < result.endMs }
+                val hasLiteEvidence = liteVoiceEvidence.values.any { spans -> spans.any { it.endMs > result.startMs && it.startMs < result.endMs } }
                 val aligned = (if (hasLiteEvidence) liteAligner else aligner).align(result, activities).map { fresh ->
                     val prior = previous.firstOrNull { it.id == fresh.id }
                         ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
@@ -618,7 +642,9 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                             overlap = prior.overlap || fresh.overlap,
                             uncertain = fresh.uncertain || fresh.speakerId != prior.speakerId || prior.overlap)
                     } else fresh
-                    applyFullConfidence(applyLiteConfidence(identity))
+                    val safe = identity.copy(speakerId = identity.speakerId?.takeUnless { it.startsWith("pending:") },
+                        detectedSpeakerIds = identity.detectedSpeakerIds.filterNot { it.startsWith("pending:") })
+                    if (hasLiteEvidence) applyLiteConfidence(safe) else applyFullConfidence(safe)
                 }
                 store.replaceSegment(result.segmentId, aligned)
             }
