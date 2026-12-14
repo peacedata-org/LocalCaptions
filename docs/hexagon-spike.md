@@ -147,4 +147,19 @@ OnePlus 15 unplugged, 120 s of the same WAV per backend, FULL→LITE budget disa
 | GPU FP32 | 3901 | 0,253 | 0,708 | **178** | 397 | 1,22 GB | 33,6→35,1 |
 | HTP FP16 | 659 | 0,444 | 0,802 | 4 | **226** (−43 %) | 0,61 GB | 35,1→35,1 |
 
-On battery the NPU draws about 43 % less current, uses half the memory and loses fewer audio blocks than the GPU, even though its own step is slower. The GPU run kept FULL only because the budget was off and dropped audio repeatedly, which points at the budget check (it sums ASR CPU time and diarization accelerator time although they run in parallel) and at GPU/UI contention. Next: a longer unplugged run and a budget based on queue backlog instead of summed compute.
+On battery the NPU draws about 43 % less current, uses half the memory and loses fewer audio blocks than the GPU, even though its own step is slower. The GPU run kept FULL only because the budget was off and dropped audio repeatedly, which points at the budget check (it sums ASR CPU time and diarization accelerator time although they run in parallel) and at GPU/UI contention.
+
+## Проверка FP16 с бюджетом по отставанию (2026-12-14)
+
+**OnePlus 15, SM8850.** Один WAV, GigaAM-v4, 180 с на каждый backend, COOL_C=60. Штатный бюджет из #30, без локальных отключений. Телефон был подключён к AC в обоих тестах: эти данные не измеряют экономию батареи.
+
+| Backend | Загрузка диаризации, мс | RTF диаризации (диагностика) | RTF ASR / Nemotron (pipeline) | FULL | Потеряно блоков / ошибок движков | PSS после прогрева | Температура, °C |
+|---|---:|---:|---:|---:|---:|---:|---|
+| GPU FP32 | 4886 | 0,340 | 0,42 / 0,36 | 180/180 с | 0 / 0 | 1199 МиБ | 40,0 → 40,7 |
+| HTP FP16 | 834 | 0,511 | 0,40 / 0,41 | 180/180 с | 0 / 0 | 607 МиБ | 40,3 → 39,6 |
+
+Повтор на финальном универсальном APK, 180 с от сети: непрерывная запись `NemotronBackend` подтвердила загрузку NPU (557 мс), без отката HTP → GPU. FULL 180/180 с, 0 потерянных блоков, 0 ошибок, конечный RTF 0,719, PSS после прогрева 673 МиБ. Instrumentation PASS. После замеров `stay_on_while_plugged_in` возвращён в 0.
+
+**Galaxy S24 Ultra, SM8650/v75:** телефона для проверки нет. QAIRT 2.52.0.261104 в Docker скомпилировал FP16 в один `DISPATCH_OP`. На x86 HTP-эмуляторе сравнили четвёртый и предпоследний шаг каждого из восьми диалогов с сохранёнными FP32 CPU логитами: 16 шагов, 22 040 валидных кадров; совпали 99,9773 % активных наборов и 99,9972 % бинарных решений, относительный DER 0,031 %, MAE 0,1043. Это open-loop паритет, не замер RTF или поведения прошивки Samsung.
+
+**Размер debug APK.** GPU-only: 771 495 069 Б; универсальный финальный: 1 195 412 106 Б (**+423 917 037 Б / +404,28 МиБ**). В сравнении на телефоне универсальный APK был на 1344 Б больше: после него из зависимостей убрана необязательная Play AI Delivery. Графы SM8650 / SM8850 занимают 228 739 040 / 218 462 176 Б. Для уменьшения размера можно выпускать три офлайн-APK: S24 Ultra (v75), OnePlus (v81) и GPU-only. Каждый NPU-вариант содержит только свой граф и DSP-библиотеки, но сохраняет GPU-граф для отката. Split только по ABI не различает эти телефоны: оба arm64-v8a. Скачивание графов при запуске не требуется и не предлагается. Next: a longer unplugged run and a budget based on queue backlog instead of summed compute.
