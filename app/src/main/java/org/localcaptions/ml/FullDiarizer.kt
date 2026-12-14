@@ -21,7 +21,7 @@ interface FullDiarizer : AutoCloseable {
 
 /**
  * Real eight-speaker streaming Nemotron with AOSC cache + FIFO. Compile and use on one worker thread.
- * SM8650/SM8850 prefer the FP16 HTP encoder; other devices and fallback use FP32 GPU.
+ * Matching Snapdragon builds prefer the FP16 HTP encoder; other devices and fallback use FP32 GPU.
  */
 class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.Hexagon? = null) : FullDiarizer {
     private fun backend(hexagon: ModelRepository.Hexagon? = null): Pair<Environment, LiteRtEngine> {

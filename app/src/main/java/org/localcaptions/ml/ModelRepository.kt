@@ -32,7 +32,7 @@ class ModelRepository(private val context: Context) {
     val hexagon: Hexagon?
         get() {
             val soc = Build.SOC_MODEL.lowercase()
-            if (!BuildConfig.BUNDLE_HTP || (soc != "sm8650" && soc != "sm8850")) return null
+            if (BuildConfig.HTP_SOC == "universal" || soc != BuildConfig.HTP_SOC) return null
             return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
         }
 

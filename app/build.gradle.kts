@@ -1,8 +1,10 @@
 plugins { id("com.android.application"); kotlin("android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
 // Models are bundled offline, including on the transitive litert-gpu → litert path.
 configurations.configureEach { exclude(group = "com.google.android.play", module = "ai-delivery") }
-// Opt out only for a GPU-only/FLOSS build or the endurance control.
-val bundleHtp = !providers.gradleProperty("gpuOnly").map(String::toBoolean).orElse(false).get()
+val soc = providers.gradleProperty("soc").orElse("universal").get()
+val htpVersions = mapOf("sm8550" to 73, "sm8650" to 75, "sm8750" to 79, "sm8850" to 81)
+val bundleHtp = soc != "universal"
+require(!bundleHtp || soc in htpVersions) { "Unknown -Psoc=$soc" }
 android {
     namespace = "org.localcaptions"
     compileSdk = 35
@@ -12,7 +14,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("boolean", "BUNDLE_HTP", bundleHtp.toString())
+        buildConfigField("String", "HTP_SOC", "\"$soc\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -24,14 +26,16 @@ android {
         jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**")
         if (bundleHtp) {
             jniLibs.useLegacyPackaging = true
-            // AOT graph only: drop the JIT compiler (plugin, HtpPrepare) and DSP libraries other than v75/v81.
+            // AOT graph only: drop the JIT compiler (plugin, HtpPrepare) and DSP libraries not used by this SoC.
             jniLibs.excludes += listOf("libLiteRtCompilerPlugin_Qualcomm", "libQnnHtpPrepare", "libQnnDsp*", "libQnnGpu",
-                "libQnnHtpV6*", "libQnnHtpV73*", "libQnnHtpV79*", "libQnnHtpV85*").map { "**/$it.so" }
+                "libQnnHtpV6*", "libQnnHtpV85*").map { "**/$it.so" }
+            jniLibs.excludes += (htpVersions.values - htpVersions.getValue(soc)).map { "**/libQnnHtpV$it*.so" }
         }
     }
     if (bundleHtp) {
-        for (soc in listOf("sm8650", "sm8850")) check(file("src/hexagon/assets/models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite").isFile) { "Missing $soc graph: run scripts/hexagon-aot.sh" }
-        sourceSets.getByName("main").assets.srcDirs("../third_party/hexagon", "src/hexagon/assets")
+        val assets = "src/hexagon/$soc/assets"
+        check(file("$assets/models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite").isFile) { "Missing $soc graph: run scripts/hexagon-aot.sh" }
+        sourceSets.getByName("main").assets.srcDirs("../third_party/hexagon", assets)
     }
     androidResources { noCompress += listOf("onnx", "tflite", "litert") }
     testOptions { unitTests.isIncludeAndroidResources = true; animationsDisabled = true }

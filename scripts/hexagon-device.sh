@@ -4,7 +4,7 @@
 #   scripts/hexagon-device.sh SERIAL WAV [SECONDS=300]
 #
 # WAV: mono PCM16 16 kHz public recording (e.g. the Golos concatenation in docs/hexagon-spike.md); it is copied into
-# app-private storage only. Builds the GPU-only control and the normal HTP-capable APK (needs scripts/hexagon-aot.sh).
+# app-private storage only. Builds the GPU-only control and the SM8850 APK (needs scripts/hexagon-aot.sh).
 # Each endurance run starts once the battery has cooled to COOL_C (default 33 °C). Results: artifacts/hexagon-<time>/.
 set -euo pipefail
 cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,6 +12,8 @@ serial="${1:?usage: scripts/hexagon-device.sh SERIAL WAV [SECONDS]}"; wav="${2:?
 out="artifacts/hexagon-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$out"
 exec 9>"/tmp/localcaptions-device-${serial//[:\/]/_}.lock"; flock 9   # one measurement per phone at a time
 a() { adb -s "$serial" "$@"; }
+trap 'a shell settings put global stay_on_while_plugged_in 0' EXIT
+a shell settings put global stay_on_while_plugged_in 7
 instrument() { a shell am instrument -w -r "$@" org.localcaptions.test/androidx.test.runner.AndroidJUnitRunner | tee -a "$out/instrument.txt"; }
 cool() {
   for _ in $(seq 120); do
@@ -47,9 +49,9 @@ run() { # label, gradle flags...
   a logcat -d -s NemotronBackend:* HexagonSpike:* PipelineBenchmark:I LiteRt:* Pipeline.speaker:* Pipeline.asr:* Pipeline.full:* > "$out/$label-logcat.txt" || true
   a exec-out run-as org.localcaptions rm -f files/hexagon.wav
 }
-sha256sum app/src/hexagon/assets/models/nemotron-htp/*.tflite | tee -a "$out/summary.txt"
-run gpu -PgpuOnly=true
-run htp
+sha256sum app/src/hexagon/sm8850/assets/models/nemotron-htp/*.tflite | tee -a "$out/summary.txt"
+run gpu
+run htp -Psoc=sm8850
 python3 - "$out" <<'EOF' | tee -a "$out/summary.txt"
 import json, re, statistics, sys
 from pathlib import Path

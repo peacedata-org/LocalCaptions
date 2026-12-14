@@ -26,11 +26,6 @@ check() {
   sync_models
   step "Model artifacts (SHA-256)"
   python3 tools/provision_models.py >/dev/null
-  (cd app/src/hexagon/assets/models/nemotron-htp && sha256sum -c - <<'EOF'
-f7a0e0cb61a0ae6909e981d4e03c086160831d36716c2baf40df57ac22db85bc  nemotron3_diar_encoder_htp_sm8650.tflite
-4cb88a8fc11e9e98c76c9ea3815043c645c6b2c5c7497f6ff226d148f97af541  nemotron3_diar_encoder_htp_sm8850.tflite
-EOF
-  )
   step "Unit tests, lint, APKs (Docker)"
   scripts/docker-gradle.sh :core:test :asr:test :eval:classes :app:testDebugUnitTest :app:lintDebug \
     :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2

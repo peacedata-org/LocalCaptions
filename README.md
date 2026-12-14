@@ -6,7 +6,7 @@ Android-приложение на Kotlin/Compose для разговоров н�
 
 Тестовый APK, Android test APK, полный набор включённых моделей и SHA-256 находятся в [GitHub Releases](https://github.com/69ggg69/LocalCaptions/releases). APK уже содержит модели, отдельно скачивать ZIP для установки на телефон не требуется.
 
-Для сборки после клонирования скачайте `LocalCaptions-models-v0.1.0.zip` из релиза и распакуйте в корень проекта: архив восстановит только `app/src/main/assets/models/`. Затем запустите `python3 tools/provision_models.py` для проверки всех SHA-256. Для обычного APK дополнительно восстановите два FP16 AOT-графа в `app/src/hexagon/assets/models/nemotron-htp/` или соберите их по [инструкции Hexagon](docs/hexagon-spike.md#повтор-эксперимента). `scripts/ci.sh` проверяет их SHA-256. Вариант без QAIRT и AOT-графов: `scripts/docker-gradle.sh -PgpuOnly=true :app:assembleDebug`. Веса вынесены из Git, чтобы клонирование исходников оставалось быстрым. Диагностические записи микрофона и личные данные в репозиторий и релиз не входят.
+Для сборки после клонирования скачайте `LocalCaptions-models-v0.1.0.zip` из релиза и распакуйте в корень проекта: архив восстановит только `app/src/main/assets/models/`. Затем запустите `python3 tools/provision_models.py` для проверки всех SHA-256. `scripts/ci.sh` собирает универсальный GPU APK без QAIRT. Для четырёх вариантов Snapdragon и универсального APK запустите `scripts/build-apks.sh` по [инструкции Hexagon](docs/hexagon-spike.md#повтор-эксперимента). Веса вынесены из Git, чтобы клонирование исходников оставалось быстрым. Диагностические записи микрофона и личные данные в репозиторий и релиз не входят.
 
 ## Запуск
 
