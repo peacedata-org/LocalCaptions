@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.localcaptions.core.retainedProfiles
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
 import org.localcaptions.core.ProfileQuality
@@ -56,7 +57,16 @@ class ContactRepository internal constructor(internal val database: ContactDatab
         database.withTransaction { profiles.forEach { insertProtectedProfile(it) } }
     }
 
-    internal suspend fun insertProtectedProfile(profile: VoiceProfile) {
+    internal suspend fun insertProtectedProfile(profile: VoiceProfile): String? {
+        val existing = dao.allProfiles().map(::decode)
+        val retained = retainedProfiles(existing, profile)
+        val ids = retained.mapTo(hashSetOf()) { it.id }
+        existing.filter { it.contactId == profile.contactId && it.id !in ids }.forEach { dao.deleteProfile(it.id) }
+        retained.filter { p -> existing.none { it.id == p.id } }.forEach { writeProfile(it) }
+        return profile.id.takeIf { it in ids }
+    }
+
+    private suspend fun writeProfile(profile: VoiceProfile) {
         require(profile.quality.usable) { "Voice sample is not suitable for enrollment" }
         val embedding = profile.embedding
         require(embedding.size <= MAX_DIMENSIONS)
@@ -83,16 +93,14 @@ class ContactRepository internal constructor(internal val database: ContactDatab
 
     /** Called inside the history binding transaction. Keep its sample ID, but reauthenticate the
      * ciphertext because its protection context includes the owner. Never touch other samples. */
-    internal suspend fun moveHistoryProfile(id: String, owner: String) {
-        val row = dao.profile(id) ?: return
-        if (row.contactId == owner) return
-        val source = profileContext(id, row.contactId, row.modelId, row.modelVersion)
-        val target = profileContext(id, owner, row.modelId, row.modelVersion)
-        val clear = cipher.decrypt(row.encryptedEmbedding, source)
-        try {
-            dao.deleteProfile(id)
-            dao.insertProfile(row.copy(contactId = owner, encryptedEmbedding = cipher.encrypt(clear, target)))
-        } finally { clear.fill(0) }
+    internal suspend fun moveHistoryProfile(id: String, owner: String): String? {
+        val row = dao.profile(id) ?: return null
+        if (row.contactId == owner) return id
+        val old = decode(row)
+        dao.deleteProfile(id)
+        val vector = old.embedding
+        return try { insertProtectedProfile(VoiceProfile(id, owner, old.modelId, old.modelVersion, vector, old.quality, old.createdAt)) }
+        finally { vector.fill(0f) }
     }
 
     private fun decode(row: ProfileEntity): VoiceProfile {
