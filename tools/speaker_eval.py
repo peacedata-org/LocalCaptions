@@ -99,12 +99,14 @@ def prepare():
     download(RELEASE + 'sherpa-onnx-native-lib-linux-x64-2.0.3.jar', 'sherpa-native.jar')
 
 
-def serve_nemotron(server, timing):
+def serve_nemotron(server, timing, int8):
     """Execute graph calls from the JVM HostEngine with the production FP32 low_latency graphs."""
     import numpy as np
     from ai_edge_litert.interpreter import Interpreter
-    models = [Interpreter(model_path=str(ROOT / 'app/src/main/assets/models/nemotron' / name), num_threads=4)
-              for name in ('nemotron3_diar_frontend.tflite', 'nemotron3_diar_encoder_low_latency_fp16.tflite')]
+    directory = ROOT / 'app/src/main/assets/models' / ('nemotron-int8' if int8 else 'nemotron')
+    names = ('feature_stacker.tflite', 'encoder_head.tflite') if int8 else (
+        'nemotron3_diar_frontend.tflite', 'nemotron3_diar_encoder_low_latency_fp16.tflite')
+    models = [Interpreter(model_path=str(directory / name), num_threads=4) for name in names]
     for model in models:
         model.allocate_tensors()
     frontend, encoder = (model.get_signature_runner() for model in models)
@@ -114,11 +116,12 @@ def serve_nemotron(server, timing):
             return np.frombuffer(source.read(int(np.prod(shape)) * 4), dtype='>f4').astype(np.float32).reshape(shape)
         while (operation := source.read(1)) not in (b'', b'\0'):
             if operation == b'\1':
-                inputs = (frontend, dict(mel=read((1, 104, 128))))
+                inputs = (frontend, {'args_0' if int8 else 'mel': read((1, 104, 128))})
             else:
                 packed, bias = read((1, 541, 512)), read((1, 1, 1, 541))
-                cos, sin = (read((1, 541, 64))[:, None] for _ in range(2))
-                inputs = (encoder, dict(packed_embeds=packed, attn_bias=bias, rope_cos=cos, rope_sin=sin))
+                cos, sin = (read((1, 541, 64)) for _ in range(2))
+                inputs = (encoder, dict(args_0=packed, args_1=bias, args_2=cos, args_3=sin, args_4=bias.reshape(1, 541) == 0)
+                          if int8 else dict(packed_embeds=packed, attn_bias=bias, rope_cos=cos[:, None], rope_sin=sin[:, None]))
             start = time.perf_counter()
             result = inputs[0](**inputs[1])
             timing.append(time.perf_counter() - start)
@@ -146,6 +149,7 @@ if __name__ == '__main__':
     parser.add_argument('--label', default='LITE')
     parser.add_argument('--set', choices=('tuning', 'held-out'), default='tuning')
     parser.add_argument('--model', choices=('campplus', 'redimnet', 'full'), default='campplus')
+    parser.add_argument('--int8', action='store_true', help='Use candidate Nemotron graphs in FULL')
     parser.add_argument('--thresholds', nargs=8, type=float)
     args = parser.parse_args()
     prepare()
@@ -155,7 +159,7 @@ if __name__ == '__main__':
     timing = []
     if args.model == 'full':
         server = socket.create_server(('127.0.0.1', 18743))
-        threading.Thread(target=serve_nemotron, args=(server, timing), daemon=True).start()
+        threading.Thread(target=serve_nemotron, args=(server, timing, args.int8), daemon=True).start()
     run = subprocess.run(['scripts/docker-gradle.sh', ':eval:speakerEval', '-Pkotlin.compiler.execution.strategy=in-process', '-PspeakerArgs=' + config], cwd=ROOT, check=True,
                          text=True, stdout=subprocess.PIPE)
     rows = []
@@ -205,7 +209,7 @@ if __name__ == '__main__':
                                   mean_cpu_ms=sum(w[2] for w in subset)/len(subset))
     summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows) if windows else None,
                           graph_s_per_audio_s=sum(timing) * 1000 / sum(row['audio_ms'] for row in rows) if timing else None)
-    result = dict(label=args.label, dataset=args.set, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+    result = dict(label=args.label, int8=args.int8, dataset=args.set, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                   summary=summary, rows=rows, turns=turns, baseline=baseline,
                   baseline_rows=baseline_rows, baseline_turns=baseline_turns)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
