@@ -94,7 +94,7 @@ internal fun ContactEditor(
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.systemBarsPadding().imePadding()) {
+            Column(Modifier.safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onClose) { Text("Закрыть") }
                     Text(if (contact == null) "Новый контакт" else "Контакт", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -169,7 +169,7 @@ internal fun ConsentDialog(contact: Contact, onDismiss: () -> Unit, onConfirm: (
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
     Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Text(if (enrollment.isProbe) "Проверка голоса новой фразой" else "Голосовой образец", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
                 Text(if (enrollment.recording) "● Идёт запись" else if (enrollment.busy) "Проверяем качество…" else "Запись остановлена",

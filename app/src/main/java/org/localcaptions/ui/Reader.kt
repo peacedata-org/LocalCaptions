@@ -131,8 +131,10 @@ internal fun CaptionReader(
     }
     fun marker(c: UiCaption) = colors[c.speakerId] ?: Color.Transparent
     val close = { scope.launch { drawer.close() }; Unit }
+    // Dialog windows can reveal the status bar without changing the host window's insets.
+    val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
     ModalNavigationDrawer(drawerState = drawer, drawerContent = {
-        ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
+        ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
             ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onHistory, onMicrophone,
                 followTail, onLatest = { followTail = true; close() }, people = {
                     if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) speakers.forEach { c ->
@@ -148,9 +150,7 @@ internal fun CaptionReader(
                 })
         }
     }) {
-        // A modal sheet can reveal system bars in its own window while the reader remains immersive.
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
-            .imePadding().testTag("caption-reader").semantics {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(safeContent).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -279,9 +279,9 @@ private fun ReaderSpeakerPanel(caption: UiCaption, color: Color, contacts: List<
         if (consent && !caption.overlap) actions.onRememberSpeaker(id, contact.id)
         onClose()
     }
-    ModalBottomSheet(onDismissRequest = onClose, modifier = Modifier.testTag("reader-speaker-panel"),
+    ModalBottomSheet(onDismissRequest = onClose, contentWindowInsets = { WindowInsets.safeDrawing }, modifier = Modifier.testTag("reader-speaker-panel"),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
-        Column(Modifier.verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ReaderRow {
                 Badge(caption, color)
                 Column(Modifier.weight(1f)) { Detail(if (caption.bound) "Контакт" else "Новый голос"); Text(caption.label, style = MaterialTheme.typography.headlineSmall) }

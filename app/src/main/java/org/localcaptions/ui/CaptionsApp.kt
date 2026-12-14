@@ -101,13 +101,14 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                 onHistory = { bindingSpeaker = null; screen = 3 },
                 onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark, highlight = highlight, onHighlight = { highlight = it })
             else Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
-                    Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
+                    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
                         TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
                     }
                 },
             ) { inset ->
-                Column(Modifier.fillMaxSize().padding(inset)) {
+                Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
                     state.error?.let { error ->
                         Surface(color = MaterialTheme.colorScheme.errorContainer) {
                             Column(Modifier.fillMaxWidth().heightIn(max = if (compactChrome) 100.dp else 200.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {

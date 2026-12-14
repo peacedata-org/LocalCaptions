@@ -139,7 +139,7 @@ internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: ()
         if (input.bluetooth && !state.preferences.bluetoothInputAccepted) confirmation = input
         else { actions.onInput(input.id); onClose() }
     }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ModalBottomSheet(onDismissRequest = onClose, contentWindowInsets = { WindowInsets.safeDrawing }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Микрофон для субтитров", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
