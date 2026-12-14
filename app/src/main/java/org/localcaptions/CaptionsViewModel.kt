@@ -165,11 +165,11 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }.onFailure { logFailure("VM.installBundled", it); update { it.copy(error = "Не удалось подготовить модели. Проверьте свободное место и переустановите пакет моделей.") } }
             refreshModels()
             refreshInputs()
-            update { it.copy(busy = false, loading = null, status = "Готово к разговору · всё на телефоне") }
+            update { it.copy(busy = false, loading = if (it.error == null) LoadStage.STARTING else null, status = "Готово к разговору · всё на телефоне") }
         }
     }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
-    fun showError(message: String) = update { it.copy(error = message) }
+    fun showError(message: String) = update { it.copy(error = message, loading = it.loading?.takeUnless { stage -> stage == LoadStage.STARTING }) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
         onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },

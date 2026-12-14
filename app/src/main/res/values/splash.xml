@@ -1,0 +1,10 @@
+<resources>
+    <color name="launch_surface">#F0EFEC</color>
+    <style name="Theme.LocalCaptions.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/launch_surface</item>
+        <item name="windowSplashScreenIconBackgroundColor">#F0EFEC</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/loading_quotes</item>
+        <item name="windowSplashScreenAnimationDuration">960</item>
+        <item name="postSplashScreenTheme">@style/Theme.LocalCaptions</item>
+    </style>
+</resources>

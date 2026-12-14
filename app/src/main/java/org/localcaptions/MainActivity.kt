@@ -9,6 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.*
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import org.localcaptions.ui.ModelLoading
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.view.WindowCompat
 import org.localcaptions.core.ThemeMode
@@ -37,7 +39,10 @@ class MainActivity : ComponentActivity() {
         if (granted) pending?.invoke() else model.showError("Без разрешения на микрофон субтитры не смогут услышать речь. Разрешение запрашивается только для записи.")
     }
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        var firstComposition = false
+        splash.setKeepOnScreenCondition { !firstComposition }
         if (BuildConfig.DEBUG) model.debugInputWav = intent.getStringExtra("debugInputWav")
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
@@ -47,6 +52,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
             }
             SideEffect {
+                firstComposition = true
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
                     isAppearanceLightNavigationBars = !dark
@@ -62,7 +68,10 @@ class MainActivity : ComponentActivity() {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
             }
-            if (!state.preferencesLoaded) return@setContent
+            if (!state.preferencesLoaded) {
+                MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { ModelLoading(null) }
+                return@setContent
+            }
             if (!state.preferences.onboardingComplete && !(BuildConfig.DEBUG && model.debugInputWav != null)) {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { Onboarding(state, actions) }
                 return@setContent
