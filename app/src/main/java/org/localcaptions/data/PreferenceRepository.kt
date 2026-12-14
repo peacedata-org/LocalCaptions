@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -29,7 +30,10 @@ class PreferenceRepository(context: Context) {
     suspend fun update(transform: (AppPreferences) -> AppPreferences) {
         store.edit { values ->
             val next = transform(decode(values))
+            values[ONBOARDED] = next.onboardingComplete
             values[MODE] = next.speakerMode.name
+            values[AUTO_FULL] = next.autoFull
+            values[FULL_RESULTS] = next.fullRealtimeResults
             values[SIZE] = next.textSizeSp.coerceIn(18, 42)
             values[THEME] = next.theme.name
             values[HIDE] = next.hideExcluded
@@ -45,6 +49,7 @@ class PreferenceRepository(context: Context) {
     }
 
     private fun decode(p: Preferences) = AppPreferences(
+        onboardingComplete = p[ONBOARDED] ?: false,
         speakerMode = p[MODE]?.let { runCatching { SpeakerMode.valueOf(it) }.getOrNull() } ?: SpeakerMode.LITE,
         textSizeSp = (p[SIZE] ?: 26).coerceIn(18, 42),
         theme = p[THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
@@ -56,10 +61,15 @@ class PreferenceRepository(context: Context) {
         preferBuiltInInput = p[BUILT_IN] ?: true,
         saveSummaries = p[SUMMARIES] ?: true,
         bluetoothInputAccepted = p[BLUETOOTH] ?: false,
+        autoFull = p[AUTO_FULL] ?: true,
+        fullRealtimeResults = p[FULL_RESULTS] ?: emptySet(),
     )
 
     private companion object {
+        val ONBOARDED = booleanPreferencesKey("onboarding_complete")
         val MODE = stringPreferencesKey("speaker_mode")
+        val AUTO_FULL = booleanPreferencesKey("auto_full")
+        val FULL_RESULTS = stringSetPreferencesKey("full_realtime_results")
         val SIZE = intPreferencesKey("text_size_sp")
         val THEME = stringPreferencesKey("theme")
         val HIDE = booleanPreferencesKey("hide_excluded")

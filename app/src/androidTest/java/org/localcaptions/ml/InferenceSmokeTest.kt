@@ -87,7 +87,7 @@ class InferenceSmokeTest {
         val (_, samples8k) = reference()
         val samples = upsampleFixture(samples8k)
         val started = System.nanoTime()
-        NemotronFullDiarizer(models.directory(modelId), cpuThreads).use { engine ->
+        NemotronFullDiarizer(models.directory(modelId), cpuThreads = cpuThreads).use { engine ->
             engine.start("full-smoke")
             val activities = mutableListOf<org.localcaptions.core.SpeakerActivity>()
             for (start in samples.indices step 1600) {

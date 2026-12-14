@@ -30,6 +30,16 @@ class GigaAmPublicationTest {
             ends("Дата", " ", "0", "9", ".", "1", "2", ".", "2", "0", "2", "6", "."), true))
     }
 
+    @Test fun emissionIntervalsFollowTokensAndMergeSharedFrames() {
+        val text = "Да. как дела?"
+        val boundaries = ends("Да", ".", " как", " де", "ла", "?")
+        val words = GigaAmPublication.emissionWords(text, 0, text.length, boundaries,
+            intArrayOf(0, 1, 1, 4, 5, 6), 100, 100, 380)
+        assertEquals(listOf("Да. как", "дела?"), words.map { it.text })
+        assertEquals(listOf(100L, 260L), words.map { it.startMs })
+        assertEquals(listOf(180L, 380L), words.map { it.endMs })
+    }
+
     @Test fun durationSplitChoosesFirstCompleteWordBoundaryAfterFiveSeconds() {
         assertEquals(11, GigaAmPublication.durationBoundary("Пять секунд новая", 0,
             ends("Пять", " секунд", " новая"), intArrayOf(0, 100, 130), 0, 125))

@@ -1,5 +1,6 @@
 package org.localcaptions.ml
 
+import android.util.Log
 import com.google.ai.edge.litert.Environment
 import java.io.File
 import java.nio.ByteBuffer
@@ -9,7 +10,7 @@ import org.localcaptions.core.SpeakerActivity
 import org.localcaptions.ml.nemotron.LiteRtEngine
 import org.localcaptions.ml.nemotron.MelFrontend
 import org.localcaptions.ml.nemotron.Nemotron3Diarizer
-import org.localcaptions.ml.nemotron.SpeakerCache
+import org.localcaptions.core.fullSpeakerActivity
 import org.localcaptions.ml.nemotron.Step
 
 interface FullDiarizer : AutoCloseable {
@@ -20,17 +21,37 @@ interface FullDiarizer : AutoCloseable {
 
 /**
  * Real eight-speaker streaming Nemotron with AOSC cache + FIFO. Compile and use on one worker thread.
- * FP32 GPU remains the default; cpuThreads > 0 selects the experimental INT8 CPU graphs.
- * Compilation failure throws a clear error for the UI's LITE/text fallback.
+ * Matching Snapdragon builds prefer the FP16 HTP encoder; other devices and fallback use FP32 GPU.
  */
-class NemotronFullDiarizer(private val modelDir: File, cpuThreads: Int = 0) : FullDiarizer {
-    private val environment = Environment.create()
-    private val engine = try {
-        LiteRtEngine(environment, modelDir, precision = LiteRtEngine.Precision.FP32, cpuThreads = cpuThreads)
-    } catch (failure: Throwable) {
-        environment.close()
-        throw IllegalStateException("Nemotron FULL не запустился. Выберите LITE или «Только текст».", failure)
+class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.Hexagon? = null, private val cpuThreads: Int = 0) : FullDiarizer {
+    private fun backend(hexagon: ModelRepository.Hexagon? = null): Pair<Environment, LiteRtEngine> {
+        // No compiler plugin directory: the HTP graph must be the AOT asset, never a JIT compile.
+        val environment = if (hexagon == null) Environment.create()
+            else Environment.create(mapOf(Environment.Option.DispatchLibraryDir to hexagon.libraryDir))
+        try {
+            val engine = LiteRtEngine(environment, modelDir, cpuThreads = cpuThreads, hexagon = hexagon)
+            Log.i("NemotronBackend", "${engine.encoderAccelerator} encoder load ${engine.encoderCompileMs} ms")
+            return environment to engine
+        } catch (failure: Throwable) {
+            environment.close()
+            throw failure
+        }
     }
+
+    private val backend = (hexagon?.let {
+        try { backend(it) }
+        catch (failure: Throwable) {
+            if (failure !is Exception && failure !is LinkageError) throw failure
+            Log.w("NemotronBackend", "HTP initialization failed; trying GPU", failure)
+            null
+        }
+    }) ?: try { backend() }
+    catch (failure: Throwable) {
+        throw IllegalStateException("Nemotron FULL не запустился на GPU. Выберите LITE или «Только текст».", failure)
+    }
+    private val environment = backend.first
+    private val engine = backend.second
+    val encoderAccelerator get() = engine.encoderAccelerator
     private var diarizer: Nemotron3Diarizer? = null
     private var sessionId = ""
     private var epoch = 0
@@ -77,33 +98,8 @@ class NemotronFullDiarizer(private val modelDir: File, cpuThreads: Int = 0) : Fu
     private fun activities(steps: List<Step>): List<SpeakerActivity> = buildList {
         for (step in steps) {
             onPosteriorStep?.invoke(originMs + step.firstFrame * 10L, step.numFrames, step.logits.copyOf())
-            // Split each speaker's run when overlap status changes. Never mark a mixed interval as clean speech.
-            for (speaker in 0 until 8) {
-                var start = -1
-                var previousOverlap = false
-                var minScore = 1f
-                for (frame in 0..step.numFrames) {
-                    val scores = if (frame < step.numFrames) FloatArray(8) {
-                        SpeakerCache.sigmoid(step.logits[frame * 8 + it])
-                    } else FloatArray(8)
-                    val active = frame < step.numFrames && scores[speaker] > 0.5f
-                    val overlap = active && scores.count { it > 0.5f } > 1
-                    if (start >= 0 && (!active || overlap != previousOverlap)) {
-                        add(SpeakerActivity(
-                            sessionSpeakerId = "$sessionId:full:$epoch:${speaker + 1}",
-                            startMs = originMs + (step.firstFrame + start) * 10L,
-                            endMs = originMs + (step.firstFrame + frame) * 10L,
-                            score = minScore, overlap = previousOverlap,
-                        ))
-                        start = -1
-                    }
-                    if (active) {
-                        if (start < 0) { start = frame; minScore = 1f }
-                        previousOverlap = overlap
-                        minScore = minOf(minScore, scores[speaker])
-                    }
-                }
-            }
+            addAll(fullSpeakerActivity(sessionId, epoch, originMs + step.firstFrame * 10L,
+                step.numFrames, step.logits))
         }
     }.sortedWith(compareBy({ it.startMs }, { it.sessionSpeakerId }))
 

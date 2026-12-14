@@ -1,6 +1,9 @@
 package org.localcaptions.ml
 
 import android.content.Context
+import android.content.res.AssetManager
+import android.os.Build
+import org.localcaptions.BuildConfig
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -22,6 +25,35 @@ class ModelRepository(private val context: Context) {
                 })
         }
     }
+
+    class Hexagon(val libraryDir: String, val assets: AssetManager?, val graph: String)
+
+    internal val jitKey: String? get() {
+        val arch = org.localcaptions.core.htpArchitecture(Build.SOC_MODEL) ?: return null
+        if (BuildConfig.HTP_SOC != "universal") return null
+        val model = models.single { it.id == "nemotron" }
+        val sha = model.artifacts.single { it.path.endsWith(org.localcaptions.ml.nemotron.LiteRtEngine.ENCODER) }.sha256
+        return "${model.version}-$sha-${Build.SOC_MODEL}-v$arch-q2.53.0-l2.4.1"
+    }
+
+    internal val npuRoot get() = File(context.noBackupFilesDir, "htp")
+    internal fun prepared(key: String): File? {
+        val dir = File(npuRoot, key)
+        val graph = File(dir, "graph.tflite")
+        val marker = File(dir, "sha256")
+        return try { graph.takeIf { it.isFile && marker.length() == 64L && sha256(it) == marker.readText() } }
+        catch (_: java.io.IOException) { null }
+    }
+
+    val hexagon: Hexagon?
+        get() {
+            val soc = Build.SOC_MODEL.lowercase()
+            if (BuildConfig.HTP_SOC == "universal") return jitKey?.let(::prepared)?.let {
+                Hexagon(context.applicationInfo.nativeLibraryDir, null, it.absolutePath)
+            }
+            if (soc != BuildConfig.HTP_SOC) return null
+            return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
+        }
 
     fun directory(id: String): File {
         require(id in setOf("tone", "campplus", "nemotron", "nemotron-int8", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }

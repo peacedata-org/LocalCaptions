@@ -15,11 +15,12 @@ data class UiCaption(
     val overlap: Boolean = false,
     val uncertain: Boolean = false,
     val timeLabel: String = "",
-    val color: Long = 0xFF276A62,
+    val contactId: String? = null,
     val speakerChange: Boolean = false,
     val startMs: Long = 0,
     val endMs: Long = 0,
     val isSelf: Boolean = false,
+    val voiceDescription: String? = null,
 )
 
 data class UiAudioInput(
@@ -55,6 +56,8 @@ data class UiEnrollment(
 )
 
 data class AppUiState(
+    val preferencesLoaded: Boolean = false,
+    val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
     val preferences: AppPreferences = AppPreferences(),
     val listening: Boolean = false,
     val busy: Boolean = false,
@@ -75,22 +78,29 @@ data class AppUiState(
     val paused: Boolean = false,
     val summaries: List<ConversationSummary> = emptyList(),
     val savingSummary: Boolean = false,
+    val startedAt: Long? = null,
+    val activeMode: SpeakerMode? = null,
 )
 
 /** All persistent changes and audio work belong to the host, never to composables. */
 data class AppActions(
+    val onFinishOnboarding: () -> Unit = {},
     val onStart: () -> Unit = {},
     val onStop: () -> Unit = {},
     val onMode: (SpeakerMode) -> Unit = {},
+    val onAutoFull: (Boolean) -> Unit = {},
     val onTextSize: (Int) -> Unit = {},
     val onTheme: (ThemeMode) -> Unit = {},
     val onHideExcluded: (Boolean) -> Unit = {},
     val onAutomaticRecognition: (Boolean) -> Unit = {},
+    val onPrepareNpu: () -> Unit = {},
+    val onCancelNpu: () -> Unit = {},
     val onKeepScreenOn: (Boolean) -> Unit = {},
     val onInput: (Int?) -> Unit = {},
     val onRefreshInputs: () -> Unit = {},
     val onAsrModel: (String) -> Unit = {},
     val onSaveContact: (Contact) -> Unit = {},
+    val onCreateSpeakerContact: (String, Contact, Boolean) -> Unit = { _, _, _ -> },
     val onDeleteContact: (String) -> Unit = {},
     val onStartEnrollment: (String) -> Unit = {},
     val onStopEnrollment: () -> Unit = {},

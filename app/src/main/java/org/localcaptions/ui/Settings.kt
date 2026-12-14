@@ -12,6 +12,8 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.localcaptions.core.NpuStatus
+import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import kotlin.math.roundToInt
 
@@ -20,6 +22,19 @@ import kotlin.math.roundToInt
 internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone: () -> Unit, onHistory: () -> Unit) {
     var installConsent by remember { mutableStateOf<UiModel?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        when (state.npu.status) {
+            NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
+            NpuStatus.READY -> Text("Нейропроцессор готов")
+            NpuStatus.PREPARING -> {
+                Text("Подготовка нейропроцессора: ${state.npu.elapsedSeconds} с")
+                OutlinedButton(onClick = actions.onCancelNpu) { Text("Отменить подготовку") }
+            }
+            else -> {
+                if (state.npu.status == NpuStatus.ERROR) Text("Не удалось подготовить нейропроцессор")
+                if (state.listening || state.paused) Text("Чтобы начать подготовку, завершите разговор.")
+                Button(onClick = actions.onPrepareNpu, enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null) { Text("Подготовить нейропроцессор") }
+            }
+        }
         Text("Удобно вам", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("Размер субтитров · ${state.preferences.textSizeSp}", style = MaterialTheme.typography.titleMedium)
         Slider(value = state.preferences.textSizeSp.toFloat(), onValueChange = { actions.onTextSize((it / 2f).roundToInt() * 2) },
@@ -40,6 +55,14 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
         ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
         HorizontalDivider()
         Text("Голоса и микрофон", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
+                FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable), modifier = Modifier.heightIn(min = 48.dp))
+            }
+        }
+        ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
+            "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
             "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
         ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
@@ -130,7 +153,7 @@ internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: ()
         if (input.bluetooth && !state.preferences.bluetoothInputAccepted) confirmation = input
         else { actions.onInput(input.id); onClose() }
     }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ModalBottomSheet(onDismissRequest = onClose, contentWindowInsets = { WindowInsets.safeDrawing }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Микрофон для субтитров", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)

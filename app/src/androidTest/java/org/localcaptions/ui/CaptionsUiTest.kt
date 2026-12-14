@@ -54,6 +54,7 @@ class CaptionsUiTest {
         var hidden: Boolean? = null
         compose.setContent { CaptionsApp(AppUiState(), AppActions(onHideExcluded = { hidden = it })) }
         openDrawer()
+        compose.onNodeWithText("Настройки").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Скрывать речь исключённых контактов").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(false, hidden) }
     }
@@ -118,21 +119,24 @@ class CaptionsUiTest {
                 AppActions(onStart = { resumed++ }, onStop = { finished++ }))
         }
         openDrawer()
-        compose.onNodeWithText("Продолжить разговор").performScrollTo().performClick()
+        compose.onNodeWithText("Продолжить").performClick()
         compose.runOnIdle { assertEquals(1, resumed); assertEquals(0, finished) }
         openDrawer()
-        compose.onNodeWithText("Завершить разговор").performScrollTo().performClick()
+        compose.onNodeWithText("Завершить").performClick()
         compose.runOnIdle { assertEquals(1, finished) }
     }
 
-    @Test fun fullModeCanBeSelectedDirectlyFromTheMainScreen() {
+    @Test fun highlightCyclesWithoutSwitchingRecognitionMode() {
         var selected: SpeakerMode? = null
         compose.setContent {
             CaptionsApp(AppUiState(fullModeAvailable = true), AppActions(onMode = { selected = it }))
         }
         openDrawer()
-        compose.onNodeWithText("Знакомые голоса").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Все собеседники").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Подсветка").performScrollTo().performClick()
+        compose.onNodeWithText("Знакомые").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, selected) }
+        compose.onNodeWithText("Настройки").performScrollTo().performClick()
+        compose.onNodeWithText("Все собеседники").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(SpeakerMode.FULL, selected) }
     }
 
@@ -148,7 +152,7 @@ class CaptionsUiTest {
         }
         openDrawer()
         compose.onNodeWithTag("reader-controls-panel").assertIsDisplayed()
-        compose.onNodeWithText("К тексту").performClick()
+        compose.onNodeWithContentDescription("К тексту").performClick()
         compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
         compose.onNodeWithText("Спокойно читаем разговор.").assertIsDisplayed()
     }
@@ -190,8 +194,8 @@ class CaptionsUiTest {
         compose.runOnIdle { state = state.copy(captions = listOf(state.captions.single().copy(text = "Новая реплика продолжает появляться."))) }
         compose.onNodeWithText("Новая реплика продолжает появляться.").assertExists()
         capturePublicFixture("reader-speaker-panel-live-update.png")
-        compose.onNodeWithText("Назвать в этом разговоре").performTextInput("Друг")
-        compose.onNodeWithText("Сохранить").performClick()
+        compose.onNodeWithText("Новый контакт").performTextInput("Друг")
+        compose.onNodeWithText("Создать").performClick()
         compose.onNodeWithTag("reader-speaker-panel").assertDoesNotExist()
     }
 
@@ -219,10 +223,10 @@ class CaptionsUiTest {
         var paused = 0
         compose.setContent { CaptionsApp(AppUiState(listening = true, busy = true), AppActions(onStop = { ended++ }, onPause = { paused++ })) }
         openDrawer()
-        compose.onNodeWithText("Приостановить").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Пауза").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, paused) }
         openDrawer()
-        compose.onNodeWithText("Завершить разговор").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Завершить").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, ended) }
     }
 

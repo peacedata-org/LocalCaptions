@@ -41,6 +41,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private var probeEvaluator: VoiceProbe? = null
     private var stopping = false
     private var activeSession: String? = null
+    @Volatile private var realtimeModelKey = ""
+    private fun realtimeKey(asr: String) = android.os.Build.FINGERPRINT + ":" + asr + ":" +
+        models.models.filter { it.id in setOf(if (asr == "t-one") "tone" else asr, "nemotron", "campplus", "silero") }
+            .joinToString(":") { "${it.id}/${it.version}" }
     @Volatile private var lastCapturedSample = 0L
     private var pauseAtMs = 0L
     @Volatile private var screenVisible = false
@@ -51,7 +55,37 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             update { it.copy(error = "Телефон нагрелся. Остановите разговор или выберите экономный режим. Выбранные настройки не менялись.") }
         }
     }
+    private var preparation: Job? = null
+    private fun npu(status: NpuStatus, seconds: Long = 0) = update { it.copy(npu = NpuPreparation(status, seconds)) }
+
+    fun prepareNpu() {
+        if (preparation?.isActive == true || state.value.npu.status !in setOf(NpuStatus.NOT_READY, NpuStatus.ERROR)) return
+        preparation = viewModelScope.launch { operations.withLock {
+            val key = models.jitKey ?: return@withLock
+            if (state.value.let { it.listening || it.paused || it.busy || it.enrollment != null }) return@withLock
+            val start = android.os.SystemClock.elapsedRealtime()
+            npu(NpuStatus.PREPARING)
+            val timer = launch { while (isActive) { delay(1000); npu(NpuStatus.PREPARING, (android.os.SystemClock.elapsedRealtime() - start) / 1000) } }
+            try {
+                getApplication<Application>().compileNpu(models, key)
+                npu(NpuStatus.READY)
+            } catch (e: CancellationException) { npu(NpuStatus.NOT_READY); throw e }
+              catch (e: Exception) { npu(NpuStatus.ERROR) }
+            finally { timer.cancel() }
+        } }
+    }
+    fun cancelNpu() { preparation?.cancel() }
+
     init {
+        val npuProbe = viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                models.jitKey?.let { key ->
+                    models.npuRoot.listFiles()?.filter { it.name != key }?.forEach { it.deleteRecursively() }
+                    if (models.prepared(key) == null) NpuStatus.NOT_READY else NpuStatus.READY
+                } ?: NpuStatus.UNSUPPORTED
+            }
+            npu(status)
+        }
         capture.onDevices = ::refreshInputs
         capture.onRoute = { name ->
             val previous = state.value.actualInput
@@ -71,7 +105,14 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
         }
         pipeline.onError = { message -> update { it.copy(error = message) } }
-        pipeline.onModeChanged = { mode -> preference { it.copy(speakerMode = mode) } }
+        pipeline.onModeChanged = { mode ->
+            update { it.copy(activeMode = mode) }
+            preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
+        }
+        pipeline.onFullRealtime = { healthy ->
+            val key = realtimeModelKey
+            preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
+        }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
         pipeline.onMetrics = { metrics -> update { it.copy(diagnosticSummary = metrics + " · thermal: ${power.currentThermalStatus}") } }
         val changes = Channel<Unit>(Channel.CONFLATED)
@@ -84,12 +125,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         }
         power.addThermalStatusListener(app.mainExecutor, thermalListener)
         viewModelScope.launch {
+            npuProbe.join()
             settings.preferences.collect { prefs ->
                 summaryPreferenceEnabled = prefs.saveSummaries
                 setSummaryEnabled(prefs.saveSummaries)
                 // Persisted Android device IDs may change after reconnect/reboot. Revalidate each launch.
                 val actualPrefs = if (prefs.preferBuiltInInput) prefs.copy(preferredInputId = capture.builtInId()) else prefs
-                update { it.copy(preferences = actualPrefs) }
+                update { it.copy(preferences = actualPrefs, preferencesLoaded = true) }
                 pipeline.updatePreferences(actualPrefs)
             }
         }
@@ -123,10 +165,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },
         onPause = { manuallyPaused = true; pause(null) },
         onMode = ::mode,
+        onAutoFull = { enabled -> preference { it.copy(autoFull = enabled) } },
         onTextSize = { size -> preference { it.copy(textSizeSp = size) } },
         onTheme = { theme -> preference { it.copy(theme = theme) } },
         onHideExcluded = { enabled -> preference { it.copy(hideExcluded = enabled) } },
         onAutomaticRecognition = { enabled -> preference { it.copy(automaticRecognition = enabled) } },
+        onFinishOnboarding = { preference { it.copy(onboardingComplete = true) } },
+        onPrepareNpu = ::prepareNpu, onCancelNpu = ::cancelNpu,
         onKeepScreenOn = { enabled -> preference { it.copy(keepScreenOn = enabled) } },
         onSaveSummaries = { enabled ->
             // Destroy the volatile text immediately when disabled, without waiting for DataStore IO.
@@ -146,6 +191,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { repository.upsert(contact.copy(updatedAt = System.currentTimeMillis())) }
                 .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
+        onCreateSpeakerContact = { speaker, contact, remember -> viewModelScope.launch {
+            runCatching {
+                repository.upsert(contact)
+                bindSpeaker(speaker, contact.id)
+                if (remember) rememberSpeaker(speaker, contact.id)
+            }.onFailure { logFailure("VM.createSpeakerContact", it); showError("Не удалось назначить новый контакт") }
+        } },
         onDeleteContact = { id -> viewModelScope.launch { operations.withLock {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
             runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
@@ -155,7 +207,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onSaveEnrollment = ::saveEnrollment,
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
-        onBindSpeaker = { speaker, contact -> summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact) },
+        onBindSpeaker = ::bindSpeaker,
         onRememberSpeaker = { speaker, contact -> rememberSpeaker(speaker, contact) },
         onUndoBinding = { summaryBuffer.undoBinding(); pipeline.undo() },
         onInstallModel = { _ -> installModels() },
@@ -194,6 +246,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         if (!models.isInstalled(catalogId)) { showError("Сначала установите и проверьте выбранную модель распознавания"); return@withLock }
         settings.update { it.copy(asrModel = id) }
     } } }
+    private fun bindSpeaker(speaker: String, contact: String?) {
+        summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact)
+    }
     private fun refreshCaptions() {
         recordSummaryCaptions()
         val byId = contacts.associateBy { it.id }
@@ -207,17 +262,11 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 else -> contact?.name ?: caption.speakerId?.let(pipeline::speakerName) ?: "Голос не определён"
             }
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
-                "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contact?.color ?: anonymousSpeakerColor(caption.speakerId),
-                speakerChange = speakerChange, startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
+                "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
+                speakerChange = speakerChange, startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true,
+                voiceDescription = caption.speakerId?.let(pipeline::voiceDescription))
         }
         update { it.copy(captions = captions, canUndoBinding = pipeline.store.canUndo) }
-    }
-    private fun anonymousSpeakerColor(speakerId: String?): Long {
-        if (speakerId == null) return 0xFF68736D
-        val colors = longArrayOf(0xFF276A62, 0xFF3769A5, 0xFF98602A, 0xFF81569F,
-            0xFF9C4F70, 0xFF557534, 0xFF247985, 0xFF8C6348)
-        val number = speakerId.substringAfterLast(':').toIntOrNull() ?: speakerId.hashCode()
-        return colors[Math.floorMod(number - 1, colors.size)]
     }
     private fun recordSummaryCaptions() = synchronized(summaryBuffer) {
         summaryBuffer.record(pipeline.store.summarySnapshot(), pipeline::speakerName)
@@ -233,7 +282,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val chosenAsr = state.value.preferences.asrModel
             check(models.isInstalled(if (chosenAsr == "gigaam-v4") "gigaam-v4" else "tone")) { "Выбранная модель распознавания не установлена" }
-            val mode = state.value.preferences.speakerMode
+            val key = realtimeKey(chosenAsr)
+            val mode = state.value.preferences.startMode(key, state.value.fullModeAvailable)
             val session: String
             val startSample: Long
             val resuming = state.value.paused && activeSession != null
@@ -243,7 +293,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 summaryBuffer.clear()
                 conversationStartedAt = null
+                realtimeModelKey = key
                 session = pipeline.start(mode)
+                update { it.copy(activeMode = pipeline.effectiveMode) }
                 activeSession = session
                 lastCapturedSample = 0
                 startSample = 0
@@ -262,7 +314,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 summaryBuffer.begin(summaryPreferenceEnabled)
                 recordSummaryCaptions()
             }
-            update { it.copy(listening = true, paused = false, busy = false, status = "Идёт разговор · обработка на телефоне") }
+            update { it.copy(listening = true, paused = false, busy = false, startedAt = conversationStartedAt, status = "Идёт разговор") }
         } catch (failure: Exception) { logFailure("VM.start", failure);
             withContext(Dispatchers.IO) { capture.stop() }
             if (!state.value.paused) {
@@ -333,7 +385,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun mode(mode: SpeakerMode) { viewModelScope.launch { operations.withLock {
         if (state.value.enrollment != null) { showError("Сначала завершите запись голосового образца"); return@withLock }
-        val old = state.value.preferences.speakerMode
+        val old = if (state.value.listening || state.value.paused) pipeline.effectiveMode else state.value.preferences.speakerMode
         if (old == mode) return@withLock
         update { it.copy(busy = true, status = "Переключение режима…") }
         try {

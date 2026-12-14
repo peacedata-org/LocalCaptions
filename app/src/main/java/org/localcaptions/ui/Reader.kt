@@ -3,7 +3,7 @@ package org.localcaptions.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.view.WindowInsets
+import android.view.WindowInsets as PlatformInsets
 import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -15,8 +15,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -36,12 +34,36 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.localcaptions.core.Contact
-import org.localcaptions.core.ContactType
+import androidx.compose.ui.res.painterResource
+import org.localcaptions.R
 import org.localcaptions.core.SpeakerMode
 
-private val lightMarkers = listOf(0xFFFFD9C4, 0xFFCFE2FF, 0xFFD6EFCF, 0xFFE6D8FF, 0xFFFFD1E5, 0xFFFFEBAA, 0xFFBFEDE9, 0xFFE8D8C4).map { Color(it) }
-private val darkMarkers = listOf(0xFF5A2E1A, 0xFF1B3A66, 0xFF24452A, 0xFF41296A, 0xFF622B48, 0xFF51471A, 0xFF17494A, 0xFF514032).map { Color(it) }
-private val speakerDots = listOf(0xFFB96A35, 0xFF4076B8, 0xFF51864A, 0xFF865CB9, 0xFFB95783, 0xFF987D25, 0xFF388780, 0xFF987451).map { Color(it) }
+// Alternate lighter and deeper markers so adjacent voices remain distinct in grayscale.
+private val lightMarkers = listOf(0xFF83B4DA, 0xFFF2D18C, 0xFF9BA7CA, 0xFFBFE2BC, 0xFFD49784, 0xFFF0CCD9).map { Color(it) }
+private val darkMarkers = listOf(0xFF244562, 0xFF816239, 0xFF44375E, 0xFF496D58, 0xFF593733, 0xFF80596B).map { Color(it) }
+
+private val UiCaption.bound get() = contactId != null && !uncertain
+private val UiCaption.label get() = when {
+    isSelf -> "Я"
+    uncertain -> voiceDescription?.let { "$it (?)" } ?: "Голос не определён"
+    else -> speakerName
+}
+
+@Composable
+internal fun Glyph(resource: Int, description: String? = null) =
+    Icon(painterResource(resource), description, Modifier.size(20.dp))
+
+@Composable
+private fun Badge(caption: UiCaption, color: Color) {
+    Box(Modifier.size(32.dp).background(if (caption.isSelf) Color.Transparent else color,
+        if (caption.bound) CircleShape else MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+        when {
+            caption.isSelf -> Glyph(R.drawable.reader_self)
+            caption.bound -> Text(caption.label.take(1), fontWeight = FontWeight.SemiBold)
+            else -> Glyph(R.drawable.reader_wave)
+        }
+    }
+}
 
 private tailrec fun Context.readerActivity(): Activity? = when (this) {
     is Activity -> this
@@ -57,22 +79,22 @@ internal fun ReaderImmersion(enabled: Boolean) {
         val previousBehavior = controller?.systemBarsBehavior
         if (enabled) {
             controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsets.Type.systemBars())
-        } else controller?.show(WindowInsets.Type.systemBars())
+            controller?.hide(PlatformInsets.Type.systemBars())
+        } else controller?.show(PlatformInsets.Type.systemBars())
         onDispose {
-            controller?.show(WindowInsets.Type.systemBars())
+            controller?.show(PlatformInsets.Type.systemBars())
             previousBehavior?.let { controller?.systemBarsBehavior = it }
         }
     }
 }
 
-/** Reader has no persistent chrome. Panels are siblings of the list, so they cannot cover its text. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CaptionReader(
-    state: AppUiState, actions: AppActions, names: MutableMap<String, String>, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
-    onCloseSpeaker: () -> Unit, onCreateContact: (UiCaption) -> Unit,
+    state: AppUiState, actions: AppActions, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
+    onCloseSpeaker: () -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
-    dark: Boolean,
+    dark: Boolean, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit,
 ) {
     val list = rememberScrollState()
     val scope = rememberCoroutineScope()
@@ -99,158 +121,191 @@ internal fun CaptionReader(
         if (followTail && state.captions.isNotEmpty()) list.scrollTo(list.maxValue)
     }
 
-    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
-        ModalDrawerSheet {
-            ReaderControlsPanel(state, actions, Modifier.fillMaxHeight(),
-                onClose = { scope.launch { drawer.close() } }, onSettings = onSettings, onContacts = onContacts, onHistory = onHistory, onMicrophone = onMicrophone,
-                followTail = followTail, onLatest = { followTail = true; scope.launch { list.scrollTo(list.maxValue) } })
-        }
-    }) {
-    Box(Modifier.fillMaxSize().imePadding().testTag("caption-reader").semantics {
-        contentDescription = "Лента субтитров"
-        customActions = accessibilityActions
-    }) {
-        Column(Modifier.fillMaxSize()) {
-        val speakers = state.captions.asReversed().filter { it.speakerId != null }.distinctBy { it.speakerId }.asReversed()
+    val speakers = remember(state.captions) { state.captions.filter { it.speakerId != null }.associateBy { it.speakerId }.values.toList() }
+    val colors = remember(speakers, state.contacts, dark) {
         val palette = if (dark) darkMarkers else lightMarkers
-        val markers = remember { mutableMapOf<String, Int>() }
-        fun markerIndex(id: String): Int = markers.getOrPut(id) { markers.size % palette.size }
-        fun marker(id: String): Color = palette[markerIndex(id)]
-        if (state.captions.isEmpty()) markers.clear()
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = openControls, modifier = Modifier.testTag("reader-menu").semantics { contentDescription = "Открыть управление разговором" }) { Text("⚙") }
-            if (state.error != null) {
-                Text(state.error, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error,
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            } else if (speakers.any { !it.isSelf }) {
-            Text("${speakers.count { !it.isSelf }} · ", style = MaterialTheme.typography.labelMedium)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                speakers.forEach { caption ->
-                    Row(Modifier.clickable { onSpeaker(caption) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val dot = if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant
-                            else speakerDots[markerIndex(requireNotNull(caption.speakerId))]
-                        Box(Modifier.size(9.dp).background(dot, CircleShape))
-                        Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+        val voices = speakers.filterNot { it.isSelf }
+        val first = voices.firstOrNull()
+        val offset = if (first?.bound == true && state.contacts.any { it.id == first.contactId && it.color == 0xFF704D39 }) 1 else 0
+        voices.mapIndexed { i, c -> c.speakerId to palette[(i + offset) % palette.size] }.toMap()
+    }
+    fun marker(c: UiCaption) = colors[c.speakerId] ?: Color.Transparent
+    val close = { scope.launch { drawer.close() }; Unit }
+    // Dialog windows can reveal the status bar without changing the host window's insets.
+    val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
+    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+        ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
+            ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onHistory, onMicrophone,
+                followTail, onLatest = { followTail = true; close() }, people = {
+                    if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) speakers.forEach { c ->
+                        ReaderRow(onClick = { close(); onSpeaker(c) }) {
+                            Badge(c, marker(c))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.label, fontStyle = if (c.isSelf) FontStyle.Italic else null)
+                                if (!c.isSelf) Detail(if (c.bound) "Контакт" else "Новый голос")
+                            }
+                            if (!c.bound && !c.isSelf) SuggestionChip(onClick = { close(); onSpeaker(c) }, label = { Text("Назвать") })
+                        }
+                    }
+                })
+        }
+    }) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(safeContent).testTag("caption-reader").semantics {
+            contentDescription = "Лента субтитров"; customActions = accessibilityActions
+        }) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(openControls, Modifier.size(48.dp).testTag("reader-menu")) { Glyph(R.drawable.reader_menu, "Открыть управление разговором") }
+                if (state.error != null) Text(state.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
+                else Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    speakers.forEach { c ->
+                        Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
+                                color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+                        }
                     }
                 }
             }
+            HorizontalDivider()
+            val foreground = MaterialTheme.colorScheme.onSurface
+            val gray = MaterialTheme.colorScheme.onSurfaceVariant
+            val transcript = buildAnnotatedString {
+                state.captions.forEachIndexed { index, caption ->
+                    if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
+                    pushStringAnnotation("caption", caption.id)
+                    withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
+                        background = if (!caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
+                    pop()
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
+            ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
+                .semantics { customActions = accessibilityActions },
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
+                onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
+                    state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
+                } })
             }
         }
-        val foreground = MaterialTheme.colorScheme.onSurface
-        val gray = MaterialTheme.colorScheme.onSurfaceVariant
-        val transcript = buildAnnotatedString {
-            state.captions.forEachIndexed { index, caption ->
-                if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
-                pushStringAnnotation("caption", caption.id)
-                withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
-                    background = if (caption.isSelf) Color.Transparent else caption.speakerId?.let(::marker) ?: Color.Transparent)) { append(caption.text) }
-                pop()
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
-        ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
-            .semantics { customActions = accessibilityActions },
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
-            onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
-                state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
-            } })
-        }
-        if (speaker != null) ReaderSpeakerPanel(speaker, state.contacts, actions, onCloseSpeaker,
-                onName = { name -> speaker.speakerId?.let { if (name.isBlank()) names.remove(it) else names[it] = name } }, onCreate = { onCreateContact(speaker) })
-        }
     }
-    }
+    if (speaker != null) ReaderSpeakerPanel(speaker, marker(speaker), state.contacts, actions, onCloseSpeaker)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReaderControlsPanel(
-    state: AppUiState, actions: AppActions, modifier: Modifier, onClose: () -> Unit,
+private fun Detail(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+internal fun CaptionSizeControls(size: Int, onSize: (Int) -> Unit) {
+    IconButton({ onSize((size - 2).coerceAtLeast(18)) }, enabled = size > 18,
+        modifier = Modifier.semantics { contentDescription = "Уменьшить размер субтитров" }) { Text("А−") }
+    Text(size.toString())
+    IconButton({ onSize((size + 2).coerceAtMost(42)) }, enabled = size < 42,
+        modifier = Modifier.semantics { contentDescription = "Увеличить размер субтитров" }) { Text("А+") }
+}
+
+@Composable
+private fun Group(content: @Composable ColumnScope.() -> Unit) {
+    Surface(shape = MaterialTheme.shapes.large) { Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), content = content) }
+}
+
+@Composable
+private fun ReaderRow(onClick: (() -> Unit)? = null, content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)).heightIn(min = 52.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable
+private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit, onClose: () -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
-    followTail: Boolean, onLatest: () -> Unit,
-) {
-    Surface(modifier.fillMaxWidth().testTag("reader-controls-panel"), tonalElevation = 6.dp, shadowElevation = 6.dp) {
-        Column {
-            PanelHeading("Управление", onClose)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(state.status, style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { if (!state.listening) actions.onStart() else actions.onPause(); onClose() },
-                        enabled = state.listening || !state.busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text(if (state.paused) "Продолжить разговор" else if (state.listening) "Приостановить" else "Начать разговор")
-                    }
-                    OutlinedButton(onClick = { actions.onStop(); onClose() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Завершить разговор") }
+    followTail: Boolean, onLatest: () -> Unit, people: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().testTag("reader-controls-panel").padding(12.dp)) {
+        ReaderRow {
+            Column(Modifier.weight(1f)) {
+                Text("Собеседники", style = MaterialTheme.typography.headlineSmall)
+                val start = state.startedAt.takeIf { state.listening || state.paused }
+                val seconds by produceState(0L, start) {
+                    if (start != null) while (true) { value = ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0); kotlinx.coroutines.delay(1000) }
                 }
-                if (!followTail) OutlinedButton(onClick = onLatest, modifier = Modifier.fillMaxWidth()) { Text("К новым репликам") }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Текст ${state.preferences.textSizeSp}", Modifier.weight(1f))
-                    OutlinedButton(onClick = { actions.onTextSize((state.preferences.textSizeSp - 2).coerceAtLeast(18)) }, enabled = state.preferences.textSizeSp > 18,
-                        modifier = Modifier.semantics { contentDescription = "Уменьшить размер субтитров" }) { Text("A−") }
-                    OutlinedButton(onClick = { actions.onTextSize((state.preferences.textSizeSp + 2).coerceAtMost(42)) }, enabled = state.preferences.textSizeSp < 42,
-                        modifier = Modifier.semantics { contentDescription = "Увеличить размер субтитров" }) { Text("A+") }
+                Detail(state.status + if (start == null) "" else " · %02d:%02d".format(seconds / 60, seconds % 60))
+            }
+            IconButton(onClose) { Glyph(R.drawable.reader_close, "К тексту") }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Group(people)
+            Detail("Разговор")
+            Group {
+                val modes = listOf(SpeakerMode.FULL, SpeakerMode.LITE, SpeakerMode.TEXT_ONLY)
+                ReaderRow({ onHighlight(modes[(modes.indexOf(highlight) + 1) % modes.size]) }) {
+                    Glyph(R.drawable.reader_marker); Text("Подсветка", Modifier.weight(1f))
+                    Detail(when (highlight) { SpeakerMode.FULL -> "Все"; SpeakerMode.LITE -> "Знакомые"; SpeakerMode.TEXT_ONLY -> "Без цвета" }); Glyph(R.drawable.reader_cycle)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-                        FilterChip(selected = state.preferences.speakerMode == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
-                            enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable), modifier = Modifier.heightIn(min = 48.dp))
-                    }
+                HorizontalDivider()
+                ReaderRow {
+                    Glyph(R.drawable.reader_type); Text("Размер текста", Modifier.weight(1f))
+                    CaptionSizeControls(state.preferences.textSizeSp, actions.onTextSize)
                 }
-                ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded)
-                if (state.canUndoBinding) OutlinedButton(onClick = actions.onUndoBinding, modifier = Modifier.fillMaxWidth()) { Text("Отменить последнее назначение имени") }
-                OutlinedButton(onClick = onMicrophone, modifier = Modifier.fillMaxWidth()) { Text("Микрофон: ${state.actualInput}") }
-                OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text("Настройки") }
-                OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("История") }
-                OutlinedButton(onClick = onContacts, modifier = Modifier.fillMaxWidth()) { Text("Контакты") }
+                HorizontalDivider()
+                ReaderRow(onMicrophone) { Glyph(R.drawable.reader_mic); Text("Микрофон"); Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(state.actualInput) }; Glyph(R.drawable.reader_right) }
+            }
+            Group {
+                listOf(Triple("История", R.drawable.reader_history, onHistory), Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->
+                    if (index > 0) HorizontalDivider()
+                    ReaderRow(navigate) { Glyph(icon); Text(title, Modifier.weight(1f)); Glyph(R.drawable.reader_right) }
+                }
+            }
+            if (!followTail) TextButton(onClick = onLatest) { Text("К новым репликам") }
+            if (state.canUndoBinding) TextButton(onClick = actions.onUndoBinding) { Text("Отменить последнее назначение имени") }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val button = Modifier.weight(1f).heightIn(min = 50.dp)
+            FilledTonalButton({ if (state.listening) actions.onPause() else actions.onStart(); onClose() }, button,
+                enabled = state.listening || !state.busy, colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(6.dp)) {
+                Glyph(if (state.listening) R.drawable.reader_pause else R.drawable.reader_play)
+                Text(if (state.paused) "Продолжить" else if (state.listening) "Пауза" else "Начать")
+            }
+            if (state.listening || state.paused) Button({ actions.onStop(); onClose() }, button, shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(6.dp)) {
+                Glyph(R.drawable.reader_stop); Text("Завершить")
             }
         }
-    }
-}
-
-@Composable
-private fun PanelHeading(title: String, onClose: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        TextButton(onClick = onClose) { Text("К тексту") }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderSpeakerPanel(
-    caption: UiCaption, contacts: List<Contact>, actions: AppActions, onClose: () -> Unit,
-    onName: (String) -> Unit, onCreate: () -> Unit,
-) {
+private fun ReaderSpeakerPanel(caption: UiCaption, color: Color, contacts: List<Contact>, actions: AppActions, onClose: () -> Unit) {
     var name by rememberSaveable(caption.speakerId) { mutableStateOf("") }
     var consent by rememberSaveable(caption.speakerId) { mutableStateOf(false) }
-    var selected by rememberSaveable(caption.speakerId) { mutableStateOf<String?>(null) }
-    ModalBottomSheet(onDismissRequest = onClose, modifier = Modifier.testTag("reader-speaker-panel")) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(caption.speakerName, style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(name, { name = it; selected = null }, label = { Text("Назвать в этом разговоре") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
-                items(contacts, key = { it.id }) { contact ->
-                    Row(Modifier.fillMaxWidth().clickable { selected = contact.id; name = contact.name }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected == contact.id, onClick = { selected = contact.id; name = contact.name })
-                        Text(contact.name)
+    fun bind(contact: Contact) {
+        val id = caption.speakerId ?: return
+        actions.onBindSpeaker(id, contact.id)
+        if (consent && !caption.overlap) actions.onRememberSpeaker(id, contact.id)
+        onClose()
+    }
+    ModalBottomSheet(onDismissRequest = onClose, contentWindowInsets = { WindowInsets.safeDrawing }, modifier = Modifier.testTag("reader-speaker-panel"),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ReaderRow {
+                Badge(caption, color)
+                Column(Modifier.weight(1f)) { Detail(if (caption.bound) "Контакт" else "Новый голос"); Text(caption.label, style = MaterialTheme.typography.headlineSmall) }
+                IconButton(onClose) { Glyph(R.drawable.reader_close, "К тексту") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(name, { name = it.take(120) }, label = { Text("Новый контакт") }, placeholder = { Text("Введите имя") }, singleLine = true, modifier = Modifier.weight(1f))
+                Button({ caption.speakerId?.let { actions.onCreateSpeakerContact(it, Contact(name = name.trim()), consent && !caption.overlap) }; onClose() }, enabled = name.isNotBlank()) { Text("Создать") }
+            }
+            if (!caption.overlap) ReaderRow { Checkbox(consent, { consent = it }); Detail("Запомнить голос · только с согласия человека") }
+            if (contacts.isNotEmpty()) {
+                Text("Или привязать к контакту", style = MaterialTheme.typography.titleSmall)
+                Group { contacts.forEachIndexed { index, contact ->
+                    if (index > 0) HorizontalDivider()
+                    ReaderRow({ bind(contact) }) {
+                        Box(Modifier.size(32.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) { Text(contact.name.take(1)) }
+                        Text(contact.name, Modifier.weight(1f)); Glyph(R.drawable.reader_right)
                     }
-                }
+                } }
             }
-            TextButton(onClick = onCreate) { Text("+ Новый контакт") }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(consent, { consent = it }, enabled = selected != null && !caption.overlap)
-                Text("Запомнить голос · только с согласия человека")
-            }
-            Button(onClick = {
-                caption.speakerId?.let { id ->
-                    actions.onBindSpeaker(id, selected)
-                    onName(if (selected == null) name.trim() else "")
-                    if (consent && !caption.overlap) selected?.let { actions.onRememberSpeaker(id, it) }
-                }
-                onClose()
-            }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Сохранить") }
         }
     }
 }

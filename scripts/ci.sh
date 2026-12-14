@@ -25,7 +25,7 @@ sync_models() {
 check() {
   sync_models
   step "Model artifacts (SHA-256)"
-  python3 tools/provision_models.py >/dev/null && echo ok
+  python3 tools/provision_models.py >/dev/null
   step "Unit tests, lint, APKs (Docker)"
   scripts/docker-gradle.sh :core:test :asr:test :eval:classes :app:testDebugUnitTest :app:lintDebug \
     :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2

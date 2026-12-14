@@ -1,5 +1,6 @@
 package org.localcaptions.ml.nemotron
 
+import org.localcaptions.ml.ModelRepository
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -7,10 +8,13 @@ import com.google.ai.edge.litert.TensorBuffer
 import java.io.File
 
 /**
- * Two Nemotron-3-Diarization graphs on LiteRT CompiledModel. By default graph A runs on GPU with FP32 and graph B
- * with the chosen [Precision]; no automatic CPU fallback. Positive [cpuThreads] selects the experimental low-latency
- * INT8 re-export on XNNPACK CPU, with a boolean validity mask in addition to the attention bias.
- * One [Environment] serves both. Every call is write -> run -> readFloat (the readback is the sync point).
+ * The two Nemotron-3-Diarization graphs on LiteRT CompiledModel. With [hexagon] the app loads graph B ahead-of-time compiled for Hexagon ([env] must carry only the
+ * dispatch library, so nothing is JIT-compiled). A graph that does not load throws.
+ *
+ * graph A ([FRONTEND]) always runs with GpuOptions precision FP32: it is 0.2 ms, and its rows go into the speaker
+ * cache and FIFO, where they are attended to for minutes. graph B ([ENCODER], or [ENCODER_OFFLINE] for the offline
+ * pass) runs with the chosen [Precision]. One [Environment] serves both. Every call is write -> run -> readFloat (run() is
+ * asynchronous; the readback is the sync point).
  */
 class LiteRtEngine(
   private val env: Environment,
@@ -19,7 +23,10 @@ class LiteRtEngine(
   private val cpuThreads: Int = 0,
   private val frontendFile: String = if (cpuThreads > 0) FRONTEND_INT8 else FRONTEND,
   private val encoderFile: String = if (cpuThreads > 0) ENCODER_INT8 else ENCODER,
+  private var hexagon: ModelRepository.Hexagon? = null,
 ) : Engine {
+  val encoderAccelerator get() = if (hexagon == null) Accelerator.GPU else Accelerator.NPU
+
 
   /** graph B GPU precision: FP32 (matches the fp32 reference), FP16 (the delegate default), FP16 with FP32 accumulation. */
   enum class Precision(val label: String) {
@@ -92,7 +99,14 @@ class LiteRtEngine(
     return options
   }
 
-  private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>): Graph {
+  @android.annotation.SuppressLint("RestrictedApi") // Pinned LiteRT: fallback is explicitly handled on GPU.
+  private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>, htp: ModelRepository.Hexagon? = null): Graph {
+    if (htp != null) {
+      val opts = CompiledModel.Options(Accelerator.NPU).disableAutoFallbackToCpu()
+      val model = htp.assets?.let { CompiledModel.create(it, htp.graph, opts, env) }
+        ?: CompiledModel.create(htp.graph, opts, env)
+      return Graph(model, inputs, outputs)
+    }
     val path = File(modelsDir, file)
     check(path.exists()) { "model not found: ${path.absolutePath} (run scripts/install_to_device.sh)" }
     return Graph(CompiledModel.create(path.absolutePath, options(p), env), inputs, outputs)
@@ -100,7 +114,7 @@ class LiteRtEngine(
 
   private fun compileEncoder(p: Precision): Graph {
     val t0 = System.nanoTime()
-    val g = compile(encoderFile, p, encoderInputs, listOf(encoderOutput))
+    val g = compile(encoderFile, p, encoderInputs, listOf(encoderOutput), hexagon)
     encoderCompileMs = (System.nanoTime() - t0) / 1e6
     return g
   }
@@ -121,6 +135,19 @@ class LiteRtEngine(
   }
 
   override fun encoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
+    try { return runEncoder(packed, bias, cos, sin) } catch (failure: Throwable) {
+      if (hexagon == null || (failure !is Exception && failure !is LinkageError)) throw failure
+      android.util.Log.w("NemotronBackend", "HTP inference failed; retrying step on GPU", failure)
+      hexagon = null
+      val gpu = compileEncoder(Precision.FP32)
+      b.close()
+      b = gpu
+      ropeWritten = null
+      return runEncoder(packed, bias, cos, sin)
+    }
+  }
+
+  private fun runEncoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
     b.ins.getValue(encoderInputs[0]).writeFloat(packed)
     b.ins.getValue(encoderInputs[1]).writeFloat(bias)
     // The streaming host uses zero bias for valid rows and padBias for all other rows.
