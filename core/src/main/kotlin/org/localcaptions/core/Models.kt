@@ -12,7 +12,7 @@ enum class BindingStatus { TENTATIVE, CONFIRMED }
 data class Contact(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val color: Long = 0xFF276A62,
+    val color: Long = 0xFF405774,
     val note: String? = null,
     val type: ContactType = ContactType.NORMAL,
     val isSelf: Boolean = false,

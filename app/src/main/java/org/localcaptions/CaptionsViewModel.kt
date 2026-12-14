@@ -158,6 +158,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { repository.upsert(contact.copy(updatedAt = System.currentTimeMillis())) }
                 .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
+        onCreateSpeakerContact = { speaker, contact, remember -> viewModelScope.launch {
+            runCatching {
+                repository.upsert(contact)
+                bindSpeaker(speaker, contact.id)
+                if (remember) rememberSpeaker(speaker, contact.id)
+            }.onFailure { logFailure("VM.createSpeakerContact", it); showError("Не удалось назначить новый контакт") }
+        } },
         onDeleteContact = { id -> viewModelScope.launch { operations.withLock {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
             runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
@@ -167,7 +174,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onSaveEnrollment = ::saveEnrollment,
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
-        onBindSpeaker = { speaker, contact -> summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact) },
+        onBindSpeaker = ::bindSpeaker,
         onRememberSpeaker = { speaker, contact -> rememberSpeaker(speaker, contact) },
         onUndoBinding = { summaryBuffer.undoBinding(); pipeline.undo() },
         onInstallModel = { _ -> installModels() },
@@ -206,6 +213,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         if (!models.isInstalled(catalogId)) { showError("Сначала установите и проверьте выбранную модель распознавания"); return@withLock }
         settings.update { it.copy(asrModel = id) }
     } } }
+    private fun bindSpeaker(speaker: String, contact: String?) {
+        summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact)
+    }
     private fun refreshCaptions() {
         recordSummaryCaptions()
         val byId = contacts.associateBy { it.id }
@@ -219,18 +229,11 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 else -> contact?.name ?: caption.speakerId?.let(pipeline::speakerName) ?: "Голос не определён"
             }
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
-                "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contact?.color ?: anonymousSpeakerColor(caption.speakerId),
+                "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 speakerChange = speakerChange, startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true,
                 voiceDescription = caption.speakerId?.let(pipeline::voiceDescription))
         }
         update { it.copy(captions = captions, canUndoBinding = pipeline.store.canUndo) }
-    }
-    private fun anonymousSpeakerColor(speakerId: String?): Long {
-        if (speakerId == null) return 0xFF68736D
-        val colors = longArrayOf(0xFF276A62, 0xFF3769A5, 0xFF98602A, 0xFF81569F,
-            0xFF9C4F70, 0xFF557534, 0xFF247985, 0xFF8C6348)
-        val number = speakerId.substringAfterLast(':').toIntOrNull() ?: speakerId.hashCode()
-        return colors[Math.floorMod(number - 1, colors.size)]
     }
     private fun recordSummaryCaptions() = synchronized(summaryBuffer) {
         summaryBuffer.record(pipeline.store.summarySnapshot(), pipeline::speakerName)
@@ -278,7 +281,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 summaryBuffer.begin(summaryPreferenceEnabled)
                 recordSummaryCaptions()
             }
-            update { it.copy(listening = true, paused = false, busy = false, status = "Идёт разговор · обработка на телефоне") }
+            update { it.copy(listening = true, paused = false, busy = false, startedAt = conversationStartedAt, status = "Идёт разговор") }
         } catch (failure: Exception) { logFailure("VM.start", failure);
             withContext(Dispatchers.IO) { capture.stop() }
             if (!state.value.paused) {
