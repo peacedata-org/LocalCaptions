@@ -39,6 +39,7 @@ data class SummaryUtterance(
     val text: String,
     val speakerName: String? = null,
     val isFinal: Boolean = true,
+    val speakerId: String? = null,
 ) {
     init { require(startMs >= 0 && endMs >= startMs) }
     override fun toString() = "SummaryUtterance(final=$isFinal, content=redacted)"

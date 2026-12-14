@@ -99,11 +99,12 @@ class SummarySessionBuffer(private val maxCharacters: Int = 1_000_000, private v
                 contact != null -> contact.name
                 else -> labels[caption.speakerId]
             }
-            SummaryUtterance(caption.id, caption.startMs, caption.endMs, caption.text, name, caption.isFinal)
+            SummaryUtterance(caption.id, caption.startMs, caption.endMs, caption.text, name, caption.isFinal,
+                caption.speakerId?.takeUnless { caption.overlap })
         }
         val notes = listOfNotNull(
             if (trimmed) "Достигнут лимит памяти: использованы только доступные последние реплики разговора." else null,
-            if (partialCoverage) "Сохранение саммари было включено не на весь разговор." else null)
+            if (partialCoverage) "Сохранение истории было включено не на весь разговор." else null)
         return SummarySessionInput(values, notes.joinToString(" ").ifBlank { null })
     }
 

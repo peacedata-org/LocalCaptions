@@ -132,6 +132,8 @@ data class AppPreferences(
     /** Android device IDs are transient; this policy survives reconnects and distinguishes Auto. */
     val preferBuiltInInput: Boolean = true,
     val saveSummaries: Boolean = true,
+    val textRetention: Retention = Retention.WEEK,
+    val voiceRetention: Retention = Retention.WEEK,
     val bluetoothInputAccepted: Boolean = false,
     val autoFull: Boolean = true,
     val fullRealtimeResults: Set<String> = emptySet(),
