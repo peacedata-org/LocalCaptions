@@ -54,7 +54,7 @@ class SummarySessionBuffer(private val maxCharacters: Int = 1_000_000, private v
             } else incoming
             captions[incoming.id] = bounded
             characters += bounded.text.length - (previous?.text?.length ?: 0)
-            incoming.speakerId?.let { labels.putIfAbsent(it, speakerLabel(it)) }
+            incoming.speakerId?.let { labels[it] = speakerLabel(it) }
         }
         while (captions.size > maxCaptions || characters > maxCharacters) {
             val first = captions.entries.minWithOrNull(compareBy<Map.Entry<String, Caption>> { it.value.startMs }.thenBy { it.key }) ?: break
@@ -95,9 +95,9 @@ class SummarySessionBuffer(private val maxCharacters: Int = 1_000_000, private v
             if (hideExcluded && contact?.type == ContactType.EXCLUDED && !caption.overlap && !caption.uncertain) return@mapNotNull null
             val name = when {
                 caption.overlap -> "Говорят одновременно"
-                caption.uncertain -> "Голос не определён"
+                caption.uncertain || caption.speakerId == null -> null
                 contact != null -> contact.name
-                else -> caption.speakerId?.let { labels[it] } ?: "Голос не определён"
+                else -> labels[caption.speakerId]
             }
             SummaryUtterance(caption.id, caption.startMs, caption.endMs, caption.text, name, caption.isFinal)
         }

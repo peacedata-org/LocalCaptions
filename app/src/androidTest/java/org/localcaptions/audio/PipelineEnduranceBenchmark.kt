@@ -99,13 +99,9 @@ class PipelineEnduranceBenchmark {
             val rendered = captions.map { caption ->
                 UiCaption(
                     id = caption.id, speakerId = caption.speakerId,
-                    speakerName = if (!caption.overlap && caption.speakerId == null && caption.detectedSpeakerIds.size > 1)
-                        "Смена голоса: ${caption.detectedSpeakerIds.joinToString(", ", transform = pipeline::speakerName)}"
-                        else if (caption.overlap) "Говорят одновременно"
-                        else caption.speakerId?.let(pipeline::speakerName) ?: "Голос не определён",
+                    speakerName = caption.speakerId?.let(pipeline::speakerName).orEmpty(),
                     text = caption.text, isFinal = caption.isFinal, overlap = caption.overlap, uncertain = caption.uncertain,
                     timeLabel = "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60),
-                    speakerChange = !caption.overlap && caption.speakerId == null && caption.detectedSpeakerIds.size > 1,
                 )
             }
             state.update { it.copy(captions = rendered) }

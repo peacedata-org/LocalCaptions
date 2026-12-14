@@ -254,17 +254,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         val byId = contacts.associateBy { it.id }
         val captions = pipeline.visibleCaptions().map { caption ->
             val contact = byId[caption.contactId]
-            val detected = caption.detectedSpeakerIds.distinct()
-            val speakerChange = !caption.overlap && caption.speakerId == null && detected.size > 1
-            val name = when {
-                caption.overlap -> "Говорят одновременно"
-                speakerChange -> "Смена голоса: ${detected.joinToString(", ", transform = pipeline::speakerName)}"
-                else -> contact?.name ?: caption.speakerId?.let(pipeline::speakerName) ?: "Голос не определён"
-            }
+            val name = contact?.name ?: caption.speakerId?.let(pipeline::speakerName).orEmpty()
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
-                speakerChange = speakerChange, startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true,
-                voiceDescription = caption.speakerId?.let(pipeline::voiceDescription))
+                startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
         }
         update { it.copy(captions = captions, canUndoBinding = pipeline.store.canUndo) }
     }
