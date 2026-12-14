@@ -1,4 +1,6 @@
 plugins { id("com.android.application"); kotlin("android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
+// Models are bundled offline, including on the transitive litert-gpu → litert path.
+configurations.configureEach { exclude(group = "com.google.android.play", module = "ai-delivery") }
 // Opt out only for a GPU-only/FLOSS build or the endurance control.
 val bundleHtp = !providers.gradleProperty("gpuOnly").map(String::toBoolean).orElse(false).get()
 android {
@@ -39,10 +41,7 @@ dependencies {
     implementation(project(":asr"))
     implementation(files("../third_party/sherpa/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
-    implementation("com.google.ai.edge.litert:litert:${if (bundleHtp) "2.4.1" else "2.2.0"}") {
-        // Offline file-based inference does not use optional Play AI-pack delivery.
-        exclude(group = "com.google.android.play", module = "ai-delivery")
-    }
+    implementation("com.google.ai.edge.litert:litert:${if (bundleHtp) "2.4.1" else "2.2.0"}")
     if (bundleHtp) {
         implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
         implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
