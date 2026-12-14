@@ -56,11 +56,18 @@ class SummaryStorageTest {
             val now = System.currentTimeMillis()
             val prefs = AppPreferences()
             val summary = ConversationSummary(startedAt = now, endedAt = now, zoneId = "UTC", title = "Тест", body = "…")
-            val lines = listOf("a", "b", "a").mapIndexed { i, speaker -> SummaryUtterance("$i", 0, 100, "…", speakerId = speaker) }
+            val registry = SpeakerIdRegistry(summary.id).apply { newEpoch() }
+            val window = LiteWindow()
+            val evidence = (0..19).map { i -> window.accept(AudioChunk(summary.id, i * 1600L, 16000, FloatArray(1600) { .04f }),
+                { .68f }, { floatArrayOf(1f, 0f) }, { _, _ -> null }) }.last() as LiteWindow.Decision.Evidence
+            val a = checkNotNull(LiteVoiceMemory().resolve(evidence, { false }) { registry.resolve("lite:1") })
+            assertFalse(evidence.strict)
+            val samples = HistorySamples().apply { offerLite(a, evidence, "fixture", "1") }
+            val lines = listOf(a, "b", a).mapIndexed { i, speaker -> SummaryUtterance("$i", 0, 100, "…", speakerId = speaker) }
             val contact = Contact(name = "Тест")
-            val sample = VoiceProfile(contactId = "a", modelId = "fixture", modelVersion = "1", embedding = floatArrayOf(1f, 0f), quality = ProfileQuality(2000))
-            history.saveConversation(summary, lines, mapOf("a" to sample), prefs)
-            history.bind(summary.id, "a", contact, true, prefs)
+            history.saveConversation(summary, lines, samples.take(), prefs)
+            assertTrue(history.transcript(summary.id).first().first().hasVoice)
+            history.bind(summary.id, a, contact, true, prefs)
             assertEquals(listOf(contact.name, null, contact.name), history.transcript(summary.id).first().map { it.speakerName })
             assertEquals(1, contacts.profiles(contact.id).size)
             history.bind(summary.id, "b", contact, false, prefs)

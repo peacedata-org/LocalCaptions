@@ -52,7 +52,7 @@ class ContactRepository internal constructor(internal val database: ContactDatab
     /** A multi-window enrollment is all-or-nothing, including validation and SQL failures. */
     suspend fun saveProfiles(profiles: List<VoiceProfile>, consent: Boolean) = withContext(Dispatchers.IO) {
         require(consent) { "Speaker consent required" }
-        require(profiles.isNotEmpty()) { "No voice samples supplied" }
+        require(profiles.isNotEmpty() && profiles.all { it.quality.cleanSpeechMs >= 1500 }) { "Insufficient enrollment speech" }
         database.withTransaction { profiles.forEach { insertProtectedProfile(it) } }
     }
 

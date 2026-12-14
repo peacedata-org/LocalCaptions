@@ -23,6 +23,23 @@ fun historyPurge(rows: List<HistorySize>, now: Long, texts: Retention, voices: R
     return HistoryPurge(removed, clear)
 }
 
+/** Collect only evidence attached to an actual reader voice. Strict LITE is for automatic naming,
+ * not user-confirmed labelling. Both paths supply an already quality-checked vector. */
+class HistorySamples {
+    private val samples = mutableMapOf<String, VoiceProfile>()
+    fun offerLite(id: String, evidence: LiteWindow.Decision.Evidence, model: String, version: String) {
+        if (evidence.clean && !evidence.compact && !evidence.span.overlap)
+            offer(id, evidence.vector, evidence.speechMs, model, version)
+    }
+    @Synchronized fun offer(id: String, vector: FloatArray, duration: Long, model: String, version: String) {
+        val quality = ProfileQuality(duration)
+        val previous = samples[id]?.quality?.cleanSpeechMs ?: if (samples.size < 256) 0 else Long.MAX_VALUE
+        if (quality.usable && duration > previous)
+            samples[id] = VoiceProfile(contactId = id, embedding = vector, modelId = model, modelVersion = version, quality = quality)
+    }
+    @Synchronized fun take() = samples.toMap().also { samples.clear() }
+}
+
 fun List<SummaryUtterance>.withHistoryLabels(names: Map<String, String>) = map { line ->
     names[line.speakerId]?.let { line.copy(speakerName = it, speakerId = null) } ?: line
 }

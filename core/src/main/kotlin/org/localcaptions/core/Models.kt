@@ -32,7 +32,7 @@ data class ProfileQuality(
     val overlap: Boolean = false,
     val accepted: Boolean = true,
 ) {
-    val usable: Boolean get() = accepted && cleanSpeechMs >= 1500 &&
+    val usable: Boolean get() = accepted && cleanSpeechMs >= 1000 &&
         clippingFraction.isFinite() && clippingFraction in 0f..0.01f && !overlap
 }
 
