@@ -15,7 +15,7 @@ data class UiCaption(
     val overlap: Boolean = false,
     val uncertain: Boolean = false,
     val timeLabel: String = "",
-    val color: Long = 0xFF276A62,
+    val contactId: String? = null,
     val speakerChange: Boolean = false,
     val startMs: Long = 0,
     val endMs: Long = 0,
@@ -77,6 +77,7 @@ data class AppUiState(
     val paused: Boolean = false,
     val summaries: List<ConversationSummary> = emptyList(),
     val savingSummary: Boolean = false,
+    val startedAt: Long? = null,
     val activeMode: SpeakerMode? = null,
 )
 
@@ -97,6 +98,7 @@ data class AppActions(
     val onRefreshInputs: () -> Unit = {},
     val onAsrModel: (String) -> Unit = {},
     val onSaveContact: (Contact) -> Unit = {},
+    val onCreateSpeakerContact: (String, Contact, Boolean) -> Unit = { _, _, _ -> },
     val onDeleteContact: (String) -> Unit = {},
     val onStartEnrollment: (String) -> Unit = {},
     val onStopEnrollment: () -> Unit = {},

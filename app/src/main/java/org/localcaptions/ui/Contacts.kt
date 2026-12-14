@@ -83,7 +83,7 @@ internal fun ContactEditor(
 ) {
     var name by rememberSaveable(contact?.id) { mutableStateOf(contact?.name.orEmpty()) }
     var note by rememberSaveable(contact?.id) { mutableStateOf(contact?.note.orEmpty()) }
-    var color by rememberSaveable(contact?.id) { mutableLongStateOf(contact?.color ?: 0xFF276A62) }
+    var color by rememberSaveable(contact?.id) { mutableLongStateOf(contact?.color ?: 0xFF405774) }
     var excluded by rememberSaveable(contact?.id) { mutableStateOf(contact?.type == ContactType.EXCLUDED) }
     var own by rememberSaveable(contact?.id) { mutableStateOf(contact?.isSelf == true) }
     var deleteConfirm by remember { mutableStateOf(false) }
@@ -94,7 +94,7 @@ internal fun ContactEditor(
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.systemBarsPadding().imePadding()) {
+            Column(Modifier.safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onClose) { Text("Закрыть") }
                     Text(if (contact == null) "Новый контакт" else "Контакт", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -109,8 +109,8 @@ internal fun ContactEditor(
                         supportingText = { Text("${note.length}/2000") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4)
                     Text("Цвет метки", style = MaterialTheme.typography.titleMedium)
-                    val colors = listOf(0xFF276A62, 0xFF315FA0, 0xFF8051A0, 0xFFA85A25, 0xFF9D3A54, 0xFF5C7135)
-                    val labels = listOf("Зелёный", "Синий", "Фиолетовый", "Оранжевый", "Красный", "Оливковый")
+                    val colors = listOf(0xFF405774, 0xFF704D39)
+                    val labels = listOf("Серо-синий", "Коричневый")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         colors.forEachIndexed { index, value ->
                             Box(Modifier.size(52.dp).border(if (color == value) 3.dp else 1.dp,
@@ -169,7 +169,7 @@ internal fun ConsentDialog(contact: Contact, onDismiss: () -> Unit, onConfirm: (
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
     Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.systemBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Text(if (enrollment.isProbe) "Проверка голоса новой фразой" else "Голосовой образец", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
                 Text(if (enrollment.recording) "● Идёт запись" else if (enrollment.busy) "Проверяем качество…" else "Запись остановлена",
