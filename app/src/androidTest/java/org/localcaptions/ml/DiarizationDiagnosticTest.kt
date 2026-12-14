@@ -1,6 +1,7 @@
 package org.localcaptions.ml
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.ai.edge.litert.Accelerator
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.ByteBuffer
@@ -42,7 +43,10 @@ class DiarizationDiagnosticTest {
                     var totalFrames = 0L
                     var overlapFrames = 0L
                     val loadStarted = System.nanoTime()
-                    NemotronFullDiarizer(models.directory("nemotron")).use { engine ->
+                    val hexagon = InstrumentationRegistry.getArguments().getString("hexagonSpike") == "true"
+                    if (hexagon) checkNotNull(models.hexagon) { "Requires a bundled HTP graph matching this SoC" }
+                    NemotronFullDiarizer(models.directory("nemotron"), models.hexagon.takeIf { hexagon }).use { engine ->
+                        if (hexagon) assertEquals(Accelerator.NPU, engine.encoderAccelerator)
                         val loadMs = (System.nanoTime() - loadStarted) / 1_000_000
                         engine.onPosteriorStep = { startMs, frames, logits ->
                             try {
@@ -74,6 +78,7 @@ class DiarizationDiagnosticTest {
                             finally { packet.fill(0f) }
                         }
                         activities += engine.flush()
+                        if (hexagon) assertEquals(Accelerator.NPU, engine.encoderAccelerator)
                         val inferenceMs = (System.nanoTime() - started) / 1_000_000
                         assertTrue("Flush must not duplicate speaker activity", engine.flush().isEmpty())
                         val rows = JSONArray()
@@ -90,7 +95,7 @@ class DiarizationDiagnosticTest {
                                 .put("aboveHalfActivityMs", activeFrameCounts[index] * 10)
                                 .put("activityDurationMs", activities.filter { slot(it) == index + 1 }.sumOf { it.endMs - it.startMs }))
                         }
-                        val report = JSONObject().put("engine", "nemotron-full-fp32-gpu")
+                        val report = JSONObject().put("engine", if (hexagon) "nemotron-full-htp" else "nemotron-full-fp32-gpu")
                             .put("source", "opted_in_wav").put("sampleRate", 16000).put("samples", samples.size)
                             .put("durationMs", durationMs).put("modelLoadMs", loadMs).put("inferenceMs", inferenceMs)
                             .put("rtf", inferenceMs.toDouble() / durationMs.coerceAtLeast(1))

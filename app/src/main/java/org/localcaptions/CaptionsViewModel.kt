@@ -55,7 +55,37 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             update { it.copy(error = "Телефон нагрелся. Остановите разговор или выберите экономный режим. Выбранные настройки не менялись.") }
         }
     }
+    private var preparation: Job? = null
+    private fun npu(status: NpuStatus, seconds: Long = 0) = update { it.copy(npu = NpuPreparation(status, seconds)) }
+
+    fun prepareNpu() {
+        if (preparation?.isActive == true || state.value.npu.status !in setOf(NpuStatus.NOT_READY, NpuStatus.ERROR)) return
+        preparation = viewModelScope.launch { operations.withLock {
+            val key = models.jitKey ?: return@withLock
+            if (state.value.let { it.listening || it.paused || it.busy || it.enrollment != null }) return@withLock
+            val start = android.os.SystemClock.elapsedRealtime()
+            npu(NpuStatus.PREPARING)
+            val timer = launch { while (isActive) { delay(1000); npu(NpuStatus.PREPARING, (android.os.SystemClock.elapsedRealtime() - start) / 1000) } }
+            try {
+                getApplication<Application>().compileNpu(models, key)
+                npu(NpuStatus.READY)
+            } catch (e: CancellationException) { npu(NpuStatus.NOT_READY); throw e }
+              catch (e: Exception) { npu(NpuStatus.ERROR) }
+            finally { timer.cancel() }
+        } }
+    }
+    fun cancelNpu() { preparation?.cancel() }
+
     init {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                models.jitKey?.let { key ->
+                    models.npuRoot.listFiles()?.filter { it.name != key }?.forEach { it.deleteRecursively() }
+                    if (models.prepared(key) == null) NpuStatus.NOT_READY else NpuStatus.READY
+                } ?: NpuStatus.UNSUPPORTED
+            }
+            npu(status)
+        }
         capture.onDevices = ::refreshInputs
         capture.onRoute = { name ->
             val previous = state.value.actualInput
@@ -139,6 +169,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onTheme = { theme -> preference { it.copy(theme = theme) } },
         onHideExcluded = { enabled -> preference { it.copy(hideExcluded = enabled) } },
         onAutomaticRecognition = { enabled -> preference { it.copy(automaticRecognition = enabled) } },
+        onPrepareNpu = ::prepareNpu, onCancelNpu = ::cancelNpu,
         onKeepScreenOn = { enabled -> preference { it.copy(keepScreenOn = enabled) } },
         onSaveSummaries = { enabled ->
             // Destroy the volatile text immediately when disabled, without waiting for DataStore IO.

@@ -1,5 +1,6 @@
 package org.localcaptions.ml.nemotron
 
+import org.localcaptions.ml.ModelRepository
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -7,8 +8,8 @@ import com.google.ai.edge.litert.TensorBuffer
 import java.io.File
 
 /**
- * The two Nemotron-3-Diarization graphs on the LiteRT CompiledModel GPU (no CPU fallback: a graph that does not
- * compile on the GPU throws).
+ * The two Nemotron-3-Diarization graphs on LiteRT CompiledModel. With [hexagon] the app loads graph B ahead-of-time compiled for Hexagon ([env] must carry only the
+ * dispatch library, so nothing is JIT-compiled). A graph that does not load throws.
  *
  * graph A ([FRONTEND]) always runs with GpuOptions precision FP32: it is 0.2 ms, and its rows go into the speaker
  * cache and FIFO, where they are attended to for minutes. graph B ([ENCODER], or [ENCODER_OFFLINE] for the offline
@@ -21,7 +22,10 @@ class LiteRtEngine(
   private val frontendFile: String = FRONTEND,
   private val encoderFile: String = ENCODER,
   precision: Precision = Precision.FP32,
+  private var hexagon: ModelRepository.Hexagon? = null,
 ) : Engine {
+  val encoderAccelerator get() = if (hexagon == null) Accelerator.GPU else Accelerator.NPU
+
 
   /** graph B GPU precision: FP32 (matches the fp32 reference), FP16 (the delegate default), FP16 with FP32 accumulation. */
   enum class Precision(val label: String) {
@@ -86,7 +90,14 @@ class LiteRtEngine(
     return options
   }
 
-  private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>): Graph {
+  @android.annotation.SuppressLint("RestrictedApi") // Pinned LiteRT: fallback is explicitly handled on GPU.
+  private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>, htp: ModelRepository.Hexagon? = null): Graph {
+    if (htp != null) {
+      val opts = CompiledModel.Options(Accelerator.NPU).disableAutoFallbackToCpu()
+      val model = htp.assets?.let { CompiledModel.create(it, htp.graph, opts, env) }
+        ?: CompiledModel.create(htp.graph, opts, env)
+      return Graph(model, inputs, outputs)
+    }
     val path = File(modelsDir, file)
     check(path.exists()) { "model not found: ${path.absolutePath} (run scripts/install_to_device.sh)" }
     return Graph(CompiledModel.create(path.absolutePath, options(p), env), inputs, outputs)
@@ -94,7 +105,7 @@ class LiteRtEngine(
 
   private fun compileEncoder(p: Precision): Graph {
     val t0 = System.nanoTime()
-    val g = compile(encoderFile, p, listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin"), listOf("logits"))
+    val g = compile(encoderFile, p, listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin"), listOf("logits"), hexagon)
     encoderCompileMs = (System.nanoTime() - t0) / 1e6
     return g
   }
@@ -115,6 +126,19 @@ class LiteRtEngine(
   }
 
   override fun encoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
+    try { return runEncoder(packed, bias, cos, sin) } catch (failure: Throwable) {
+      if (hexagon == null || (failure !is Exception && failure !is LinkageError)) throw failure
+      android.util.Log.w("NemotronBackend", "HTP inference failed; retrying step on GPU", failure)
+      hexagon = null
+      val gpu = compileEncoder(Precision.FP32)
+      b.close()
+      b = gpu
+      ropeWritten = null
+      return runEncoder(packed, bias, cos, sin)
+    }
+  }
+
+  private fun runEncoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
     b.ins.getValue("packed_embeds").writeFloat(packed)
     b.ins.getValue("attn_bias").writeFloat(bias)
     if (ropeWritten !== cos) { // the RoPE tables are constant: written once per compiled graph

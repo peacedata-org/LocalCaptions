@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.localcaptions.core.NpuStatus
 import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import kotlin.math.roundToInt
@@ -21,6 +22,19 @@ import kotlin.math.roundToInt
 internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone: () -> Unit, onHistory: () -> Unit) {
     var installConsent by remember { mutableStateOf<UiModel?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        when (state.npu.status) {
+            NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
+            NpuStatus.READY -> Text("Нейропроцессор готов")
+            NpuStatus.PREPARING -> {
+                Text("Подготовка нейропроцессора: ${state.npu.elapsedSeconds} с")
+                OutlinedButton(onClick = actions.onCancelNpu) { Text("Отменить подготовку") }
+            }
+            else -> {
+                if (state.npu.status == NpuStatus.ERROR) Text("Не удалось подготовить нейропроцессор")
+                if (state.listening || state.paused) Text("Чтобы начать подготовку, завершите разговор.")
+                Button(onClick = actions.onPrepareNpu, enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null) { Text("Подготовить нейропроцессор") }
+            }
+        }
         Text("Удобно вам", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("Размер субтитров · ${state.preferences.textSizeSp}", style = MaterialTheme.typography.titleMedium)
         Slider(value = state.preferences.textSizeSp.toFloat(), onValueChange = { actions.onTextSize((it / 2f).roundToInt() * 2) },
