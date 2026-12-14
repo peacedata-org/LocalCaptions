@@ -79,7 +79,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
 @Composable
 internal fun ContactEditor(
     contact: Contact?, onClose: () -> Unit, onSave: (Contact) -> Unit, onDelete: (String) -> Unit,
-    onEnroll: ((Contact) -> Unit)?, profileCount: Int,
+    onClearProfiles: (String) -> Unit, onEnroll: ((Contact) -> Unit)?, profileCount: Int,
 ) {
     var name by rememberSaveable(contact?.id) { mutableStateOf(contact?.name.orEmpty()) }
     var note by rememberSaveable(contact?.id) { mutableStateOf(contact?.note.orEmpty()) }
@@ -129,6 +129,7 @@ internal fun ContactEditor(
                     HorizontalDivider()
                     Text("Голосовой профиль", style = MaterialTheme.typography.titleLarge)
                     Text(if (profileCount > 0) "Голосовых образцов: $profileCount" else "Образцов пока нет. Имя можно назначить вручную во время разговора.")
+                    if (profileCount > 0 && contact != null) TextButton(onClick = { onClearProfiles(contact.id) }) { Text("Удалить все голосовые образцы") }
                     if (onEnroll != null && contact != null) OutlinedButton(onClick = { onSave(draft()); onEnroll(draft()) },
                         modifier = Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { Text("Добавить голосовые образцы") }
                     Text("Голосовые векторы сохраняются локально с согласия собеседника. Удаление контакта удалит и его образцы.",

@@ -214,6 +214,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 if (remember) rememberSpeaker(speaker, contact.id)
             }.onFailure { logFailure("VM.createSpeakerContact", it); showError("Не удалось назначить новый контакт") }
         } },
+        onClearProfiles = { id -> viewModelScope.launch { operations.withLock {
+            if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
+            runCatching { repository.clearProfiles(id) }.onFailure { showError("Не удалось удалить голосовые образцы") }
+        } } },
         onDeleteContact = { id -> viewModelScope.launch { operations.withLock {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
             runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }

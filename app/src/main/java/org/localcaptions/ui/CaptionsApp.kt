@@ -132,7 +132,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
             onSave = { contact ->
                 actions.onSaveContact(contact)
                 editVisible = false
-            }, onDelete = { actions.onDeleteContact(it); editVisible = false },
+            }, onClearProfiles = actions.onClearProfiles, onDelete = { actions.onDeleteContact(it); editVisible = false },
             onEnroll = if (editingContact?.id in state.contacts.map { it.id }) {
                 { contact -> editVisible = false; enrollmentConsent = contact }
             } else null,

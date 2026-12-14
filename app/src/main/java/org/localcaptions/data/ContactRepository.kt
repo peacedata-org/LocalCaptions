@@ -81,6 +81,8 @@ class ContactRepository internal constructor(internal val database: ContactDatab
         } finally { bytes.fill(0); embedding.fill(0f) }
     }
 
+    suspend fun clearProfiles(id: String) = withContext(Dispatchers.IO) { dao.clearProfiles(id) }
+
     suspend fun deleteProfile(profileId: String) = withContext(Dispatchers.IO) { dao.deleteProfile(profileId) }
 
     private fun decode(row: ContactEntity) = Contact(
