@@ -30,6 +30,7 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
             }
             else -> {
                 if (state.npu.status == NpuStatus.ERROR) Text("Не удалось подготовить нейропроцессор")
+                if (state.listening || state.paused) Text("Чтобы начать подготовку, завершите разговор.")
                 Button(onClick = actions.onPrepareNpu, enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null) { Text("Подготовить нейропроцессор") }
             }
         }
