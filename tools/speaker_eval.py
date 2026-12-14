@@ -152,6 +152,8 @@ if __name__ == '__main__':
     parser.add_argument('--int8', action='store_true', help='Use candidate Nemotron graphs in FULL')
     parser.add_argument('--thresholds', nargs=8, type=float)
     args = parser.parse_args()
+    if args.int8 and args.model != 'full':
+        parser.error('--int8 requires --model full')
     prepare()
     if args.model == 'redimnet':
         download('https://huggingface.co/chrissmartin/redimnet2-plus-onnx/resolve/e533039c919eac686e5634b65902895215fc4803/redimnet2-plus.onnx', 'redimnet2-plus.onnx')
@@ -207,6 +209,9 @@ if __name__ == '__main__':
                      key=lambda rates: abs(rates[0]-rates[1]))
         summary[condition].update(eer_pct=50*(fr+fa), same_pairs=same, different_pairs=different,
                                   mean_cpu_ms=sum(w[2] for w in subset)/len(subset))
+    if args.model == 'full':
+        directory = ROOT / 'app/src/main/assets/models' / ('nemotron-int8' if args.int8 else 'nemotron')
+        size = sum(p.stat().st_size for p in directory.glob('*.tflite'))
     summary['all'].update(model_bytes=size, mean_cpu_ms=sum(w[2] for w in windows)/len(windows) if windows else None,
                           graph_s_per_audio_s=sum(timing) * 1000 / sum(row['audio_ms'] for row in rows) if timing else None)
     result = dict(label=args.label, int8=args.int8, dataset=args.set, model=args.model, thresholds=args.thresholds, revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
