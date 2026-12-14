@@ -72,7 +72,14 @@ class SummaryStorageTest {
             assertEquals(1, contacts.profiles(contact.id).size)
             history.bind(summary.id, "b", contact, false, prefs)
             assertEquals(1, contacts.profiles(contact.id).size)
-            assertTrue(history.transcript(summary.id).first().none { it.hasVoice })
+            val unrelated = VoiceProfile(contactId = contact.id, modelId = "fixture", modelVersion = "1", embedding = floatArrayOf(0f, 1f), quality = ProfileQuality(2000))
+            contacts.saveProfile(unrelated, true)
+            val corrected = Contact(name = "Другой")
+            history.bind(summary.id, a, corrected, true, prefs)
+            assertEquals(listOf(unrelated.id), contacts.profiles(contact.id).map { it.id })
+            assertEquals(1, contacts.profiles(corrected.id).size)
+            assertArrayEquals(floatArrayOf(1f, 0f), contacts.profiles(corrected.id).single().embedding, .0001f)
+            assertEquals(listOf(corrected.name, contact.name, corrected.name), history.transcript(summary.id).first().map { it.speakerName })
             history.delete(summary.id)
             assertTrue(history.transcript(summary.id).first().isEmpty())
             assertEquals(1, contacts.profiles(contact.id).size)
@@ -100,9 +107,9 @@ class SummaryStorageTest {
                 arrayOf<Any>("legacy-profile", "legacy-contact", protectedVector))
             old.version = 1
         }
-        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
         try {
-            assertEquals(3, migrated.openHelper.writableDatabase.version)
+            assertEquals(4, migrated.openHelper.writableDatabase.version)
             val contact = migrated.contacts().observeContacts().first().single()
             assertEquals("legacy-contact", contact.id)
             assertEquals("EXCLUDED", contact.type)

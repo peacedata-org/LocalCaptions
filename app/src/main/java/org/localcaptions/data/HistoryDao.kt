@@ -11,7 +11,7 @@ internal data class HistoryLine(val conversation: String, val position: Int, val
 @Entity(tableName = "history_voices", primaryKeys = ["conversation", "speaker"], foreignKeys = [ForeignKey(
     entity = SummaryEntity::class, parentColumns = ["id"], childColumns = ["conversation"], onDelete = ForeignKey.CASCADE)])
 internal data class HistoryVoice(val conversation: String, val speaker: String, val label: ByteArray?, val vector: ByteArray?,
-    val model: String?, val version: String?, val duration: Long)
+    val model: String?, val version: String?, val duration: Long, val profileId: String? = null)
 
 @Dao
 internal interface HistoryDao {
@@ -20,7 +20,9 @@ internal interface HistoryDao {
     @Query("SELECT * FROM history_lines WHERE conversation=:id ORDER BY position") fun lines(id: String): Flow<List<HistoryLine>>
     @Query("SELECT * FROM history_voices WHERE conversation=:id") fun voices(id: String): Flow<List<HistoryVoice>>
     @Query("SELECT * FROM history_voices WHERE conversation=:id AND speaker=:speaker") suspend fun voice(id: String, speaker: String): HistoryVoice?
-    @Query("UPDATE history_voices SET label=:label, vector=NULL WHERE conversation=:id AND speaker=:speaker") suspend fun bind(id: String, speaker: String, label: ByteArray)
+    @Query("SELECT speaker FROM history_voices JOIN voice_profiles ON profileId=id WHERE conversation=:id") fun attached(id: String): Flow<List<String>>
+    @Query("UPDATE history_voices SET label=:label, vector=NULL, profileId=:profile WHERE conversation=:id AND speaker=:speaker")
+    suspend fun bind(id: String, speaker: String, label: ByteArray, profile: String?)
     @Query("UPDATE history_voices SET vector=NULL WHERE conversation=:id") suspend fun clearVectors(id: String)
     @Query("""SELECT id, endedAt AS ended, length(encryptedTitle)+length(encryptedBody)+ifnull(length(encryptedCoverageNote),0)
         +ifnull((SELECT sum(length(payload)+ifnull(length(speaker),0)+length(conversation)+16) FROM history_lines WHERE conversation=id),0)

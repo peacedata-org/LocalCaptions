@@ -19,7 +19,7 @@ import org.localcaptions.core.VoiceProfile
 class ContactRepository internal constructor(internal val database: ContactDatabase) : AutoCloseable {
     constructor(context: Context) : this(Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
         .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build())
     private val dao = database.contacts()
     private val cipher = ProfileCipher()
@@ -80,6 +80,20 @@ class ContactRepository internal constructor(internal val database: ContactDatab
         color = row.color, type = ContactType.valueOf(row.type), isSelf = row.isSelf,
         createdAt = row.createdAt, updatedAt = row.updatedAt,
     )
+
+    /** Called inside the history binding transaction. Keep its sample ID, but reauthenticate the
+     * ciphertext because its protection context includes the owner. Never touch other samples. */
+    internal suspend fun moveHistoryProfile(id: String, owner: String) {
+        val row = dao.profile(id) ?: return
+        if (row.contactId == owner) return
+        val source = profileContext(id, row.contactId, row.modelId, row.modelVersion)
+        val target = profileContext(id, owner, row.modelId, row.modelVersion)
+        val clear = cipher.decrypt(row.encryptedEmbedding, source)
+        try {
+            dao.deleteProfile(id)
+            dao.insertProfile(row.copy(contactId = owner, encryptedEmbedding = cipher.encrypt(clear, target)))
+        } finally { clear.fill(0) }
+    }
 
     private fun decode(row: ProfileEntity): VoiceProfile {
         val bytes = cipher.decrypt(row.encryptedEmbedding,

@@ -54,9 +54,9 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
         }
     }
 
-    fun transcript(id: String): Flow<List<SummaryUtterance>> = combine(history.lines(id), history.voices(id)) { rows, voices ->
+    fun transcript(id: String): Flow<List<SummaryUtterance>> = combine(history.lines(id), history.voices(id), history.attached(id)) { rows, voices, attached ->
         val names = voices.mapNotNull { v -> v.label?.let { v.speaker to unprotect(it, id, "label:${v.speaker}") } }.toMap()
-        val available = voices.filter { it.vector != null }.mapTo(hashSetOf()) { it.speaker }
+        val available = voices.filter { it.vector != null }.mapTo(attached.toHashSet()) { it.speaker }
         rows.map { row ->
             val json = JSONArray(unprotect(row.payload, id, "line:${row.position}"))
             SummaryUtterance(row.position.toString(), 0, 0, json.getString(0), json.getString(1).ifBlank { null }, speakerId = row.speaker, hasVoice = row.speaker in available)
@@ -67,17 +67,20 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
         database.withTransaction {
             purge(prefs)
             val voice = history.voice(id, speaker) ?: return@withTransaction
-            if (voice.label != null) return@withTransaction
             if (create) contacts.upsert(contact)
+            var profileId = voice.profileId
+            profileId?.let { contacts.moveHistoryProfile(it, contact.id) }
             voice.vector?.let { encrypted ->
                 val bytes = cipher.decrypt(encrypted, aad(id, "voice:$speaker"))
                 val vector = FloatArray(bytes.size / 4)
                 try {
                     ByteBuffer.wrap(bytes).asFloatBuffer().get(vector)
-                    contacts.insertProtectedProfile(VoiceProfile(contactId = contact.id, modelId = checkNotNull(voice.model), modelVersion = checkNotNull(voice.version), embedding = vector, quality = ProfileQuality(voice.duration)))
+                    val profile = VoiceProfile(contactId = contact.id, modelId = checkNotNull(voice.model), modelVersion = checkNotNull(voice.version), embedding = vector, quality = ProfileQuality(voice.duration))
+                    contacts.insertProtectedProfile(profile)
+                    profileId = profile.id
                 } finally { bytes.fill(0); vector.fill(0f) }
             }
-            history.bind(id, speaker, protect(contact.name, id, "label:$speaker"))
+            history.bind(id, speaker, protect(contact.name, id, "label:$speaker"), profileId)
         }
     }
 

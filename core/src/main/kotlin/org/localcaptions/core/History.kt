@@ -41,5 +41,5 @@ class HistorySamples {
 }
 
 fun List<SummaryUtterance>.withHistoryLabels(names: Map<String, String>) = map { line ->
-    names[line.speakerId]?.let { line.copy(speakerName = it, speakerId = null) } ?: line
+    names[line.speakerId]?.let { line.copy(speakerName = it) } ?: line
 }

@@ -50,6 +50,7 @@ internal interface ContactDao {
     @Query("SELECT * FROM voice_profiles WHERE contactId = :contactId ORDER BY createdAt")
     suspend fun profiles(contactId: String): List<ProfileEntity>
     @Query("SELECT * FROM voice_profiles ORDER BY createdAt") suspend fun allProfiles(): List<ProfileEntity>
+    @Query("SELECT * FROM voice_profiles WHERE id=:id") suspend fun profile(id: String): ProfileEntity?
     @Upsert suspend fun upsertContact(contact: ContactEntity)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertProfile(profile: ProfileEntity)
     @Query("DELETE FROM contacts WHERE id = :contactId") suspend fun deleteContact(contactId: String)
@@ -98,7 +99,13 @@ internal val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class, HistoryLine::class, HistoryVoice::class], version = 3, exportSchema = true)
+internal val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE history_voices ADD COLUMN profileId TEXT")
+    }
+}
+
+@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class, HistoryLine::class, HistoryVoice::class], version = 4, exportSchema = true)
 internal abstract class ContactDatabase : RoomDatabase() {
     abstract fun contacts(): ContactDao
     abstract fun summaries(): SummaryDao
