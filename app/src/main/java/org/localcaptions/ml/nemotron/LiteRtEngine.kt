@@ -21,11 +21,11 @@ class LiteRtEngine(
   private val modelsDir: File,
   precision: Precision = Precision.FP32,
   private val cpuThreads: Int = 0,
-  private val frontendFile: String = if (cpuThreads > 0) FRONTEND_INT8 else FRONTEND,
-  private val encoderFile: String = if (cpuThreads > 0) ENCODER_INT8 else ENCODER,
+  private val frontendFile: String = if (cpuThreads != 0) FRONTEND_INT8 else FRONTEND,
+  private val encoderFile: String = if (cpuThreads != 0) ENCODER_INT8 else ENCODER,
   private var hexagon: ModelRepository.Hexagon? = null,
 ) : Engine {
-  val encoderAccelerator get() = if (hexagon == null) Accelerator.GPU else Accelerator.NPU
+  val encoderAccelerator get() = if (cpuThreads > 0) Accelerator.CPU else if (hexagon == null) Accelerator.GPU else Accelerator.NPU
 
 
   /** graph B GPU precision: FP32 (matches the fp32 reference), FP16 (the delegate default), FP16 with FP32 accumulation. */
@@ -60,7 +60,7 @@ class LiteRtEngine(
   private var a: Graph
   private var b: Graph
   private var ropeWritten: FloatArray? = null
-  private val int8 = cpuThreads > 0
+  private val int8 = cpuThreads != 0
   private val frontendInput = if (int8) "args_0" else "mel"
   private val frontendOutput = if (int8) "output_0" else "chunk_embeds"
   private val encoderInputs = if (int8) List(5) { "args_$it" } else listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin")
@@ -83,8 +83,9 @@ class LiteRtEngine(
     b = try { compileEncoder(precision) } catch (failure: Throwable) { a.close(); throw failure }
   }
 
+  @android.annotation.SuppressLint("RestrictedApi")
   private fun options(p: Precision): CompiledModel.Options {
-    if (int8) return CompiledModel.Options(Accelerator.CPU).apply {
+    if (cpuThreads > 0) return CompiledModel.Options(Accelerator.CPU).apply {
       cpuOptions = CompiledModel.CpuOptions(numThreads = cpuThreads)
     }
     val options = CompiledModel.Options(Accelerator.GPU)
@@ -96,6 +97,7 @@ class LiteRtEngine(
         options.gpuOptions =
           CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP16_WITH_FP32_ACCUM)
     }
+    if (int8) options.disableAutoFallbackToCpu()
     return options
   }
 

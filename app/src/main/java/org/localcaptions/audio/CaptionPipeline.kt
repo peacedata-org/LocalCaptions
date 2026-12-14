@@ -13,7 +13,8 @@ import java.util.concurrent.Executors
 data class PipelineMetrics(val rtf: Double, val droppedAudioBlocks: Int, val captionCount: Int, val latestAudioMs: Long)
 
 /** Bounded independent consumers of one PCM clock. All GPU calls stay on the speaker worker. */
-class CaptionPipeline(private val models: ModelRepository, private val fullIdentityFreshnessMs: Long = 15_000) : Closeable {
+class CaptionPipeline(private val models: ModelRepository, private val fullIdentityFreshnessMs: Long = 15_000,
+    private val openFull: () -> NemotronFullDiarizer = { NemotronFullDiarizer(models.directory("nemotron"), models.hexagon) }) : Closeable {
     init { require(fullIdentityFreshnessMs in 1_000L..60_000L) }
     private val asrWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-asr") }.asCoroutineDispatcher()
     private val speakerWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-speakers") }.asCoroutineDispatcher()
@@ -264,7 +265,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 speechGate = SileroSpeechGate(vadFile)
             }
             if (mode == SpeakerMode.FULL) {
-                full = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon).also { it.start(sessionId, latestMs) }
+                full = openFull().also { it.start(sessionId, latestMs) }
             }
             currentMode = mode
         } catch (failure: Exception) {

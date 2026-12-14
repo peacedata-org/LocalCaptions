@@ -53,7 +53,11 @@ class PipelineEnduranceBenchmark {
         val growthLimitKiB = (args.getString("memoryGrowthLimitMiB")?.toLongOrNull() ?: 256L).coerceAtLeast(32L) * 1024
         val context = instrumentation.targetContext
         val models = ModelRepository(context).also { it.installBundled() }
-        val pipeline = CaptionPipeline(models)
+        val pipeline = args.getString("nonNpuThreads")?.toInt()?.let { threads ->
+            require(threads in listOf(-1, 0, 2, 4))
+            CaptionPipeline(models) { org.localcaptions.ml.NemotronFullDiarizer(
+                models.directory(if (threads == 0) "nemotron" else "nemotron-int8"), cpuThreads = threads) }
+        } ?: CaptionPipeline(models)
         val userStopped = AtomicBoolean(false)
         val running = AtomicBoolean(false)
         val modeFailed = AtomicBoolean(false)
