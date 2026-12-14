@@ -79,6 +79,8 @@ data class AsrResult(
     val isFinal: Boolean = false,
     /** False for engines supplying segment boundaries only; no invented word timestamps. */
     val exactWordTimings: Boolean = false,
+    /** Approximate token-emission intervals, suitable only for anonymous caption splitting. */
+    val emissionWordTimings: Boolean = false,
 ) {
     init { require(startMs >= 0 && endMs >= startMs) }
     override fun toString() = "AsrResult(final=$isFinal, words=${words.size})"
@@ -131,4 +133,12 @@ data class AppPreferences(
     val preferBuiltInInput: Boolean = true,
     val saveSummaries: Boolean = true,
     val bluetoothInputAccepted: Boolean = false,
-)
+    val autoFull: Boolean = true,
+    val fullRealtimeResults: Set<String> = emptySet(),
+) {
+    fun startMode(modelKey: String, fullAvailable: Boolean): SpeakerMode = when {
+        !autoFull -> speakerMode
+        fullAvailable && "+$modelKey" in fullRealtimeResults && "-$modelKey" !in fullRealtimeResults -> SpeakerMode.FULL
+        else -> SpeakerMode.LITE
+    }
+}

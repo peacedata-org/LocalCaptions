@@ -34,6 +34,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     @Volatile private var voiceTraits = VoiceTraits()
     val store = SessionCaptionStore()
     private val aligner = CaptionAligner()
+    private val liteAligner = CaptionAligner.lite()
     private val lock = Any()
     private val activities = mutableListOf<SpeakerActivity>()
     private val results = linkedMapOf<String, AsrResult>()
@@ -82,6 +83,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     var onError: (String) -> Unit = {}
     var onMetrics: (String) -> Unit = {}
     var onModeChanged: (SpeakerMode) -> Unit = {}
+    var onFullRealtime: (Boolean) -> Unit = {}
     fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) { contacts = value; profiles = vectors; onChanged() }
     fun updatePreferences(value: AppPreferences) { preferences = value; onChanged() }
 
@@ -144,13 +146,16 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                     try {
                         processSpeaker(chunk)
                         updateVoiceTraits(chunk.endMs)
-                        if (currentMode == SpeakerMode.FULL && fullBudget.overloaded(
-                                capturedSamples, asrComputeNs + speakerComputeNs + System.nanoTime() - t)) {
+                        val checked = fullBudget.checked
+                        val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
+                            capturedSamples, asrComputeNs + speakerComputeNs + System.nanoTime() - t)
+                        if (overloaded) {
+                            onFullRealtime(false)
                             configureSpeaker(SpeakerMode.LITE)
                             onModeChanged(currentMode)
                             onStatus("Телефон не успевает: включён режим «Знакомые голоса».")
                             onError("Телефон не успевает за «Все собеседники» — включены «Знакомые голоса».")
-                        }
+                        } else if (!checked && fullBudget.checked) onFullRealtime(true)
                     }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
@@ -584,11 +589,16 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         synchronized(lock) {
             for (result in results.values) {
                 val previous = store.segmentCaptions(result.segmentId)
-                val aligned = aligner.align(result, activities).map { fresh ->
+                val hasLiteEvidence = activities.any { it.sessionSpeakerId in liteVoiceEvidence &&
+                    it.endMs > result.startMs && it.startMs < result.endMs }
+                val aligned = (if (hasLiteEvidence) liteAligner else aligner).align(result, activities).map { fresh ->
                     val prior = previous.firstOrNull { it.id == fresh.id }
                         ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
                     val confirmed = prior?.speakerId?.let { store.binding(it)?.status == BindingStatus.CONFIRMED } == true
-                    val identity = if (prior?.isFinal == true && prior.speakerId != null && (!prior.uncertain || confirmed)) {
+                    val preserve = prior?.speakerId?.let { it !in liteVoiceEvidence } != false ||
+                        confirmed || prior?.contactId != null
+                    val emissionSplit = result.emissionWordTimings && fresh.id != result.segmentId
+                    val identity = if (!emissionSplit && preserve && prior?.isFinal == true && prior.speakerId != null && (!prior.uncertain || confirmed)) {
                         // Keep confirmed authorship, but late overlap/conflict MUST make the text visible again.
                         fresh.copy(speakerId = prior.speakerId, contactId = prior.contactId,
                             overlap = prior.overlap || fresh.overlap,
@@ -624,22 +634,38 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     fun metricsSnapshot(): PipelineMetrics = PipelineMetrics(
         if (capturedSamples == 0L) 0.0 else (asrComputeNs + speakerComputeNs) / 1e9 / (capturedSamples / 16000.0),
         dropped, store.allCaptions().size, latestMs)
-    /** Use aligned final text and its single-speaker PCM interval, never provisional text or overlap. */
+    /** Pitch evidence follows speaker activity, not ASR segment boundaries. Text is optional. */
     private fun updateVoiceTraits(nowMs: Long) {
-        val candidates = synchronized(lock) {
+        val (candidates, spans) = synchronized(lock) {
             results.values.filter { it.isFinal && it.endMs >= nowMs - 30_000 && it.endMs <= nowMs - 1000 }
-                .flatMap { store.segmentCaptions(it.segmentId) }.sortedBy { it.startMs }
+                .flatMap { store.segmentCaptions(it.segmentId) }.sortedBy { it.startMs } to activities.toList()
         }
+        var changed = false
         for (caption in candidates) {
             val id = caption.speakerId ?: continue
-            if (!caption.isFinal || caption.overlap || caption.uncertain || caption.contactId != null ||
-                store.binding(id)?.contactId != null || !voiceTraits.needsEvidence(id, caption.startMs)) continue
-            val pcm = samples(caption.startMs, caption.endMs) ?: continue
-            try { voiceTraits.observe(id, caption.startMs, caption.endMs, pcm, caption.text) }
-            finally { pcm.fill(0f) }
+            if (caption.isFinal && !caption.overlap && !caption.uncertain && caption.contactId == null &&
+                store.binding(id)?.contactId == null) {
+                val previous = voiceTraits.label(id)
+                voiceTraits.observeText(id, caption.startMs, caption.endMs, caption.text)
+                changed = changed || previous != voiceTraits.label(id)
+            }
         }
+        for (span in spans.sortedBy { it.startMs }) {
+            val id = span.sessionSpeakerId
+            if (span.overlap || store.binding(id)?.contactId != null || span.endMs > nowMs - 1000 ||
+                span.endMs < nowMs - 30_000) continue
+            val start = voiceTraits.evidenceStart(id, maxOf(span.startMs, nowMs - 30_000)) ?: continue
+            if (span.endMs - start < 50 || spans.any { it.endMs > start && it.startMs < span.endMs &&
+                    (it.overlap || it.sessionSpeakerId != id) }) continue
+            val pcm = samples(start, span.endMs) ?: continue
+            try { voiceTraits.observe(id, start, span.endMs, pcm, "") }
+            finally { pcm.fill(0f) }
+            changed = changed || voiceTraits.label(id) != null
+        }
+        if (changed) onChanged()
     }
-    fun speakerName(id: String) = voiceTraits.label(id) ?: registry.label(id)
+    fun voiceDescription(id: String) = voiceTraits.label(id)
+    fun speakerName(id: String) = voiceDescription(id) ?: registry.label(id)
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }

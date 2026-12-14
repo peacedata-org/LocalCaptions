@@ -75,8 +75,10 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
             val lastFrame = output.frames.getOrNull(lastToken) ?: firstFrame
             val end = (origin + (lastFrame + 1) * 40L).coerceIn(start, latestEndMs)
             if (text.any { it.isLetterOrDigit() }) {
+                val words = if (final) GigaAmPublication.emissionWords(output.text, firstChar,
+                    firstChar + text.length, output.tokenEndChars, output.frames, origin, start, end) else emptyList()
                 val result = AsrResult("$sessionId:gigaam:$generation:$segment", start, end, text,
-                    isFinal = final, exactWordTimings = false)
+                    words = words, isFinal = final, emissionWordTimings = words.isNotEmpty())
                 results += result
                 if (final) { segment++; lastFinal = result; partial = null } else partial = result
             } else partial = null

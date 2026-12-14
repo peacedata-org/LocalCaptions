@@ -131,7 +131,7 @@ internal fun CaptionReader(
                         val dot = if (caption.isSelf) MaterialTheme.colorScheme.onSurfaceVariant
                             else speakerDots[markerIndex(requireNotNull(caption.speakerId))]
                         Box(Modifier.size(9.dp).background(dot, CircleShape))
-                        Text(if (caption.isSelf) "Я" else if (caption.uncertain) "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+                        Text(if (caption.isSelf) "Я" else if (caption.uncertain) caption.voiceDescription?.let { "$it (?)" } ?: "Голос не определён" else names[caption.speakerId] ?: caption.speakerName, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -193,7 +193,7 @@ private fun ReaderControlsPanel(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-                        FilterChip(selected = state.preferences.speakerMode == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+                        FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
                             enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable), modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
