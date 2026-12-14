@@ -135,6 +135,7 @@ data class AppPreferences(
     val bluetoothInputAccepted: Boolean = false,
     val autoFull: Boolean = true,
     val fullRealtimeResults: Set<String> = emptySet(),
+    val onboardingComplete: Boolean = false,
 ) {
     fun startMode(modelKey: String, fullAvailable: Boolean): SpeakerMode = when {
         !autoFull -> speakerMode

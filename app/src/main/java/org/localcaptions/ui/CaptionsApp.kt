@@ -24,7 +24,7 @@ import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import kotlinx.coroutines.flow.first
 
-private fun calmColors(dark: Boolean): ColorScheme {
+internal fun calmColors(dark: Boolean): ColorScheme {
     fun tone(light: Long, night: Long) = Color(if (dark) night else light)
     val bg = tone(0xFFF0EFEC, 0xFF1A1B19)
     val surface = tone(0xFFFFFFFF, 0xFF252623)

@@ -14,6 +14,9 @@ import androidx.core.view.WindowCompat
 import org.localcaptions.core.ThemeMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.localcaptions.ui.CaptionsApp
+import org.localcaptions.ui.Onboarding
+import org.localcaptions.ui.calmColors
+import androidx.compose.material3.MaterialTheme
 
 class MainActivity : ComponentActivity() {
     private val model: CaptionsViewModel by viewModels()
@@ -58,6 +61,11 @@ class MainActivity : ComponentActivity() {
             val actions = model.actions { action ->
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
+            }
+            if (!state.preferencesLoaded) return@setContent
+            if (!state.preferences.onboardingComplete && !(BuildConfig.DEBUG && model.debugInputWav != null)) {
+                MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { Onboarding(state, actions) }
+                return@setContent
             }
             CaptionsApp(state, actions.copy(onInput = { id ->
                 if (state.inputs.any { it.id == id && it.bluetooth }) withBluetoothPermission { actions.onInput(id) }

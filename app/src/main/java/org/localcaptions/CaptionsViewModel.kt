@@ -77,7 +77,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelNpu() { preparation?.cancel() }
 
     init {
-        viewModelScope.launch {
+        val npuProbe = viewModelScope.launch {
             val status = withContext(Dispatchers.IO) {
                 models.jitKey?.let { key ->
                     models.npuRoot.listFiles()?.filter { it.name != key }?.forEach { it.deleteRecursively() }
@@ -125,12 +125,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         }
         power.addThermalStatusListener(app.mainExecutor, thermalListener)
         viewModelScope.launch {
+            npuProbe.join()
             settings.preferences.collect { prefs ->
                 summaryPreferenceEnabled = prefs.saveSummaries
                 setSummaryEnabled(prefs.saveSummaries)
                 // Persisted Android device IDs may change after reconnect/reboot. Revalidate each launch.
                 val actualPrefs = if (prefs.preferBuiltInInput) prefs.copy(preferredInputId = capture.builtInId()) else prefs
-                update { it.copy(preferences = actualPrefs) }
+                update { it.copy(preferences = actualPrefs, preferencesLoaded = true) }
                 pipeline.updatePreferences(actualPrefs)
             }
         }
@@ -169,6 +170,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onTheme = { theme -> preference { it.copy(theme = theme) } },
         onHideExcluded = { enabled -> preference { it.copy(hideExcluded = enabled) } },
         onAutomaticRecognition = { enabled -> preference { it.copy(automaticRecognition = enabled) } },
+        onFinishOnboarding = { preference { it.copy(onboardingComplete = true) } },
         onPrepareNpu = ::prepareNpu, onCancelNpu = ::cancelNpu,
         onKeepScreenOn = { enabled -> preference { it.copy(keepScreenOn = enabled) } },
         onSaveSummaries = { enabled ->

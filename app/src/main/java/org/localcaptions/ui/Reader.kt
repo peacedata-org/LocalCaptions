@@ -50,7 +50,7 @@ private val UiCaption.label get() = when {
 }
 
 @Composable
-private fun Glyph(resource: Int, description: String? = null) =
+internal fun Glyph(resource: Int, description: String? = null) =
     Icon(painterResource(resource), description, Modifier.size(20.dp))
 
 @Composable
@@ -196,6 +196,15 @@ internal fun CaptionReader(
 private fun Detail(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
+internal fun CaptionSizeControls(size: Int, onSize: (Int) -> Unit) {
+    IconButton({ onSize((size - 2).coerceAtLeast(18)) }, enabled = size > 18,
+        modifier = Modifier.semantics { contentDescription = "Уменьшить размер субтитров" }) { Text("А−") }
+    Text(size.toString())
+    IconButton({ onSize((size + 2).coerceAtMost(42)) }, enabled = size < 42,
+        modifier = Modifier.semantics { contentDescription = "Увеличить размер субтитров" }) { Text("А+") }
+}
+
+@Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) {
     Surface(shape = MaterialTheme.shapes.large) { Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), content = content) }
 }
@@ -234,12 +243,7 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 HorizontalDivider()
                 ReaderRow {
                     Glyph(R.drawable.reader_type); Text("Размер текста", Modifier.weight(1f))
-                    val size = state.preferences.textSizeSp
-                    IconButton({ actions.onTextSize((size - 2).coerceAtLeast(18)) }, enabled = size > 18,
-                        modifier = Modifier.semantics { contentDescription = "Уменьшить размер субтитров" }) { Text("А−") }
-                    Text(size.toString())
-                    IconButton({ actions.onTextSize((size + 2).coerceAtMost(42)) }, enabled = size < 42,
-                        modifier = Modifier.semantics { contentDescription = "Увеличить размер субтитров" }) { Text("А+") }
+                    CaptionSizeControls(state.preferences.textSizeSp, actions.onTextSize)
                 }
                 HorizontalDivider()
                 ReaderRow(onMicrophone) { Glyph(R.drawable.reader_mic); Text("Микрофон"); Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(state.actualInput) }; Glyph(R.drawable.reader_right) }

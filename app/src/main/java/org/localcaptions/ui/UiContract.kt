@@ -56,6 +56,7 @@ data class UiEnrollment(
 )
 
 data class AppUiState(
+    val preferencesLoaded: Boolean = false,
     val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
     val preferences: AppPreferences = AppPreferences(),
     val listening: Boolean = false,
@@ -83,6 +84,7 @@ data class AppUiState(
 
 /** All persistent changes and audio work belong to the host, never to composables. */
 data class AppActions(
+    val onFinishOnboarding: () -> Unit = {},
     val onStart: () -> Unit = {},
     val onStop: () -> Unit = {},
     val onMode: (SpeakerMode) -> Unit = {},
