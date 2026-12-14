@@ -45,4 +45,14 @@ qnn-context-binary-generator --model libQnnModelDlc.so --backend libQnnHtp.so \
 
 `ctx.json`: `{"backend_extensions":{"shared_library_path":"libQnnHtpNetRunExtensions.so","config_file_path":"/w/artifacts/htp.json"}}`; содержимое `htp.json`: `{"devices":[{"device_id":0,"dsp_arch":"v75"}]}`. Для v81 заменить ревизию. Для проверки прогретого графа подставить `steady.onnx`, **не** использовать его как полный энкодер.
 
+Для сверки собранного `steady` context — в модельном каталоге `STATIC` заменить только step полным статическим FP32 ONNX, затем выполнить:
+
+```bash
+python "$E/dump_steady_step.py" "$STATIC" eval-data/golos-quick "$D/fixture"
+qnn-net-run --backend libQnnHtp.so --retrieve_context "$D/steady75.bin" \
+  --input_list "$D/fixture/list" --output_dir "$D/em75" --use_native_input_files --use_native_output_files
+```
+
+Сравнить `$D/em75/Result_0/encoded_native.raw` (little-endian FP16, 3072 значения) с `$D/fixture/expected.npy` из полного ORT-графа. Проверить `isfinite` **до** вычисления метрики близости. Для телефона скопировать те же сырые входы, в `list` заменить пути, передать контекст его ревизии, а не контекст v75.
+
 Для WER штатного int8 — `python3 tools/asr_eval.py run --host --set golos-quick --tag htp-before`. Для контроля ORT скопировать каталог модели, заменить только `rnnt_dynamic_stream_step.onnx` статическим FP32 и передать `--model-dir` и другой `--tag`. Для прогона *самого FlatBuffer*, а не экспортированного ONNX, использовали одноразовую копию checkout; `host-only.patch` заменяет только вызов step локальным Unix-сокетом. В отдельном Docker с LiteRT запустить `python -I experiments/gigaam-htp/eval_encoder.py <w16.tflite> <путь-к-копии>/asr.sock`; в копии применить `git apply <путь-к-host-only.patch>` и запустить ту же команду `run --host` с исходным CPU `--model-dir` и `--tag htp-w16`. Копия должна видеть подготовленный `eval-data/golos-quick`. Патч не применяется к коду приложения. Сокет передаёт один шаг за запрос; кеш замкнут на выход предыдущего шага кандидата, кроме reset. Этот RTF включает IPC и не предсказывает RTF NPU.
