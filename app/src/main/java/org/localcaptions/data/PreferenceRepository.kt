@@ -30,6 +30,7 @@ class PreferenceRepository(context: Context) {
     suspend fun update(transform: (AppPreferences) -> AppPreferences) {
         store.edit { values ->
             val next = transform(decode(values))
+            values[ONBOARDED] = next.onboardingComplete
             values[MODE] = next.speakerMode.name
             values[AUTO_FULL] = next.autoFull
             values[FULL_RESULTS] = next.fullRealtimeResults
@@ -48,6 +49,7 @@ class PreferenceRepository(context: Context) {
     }
 
     private fun decode(p: Preferences) = AppPreferences(
+        onboardingComplete = p[ONBOARDED] ?: false,
         speakerMode = p[MODE]?.let { runCatching { SpeakerMode.valueOf(it) }.getOrNull() } ?: SpeakerMode.LITE,
         textSizeSp = (p[SIZE] ?: 26).coerceIn(18, 42),
         theme = p[THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
@@ -64,6 +66,7 @@ class PreferenceRepository(context: Context) {
     )
 
     private companion object {
+        val ONBOARDED = booleanPreferencesKey("onboarding_complete")
         val MODE = stringPreferencesKey("speaker_mode")
         val AUTO_FULL = booleanPreferencesKey("auto_full")
         val FULL_RESULTS = stringSetPreferencesKey("full_realtime_results")
