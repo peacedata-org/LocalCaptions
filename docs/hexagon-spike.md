@@ -1,6 +1,6 @@
 # Hexagon HTP: результат эксперимента (OnePlus 15)
 
-**Вердикт: HTP работает, но не заменяет GPU.** Немотрон компилируется и действительно исполняется на Hexagon SM8850 (v81), однако JIT занимает более двух минут, одиночный шаг медленнее GPU, а длительная нагрузка не удерживает FULL. Обычный APK не меняет backend и зависимости. Экспериментальная сборка `-PhexagonSpike=true` оставлена только для повторных исследований.
+**Обычный APK:** encoder Nemotron по умолчанию использует FP16 AOT на SM8650 (Galaxy S24 Ultra, v75) и SM8850 (OnePlus 15, v81). Граф выбирается строго по SoC. При ошибке загрузки или выполнения используется GPU FP32; другие SoC сразу используют GPU. Ниже — история выбора бэкенда: ранние выводы относятся к своим версиям графов и бюджета FULL. Для SM8650 нет проверки на телефоне.
 
 ## Путь и фактическое исполнение
 
@@ -114,16 +114,17 @@ INT8: CPU-часть (`CONV_2D`) в эмуляции посчитана в FP32 
 ## Повтор эксперимента
 
 ```bash
-scripts/ci.sh                                                     # обычная сборка, QAIRT не входит
-QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 CALIB=<dump> scripts/hexagon-aot.sh  # v5 mixed AOT-asset (gitignored); `fp16` — прежний
+# В окружении AOT: восстановить FP16 assets для обеих SoC.
+QAIRT_SDK_ROOT=~/qairt/qairt/2.52.0.261104 LIBCXX_DIR=<libcxx-dir> scripts/hexagon-aot.sh
+scripts/ci.sh                                                     # обычная сборка с QAIRT
 STEPS=13,26 QAIRT_SDK_ROOT=… python scripts/hexagon/emulate.py <ctx.bin> <dump> <tag> 2 <inputs>  # сверка; compare.py, extract_ctx.py
-scripts/docker-gradle.sh -PhexagonSpike=true :app:assembleDebug :app:assembleDebugAndroidTest
+scripts/docker-gradle.sh -PgpuOnly=true :app:assembleDebug        # необязательный APK без QAIRT
 scripts/hexagon-device.sh <serial> <public.wav> 300                # GPU против HTP на SM8850
 ```
 
 `HexagonSpikeTest` (`-e hexagonSpike true`) сравнивает GPU FP32 и AOT HTP на синтетическом входе. `DiarizationDiagnosticTest` и `PipelineEnduranceBenchmark` запускаются из `hexagon-device.sh`. Не хранить в Git аудио, сырые логиты, device logs или benchmark JSON. Сравнивать только одинаковые непрерывные интервалы FULL.
 
-**Следующее действие:** GPU остаётся по умолчанию. На OnePlus 15 (не на зарядке, если нужен ток) повторить `hexagon-device.sh` с v5. HTP имеет смысл, если RTF диаризации не хуже GPU (0,263) и FULL держится 300 с; затем замкнутая сверка на телефоне (`DiarizationDiagnosticTest`). Если v5 не быстрее FP16 — узкое место не матмулы, нужен device-профиль QNN.
+**План на момент раунда 4:** GPU остаётся по умолчанию. На OnePlus 15 (не на зарядке, если нужен ток) повторить `hexagon-device.sh` с v5. HTP имеет смысл, если RTF диаризации не хуже GPU (0,263) и FULL держится 300 с; затем замкнутая сверка на телефоне (`DiarizationDiagnosticTest`). Если v5 не быстрее FP16 — узкое место не матмулы, нужен device-профиль QNN.
 
 ## Round 4 on device: v5 mixed precision is slower than FP16 (2026-12-12)
 

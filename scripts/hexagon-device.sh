@@ -4,7 +4,7 @@
 #   scripts/hexagon-device.sh SERIAL WAV [SECONDS=300]
 #
 # WAV: mono PCM16 16 kHz public recording (e.g. the Golos concatenation in docs/hexagon-spike.md); it is copied into
-# app-private storage only. Builds the normal APK (GPU) and the -PhexagonSpike=true APK (needs scripts/hexagon-aot.sh).
+# app-private storage only. Builds the GPU-only control and the normal HTP-capable APK (needs scripts/hexagon-aot.sh).
 # Each endurance run starts once the battery has cooled to COOL_C (default 33 °C). Results: artifacts/hexagon-<time>/.
 set -euo pipefail
 cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,13 +44,13 @@ run() { # label, gradle flags...
   a exec-out run-as org.localcaptions rm -f files/hexagon.wav
 }
 sha256sum app/src/hexagon/assets/models/nemotron-htp/*.tflite | tee -a "$out/summary.txt"
-run gpu
-run htp -PhexagonSpike=true
+run gpu -PgpuOnly=true
+run htp
 python3 - "$out" <<'EOF' | tee -a "$out/summary.txt"
 import json, re, statistics, sys
 from pathlib import Path
 out = Path(sys.argv[1])
-print('backend  load_ms  pipeline_startup_ms  diar_rtf  fell_back  rtf_final  rtf_max  errors  current_median_uA  temp_C(start->end)  thermal_max')
+print('backend  load_ms  pipeline_startup_ms  diar_rtf  fell_back  rtf_final  rtf_max  errors  dropped_blocks  current_median_uA  temp_C(start->end)  thermal_max')
 for label in ('gpu', 'htp'):
     d, e = (json.loads((out / f'{label}-{k}.json').read_text()) for k in ('diarization', 'endurance'))
     obs = [o for o in e['observations'] if o['elapsedSeconds'] >= 15]
@@ -58,7 +58,7 @@ for label in ('gpu', 'htp'):
     temp = [o['batteryTemperatureC'] for o in obs if o['batteryTemperatureC'] is not None]
     startup = re.findall(r'startupMs=(\d+)', (out / f'{label}-logcat.txt').read_text())
     print(label, d['modelLoadMs'], startup[-1] if startup else None, round(d['rtf'], 3), e['modeEverFellBack'], round(e['rtfFinal'], 3),
-          round(e['rtfMaximumCumulative'], 3), e['engineErrors'], statistics.median(cur) if cur else None,
+          round(e['rtfMaximumCumulative'], 3), e['engineErrors'], e['droppedAudioBlocks'], statistics.median(cur) if cur else None,
           f'{temp[0]}->{temp[-1]}' if temp else None, e['thermalStatusMax'], sep='  ')
     for message in e.get('engineErrorMessages', []): print(f'  {label} error {message}')
     if any(o.get('chargingPlug') for o in obs): print(f'  {label}: charging during the run, battery current is not a drain measurement')

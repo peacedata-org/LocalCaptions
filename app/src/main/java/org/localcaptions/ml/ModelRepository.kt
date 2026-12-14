@@ -26,12 +26,15 @@ class ModelRepository(private val context: Context) {
         }
     }
 
-    class Hexagon(val libraryDir: String, val assets: AssetManager)
+    class Hexagon(val libraryDir: String, val assets: AssetManager, val graph: String)
 
-    // The experimental APK only attempts HTP on the SoC its AOT graph targets; all other devices keep GPU.
+    // Only attempt HTP on the SoC its AOT graph targets; all other devices keep GPU.
     val hexagon: Hexagon?
-        get() = if (BuildConfig.HEXAGON_SPIKE && Build.SOC_MODEL.equals("SM8850", ignoreCase = true))
-            Hexagon(context.applicationInfo.nativeLibraryDir, context.assets) else null
+        get() {
+            val soc = Build.SOC_MODEL.lowercase()
+            if (!BuildConfig.BUNDLE_HTP || (soc != "sm8650" && soc != "sm8850")) return null
+            return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
+        }
 
     fun directory(id: String): File {
         require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }

@@ -44,7 +44,7 @@ class DiarizationDiagnosticTest {
                     var overlapFrames = 0L
                     val loadStarted = System.nanoTime()
                     val hexagon = InstrumentationRegistry.getArguments().getString("hexagonSpike") == "true"
-                    if (hexagon) checkNotNull(models.hexagon) { "Requires SM8850 and -PhexagonSpike=true" }
+                    if (hexagon) checkNotNull(models.hexagon) { "Requires SM8650/SM8850 and a bundled HTP graph" }
                     NemotronFullDiarizer(models.directory("nemotron"), models.hexagon.takeIf { hexagon }).use { engine ->
                         if (hexagon) assertEquals(Accelerator.NPU, engine.encoderAccelerator)
                         val loadMs = (System.nanoTime() - loadStarted) / 1_000_000
@@ -78,6 +78,7 @@ class DiarizationDiagnosticTest {
                             finally { packet.fill(0f) }
                         }
                         activities += engine.flush()
+                        if (hexagon) assertEquals(Accelerator.NPU, engine.encoderAccelerator)
                         val inferenceMs = (System.nanoTime() - started) / 1_000_000
                         assertTrue("Flush must not duplicate speaker activity", engine.flush().isEmpty())
                         val rows = JSONArray()

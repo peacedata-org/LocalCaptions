@@ -21,7 +21,7 @@ interface FullDiarizer : AutoCloseable {
 
 /**
  * Real eight-speaker streaming Nemotron with AOSC cache + FIFO. Compile and use on one worker thread.
- * FP32 GPU is the default and the fallback if the experimental AOT HTP encoder cannot initialize.
+ * SM8650/SM8850 prefer the FP16 HTP encoder; other devices and fallback use FP32 GPU.
  */
 class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.Hexagon? = null) : FullDiarizer {
     private fun backend(hexagon: ModelRepository.Hexagon? = null): Pair<Environment, LiteRtEngine> {
@@ -29,7 +29,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
         val environment = if (hexagon == null) Environment.create()
             else Environment.create(mapOf(Environment.Option.DispatchLibraryDir to hexagon.libraryDir))
         try {
-            val engine = LiteRtEngine(environment, modelDir, htpAssets = hexagon?.assets)
+            val engine = LiteRtEngine(environment, modelDir, hexagon = hexagon)
             Log.i("NemotronBackend", "${engine.encoderAccelerator} encoder load ${engine.encoderCompileMs} ms")
             return environment to engine
         } catch (failure: Throwable) {

@@ -32,12 +32,13 @@ class HexagonSpikeTest {
             val env = if (htp) Environment.create(mapOf(Environment.Option.DispatchLibraryDir to hexagon.libraryDir))
                 else Environment.create()
             try {
-                LiteRtEngine(env, dir, htpAssets = hexagon.assets.takeIf { htp }).use { engine ->
+                LiteRtEngine(env, dir, hexagon = hexagon.takeIf { htp }).use { engine ->
                     val name = engine.encoderAccelerator
                     Log.i("HexagonSpike", "$name load ${engine.encoderCompileMs} ms")
                     val start = System.nanoTime()
                     val result = engine.encoder(packed, bias, cos, sin)
                     Log.i("HexagonSpike", "$name step ${(System.nanoTime() - start) / 1e6} ms")
+                    org.junit.Assert.assertEquals(name, engine.encoderAccelerator)
                     assertTrue(result.all { it.isFinite() })
                     return result
                 }

@@ -1,6 +1,6 @@
 package org.localcaptions.ml.nemotron
 
-import android.content.res.AssetManager
+import org.localcaptions.ml.ModelRepository
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -8,8 +8,7 @@ import com.google.ai.edge.litert.TensorBuffer
 import java.io.File
 
 /**
- * The two Nemotron-3-Diarization graphs on LiteRT CompiledModel. GPU is the default; with [htpAssets] the
- * experimental build loads graph B ahead-of-time compiled for Hexagon ([HTP_ENCODER]; [env] must carry only the
+ * The two Nemotron-3-Diarization graphs on LiteRT CompiledModel. With [hexagon] the app loads graph B ahead-of-time compiled for Hexagon ([env] must carry only the
  * dispatch library, so nothing is JIT-compiled). A graph that does not load throws.
  *
  * graph A ([FRONTEND]) always runs with GpuOptions precision FP32: it is 0.2 ms, and its rows go into the speaker
@@ -23,9 +22,9 @@ class LiteRtEngine(
   private val frontendFile: String = FRONTEND,
   private val encoderFile: String = ENCODER,
   precision: Precision = Precision.FP32,
-  private val htpAssets: AssetManager? = null,
+  private var hexagon: ModelRepository.Hexagon? = null,
 ) : Engine {
-  val encoderAccelerator = if (htpAssets == null) Accelerator.GPU else Accelerator.NPU
+  val encoderAccelerator get() = if (hexagon == null) Accelerator.GPU else Accelerator.NPU
 
 
   /** graph B GPU precision: FP32 (matches the fp32 reference), FP16 (the delegate default), FP16 with FP32 accumulation. */
@@ -91,8 +90,8 @@ class LiteRtEngine(
     return options
   }
 
-  private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>, htp: AssetManager? = null): Graph {
-    if (htp != null) return Graph(CompiledModel.create(htp, HTP_ENCODER, CompiledModel.Options(Accelerator.NPU), env), inputs, outputs)
+  private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>, htp: ModelRepository.Hexagon? = null): Graph {
+    if (htp != null) return Graph(CompiledModel.create(htp.assets, htp.graph, CompiledModel.Options(Accelerator.NPU), env), inputs, outputs)
     val path = File(modelsDir, file)
     check(path.exists()) { "model not found: ${path.absolutePath} (run scripts/install_to_device.sh)" }
     return Graph(CompiledModel.create(path.absolutePath, options(p), env), inputs, outputs)
@@ -100,7 +99,7 @@ class LiteRtEngine(
 
   private fun compileEncoder(p: Precision): Graph {
     val t0 = System.nanoTime()
-    val g = compile(encoderFile, p, listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin"), listOf("logits"), htpAssets)
+    val g = compile(encoderFile, p, listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin"), listOf("logits"), hexagon)
     encoderCompileMs = (System.nanoTime() - t0) / 1e6
     return g
   }
@@ -121,6 +120,19 @@ class LiteRtEngine(
   }
 
   override fun encoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
+    try { return runEncoder(packed, bias, cos, sin) } catch (failure: Throwable) {
+      if (hexagon == null || (failure !is Exception && failure !is LinkageError)) throw failure
+      android.util.Log.w("NemotronBackend", "HTP inference failed; retrying step on GPU", failure)
+      hexagon = null
+      val gpu = compileEncoder(Precision.FP32)
+      b.close()
+      b = gpu
+      ropeWritten = null
+      return runEncoder(packed, bias, cos, sin)
+    }
+  }
+
+  private fun runEncoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
     b.ins.getValue("packed_embeds").writeFloat(packed)
     b.ins.getValue("attn_bias").writeFloat(bias)
     if (ropeWritten !== cos) { // the RoPE tables are constant: written once per compiled graph
@@ -140,10 +152,6 @@ class LiteRtEngine(
   companion object {
     const val FRONTEND = "nemotron3_diar_frontend.tflite"
     const val ENCODER = "nemotron3_diar_encoder_low_latency_fp16.tflite"
-
-    /** [ENCODER] in mixed precision (FULLY_CONNECTED W8A8, BATCH_MATMUL/CONV_2D A16W8, rest FP16), AOT-compiled for SM8850 (Hexagon v81) by
-     * scripts/hexagon-aot.sh; only in -PhexagonSpike=true APKs. Float I/O, same tensors as [ENCODER]. */
-    const val HTP_ENCODER = "models/nemotron-htp/nemotron3_diar_encoder_htp_sm8850.tflite"
 
     /** graph B of the offline pass (StreamConfig.OFFLINE, T = 684). */
     const val ENCODER_OFFLINE = "nemotron3_diar_encoder_offline_fp16.tflite"
