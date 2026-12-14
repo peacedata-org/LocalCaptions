@@ -31,6 +31,8 @@ class NpuCompiler : Service() {
         Thread {
             val success = runCatching {
                 val models = ModelRepository(this)
+                val key = checkNotNull(models.jitKey)
+                models.npuRoot.listFiles()?.filter { it.name != key }?.forEach { check(it.deleteRecursively()) }
                 val stage = File(models.npuRoot, attempt)
                 check(stage.mkdirs())
                 val source = File(models.directory("nemotron"), LiteRtEngine.ENCODER)

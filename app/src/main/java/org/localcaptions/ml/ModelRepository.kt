@@ -41,7 +41,8 @@ class ModelRepository(private val context: Context) {
         val dir = File(npuRoot, key)
         val graph = File(dir, "graph.tflite")
         val marker = File(dir, "sha256")
-        return graph.takeIf { it.isFile && marker.isFile && sha256(it) == marker.readText() }
+        return try { graph.takeIf { it.isFile && marker.length() == 64L && sha256(it) == marker.readText() } }
+        catch (_: java.io.IOException) { null }
     }
 
     val hexagon: Hexagon?
