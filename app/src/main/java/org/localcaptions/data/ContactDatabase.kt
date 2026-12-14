@@ -91,8 +91,16 @@ internal val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class], version = 2, exportSchema = true)
+internal val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE history_lines (conversation TEXT NOT NULL, position INTEGER NOT NULL, speaker TEXT, payload BLOB NOT NULL, PRIMARY KEY(conversation, position), FOREIGN KEY(conversation) REFERENCES conversation_summaries(id) ON DELETE CASCADE)")
+        db.execSQL("CREATE TABLE history_voices (conversation TEXT NOT NULL, speaker TEXT NOT NULL, label BLOB, vector BLOB, model TEXT, version TEXT, duration INTEGER NOT NULL, PRIMARY KEY(conversation, speaker), FOREIGN KEY(conversation) REFERENCES conversation_summaries(id) ON DELETE CASCADE)")
+    }
+}
+
+@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class, HistoryLine::class, HistoryVoice::class], version = 3, exportSchema = true)
 internal abstract class ContactDatabase : RoomDatabase() {
     abstract fun contacts(): ContactDao
     abstract fun summaries(): SummaryDao
+    abstract fun history(): HistoryDao
 }

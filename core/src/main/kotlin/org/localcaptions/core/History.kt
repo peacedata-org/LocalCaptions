@@ -24,5 +24,5 @@ fun historyPurge(rows: List<HistorySize>, now: Long, texts: Retention, voices: R
 }
 
 fun List<SummaryUtterance>.withHistoryLabels(names: Map<String, String>) = map { line ->
-    names[line.speakerId]?.let { line.copy(speakerName = it) } ?: line
+    names[line.speakerId]?.let { line.copy(speakerName = it, speakerId = null) } ?: line
 }

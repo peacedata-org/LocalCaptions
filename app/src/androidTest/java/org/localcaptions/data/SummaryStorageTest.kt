@@ -13,7 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.localcaptions.core.ConversationSummary
+import org.localcaptions.core.*
 
 @RunWith(AndroidJUnit4::class)
 class SummaryStorageTest {
@@ -49,6 +49,29 @@ class SummaryStorageTest {
         } finally { repository.delete(earlier.id); repository.delete(later.id); repository.close() }
     }
 
+    @Test fun bindingMovesOnlyItsOwnTemporaryVectorAndLabelsAllOccurrences() = runBlocking {
+        val contacts = ContactRepository(Room.inMemoryDatabaseBuilder(context, ContactDatabase::class.java).build())
+        val history = SummaryRepository(contacts)
+        try {
+            val now = System.currentTimeMillis()
+            val prefs = AppPreferences()
+            val summary = ConversationSummary(startedAt = now, endedAt = now, zoneId = "UTC", title = "Тест", body = "…")
+            val lines = listOf("a", "b", "a").mapIndexed { i, speaker -> SummaryUtterance("$i", 0, 100, "…", speakerId = speaker) }
+            val contact = Contact(name = "Тест")
+            val sample = VoiceProfile(contactId = "a", modelId = "fixture", modelVersion = "1", embedding = floatArrayOf(1f, 0f), quality = ProfileQuality(2000))
+            history.saveConversation(summary, lines, mapOf("a" to sample), prefs)
+            history.bind(summary.id, "a", contact, true, prefs)
+            assertEquals(listOf(contact.name, null, contact.name), history.transcript(summary.id).first().map { it.speakerName })
+            assertEquals(1, contacts.profiles(contact.id).size)
+            history.bind(summary.id, "b", contact, false, prefs)
+            assertEquals(1, contacts.profiles(contact.id).size)
+            assertTrue(history.transcript(summary.id).first().none { it.hasVoice })
+            history.delete(summary.id)
+            assertTrue(history.transcript(summary.id).first().isEmpty())
+            assertEquals(1, contacts.profiles(contact.id).size)
+        } finally { contacts.close() }
+    }
+
     @Test fun versionOneMigrationPreservesEncryptedContactsAndProfilesAndAddsEmptyHistory() = runBlocking {
         val name = "migration-summary-${UUID.randomUUID()}.db"
         val cipher = ProfileCipher()
@@ -70,9 +93,9 @@ class SummaryStorageTest {
                 arrayOf<Any>("legacy-profile", "legacy-contact", protectedVector))
             old.version = 1
         }
-        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2).build()
+        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
         try {
-            assertEquals(2, migrated.openHelper.writableDatabase.version)
+            assertEquals(3, migrated.openHelper.writableDatabase.version)
             val contact = migrated.contacts().observeContacts().first().single()
             assertEquals("legacy-contact", contact.id)
             assertEquals("EXCLUDED", contact.type)

@@ -1,8 +1,11 @@
 package org.localcaptions.data
 
 import android.content.Context
-import androidx.room.Room
-import androidx.room.RoomDatabase
+import androidx.room.withTransaction
+import kotlinx.coroutines.flow.combine
+import java.nio.ByteBuffer
+import org.json.JSONArray
+import org.localcaptions.core.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -11,12 +14,11 @@ import kotlinx.coroutines.withContext
 import org.localcaptions.core.ConversationSummary
 import org.localcaptions.core.SummarySourceKind
 
-/** Only explicitly enabled conversation summaries persist. Never accepts PCM or raw transcripts. */
-class SummaryRepository(context: Context) : AutoCloseable {
-    private val database = Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
-        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-        .addMigrations(MIGRATION_1_2)
-        .build()
+class SummaryRepository private constructor(private val contacts: ContactRepository, private val ownsDb: Boolean) : AutoCloseable {
+    constructor(context: Context) : this(ContactRepository(context), true)
+    constructor(contacts: ContactRepository) : this(contacts, false)
+    private val database = contacts.database
+    private val history = database.history()
     private val dao = database.summaries()
     private val cipher = ProfileCipher()
 
@@ -30,6 +32,58 @@ class SummaryRepository(context: Context) : AutoCloseable {
             protect(summary.body, summary.id, "body"),
             summary.sourceKind.name, summary.engine,
             summary.coverageNote?.let { protect(it, summary.id, "coverage") }))
+    }
+
+    suspend fun saveConversation(summary: ConversationSummary, lines: List<SummaryUtterance>, samples: Map<String, VoiceProfile>, prefs: AppPreferences) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            save(summary)
+            lines.forEachIndexed { index, line ->
+                val json = JSONArray().put(line.text).put(line.speakerName.orEmpty()).toString()
+                history.insert(HistoryLine(summary.id, index, line.speakerId, protect(json, summary.id, "line:$index")))
+            }
+            for (id in lines.mapNotNull { it.speakerId }.distinct()) {
+                val sample = samples[id]
+                val protected = sample?.embedding?.let { vector ->
+                    val bytes = ByteArray(vector.size * 4)
+                    try { ByteBuffer.wrap(bytes).asFloatBuffer().put(vector); cipher.encrypt(bytes, aad(summary.id, "voice:$id")) }
+                    finally { vector.fill(0f); bytes.fill(0) }
+                }
+                history.insert(HistoryVoice(summary.id, id, null, protected, sample?.modelId, sample?.modelVersion, sample?.quality?.cleanSpeechMs ?: 0))
+            }
+            purge(prefs)
+        }
+    }
+
+    fun transcript(id: String): Flow<List<SummaryUtterance>> = combine(history.lines(id), history.voices(id)) { rows, voices ->
+        val names = voices.mapNotNull { v -> v.label?.let { v.speaker to unprotect(it, id, "label:${v.speaker}") } }.toMap()
+        val available = voices.filter { it.vector != null }.mapTo(hashSetOf()) { it.speaker }
+        rows.map { row ->
+            val json = JSONArray(unprotect(row.payload, id, "line:${row.position}"))
+            SummaryUtterance(row.position.toString(), 0, 0, json.getString(0), json.getString(1).ifBlank { null }, speakerId = row.speaker, hasVoice = row.speaker in available)
+        }.withHistoryLabels(names)
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun bind(id: String, speaker: String, contact: Contact, create: Boolean, prefs: AppPreferences) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            purge(prefs)
+            val voice = history.voice(id, speaker) ?: return@withTransaction
+            if (voice.label != null) return@withTransaction
+            if (create) contacts.upsert(contact)
+            voice.vector?.let { encrypted ->
+                val bytes = cipher.decrypt(encrypted, aad(id, "voice:$speaker"))
+                val vector = FloatArray(bytes.size / 4)
+                try {
+                    ByteBuffer.wrap(bytes).asFloatBuffer().get(vector)
+                    contacts.insertProtectedProfile(VoiceProfile(contactId = contact.id, modelId = checkNotNull(voice.model), modelVersion = checkNotNull(voice.version), embedding = vector, quality = ProfileQuality(voice.duration)))
+                } finally { bytes.fill(0); vector.fill(0f) }
+            }
+            history.bind(id, speaker, protect(contact.name, id, "label:$speaker"))
+        }
+    }
+
+    suspend fun purge(prefs: AppPreferences) = database.withTransaction {
+        val expired = historyPurge(history.sizes(), System.currentTimeMillis(), prefs.textRetention, prefs.voiceRetention)
+        expired.conversations.forEach { dao.delete(it) }; expired.voices.forEach { history.clearVectors(it) }
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) { dao.delete(id) }
@@ -50,5 +104,5 @@ class SummaryRepository(context: Context) : AutoCloseable {
         return try { cipher.encrypt(bytes, aad(id, field)) } finally { bytes.fill(0) }
     }
     private fun aad(id: String, field: String) = "summary-v1:${id.length}:$id:${field.length}:$field"
-    override fun close() { database.close() }
+    override fun close() { if (ownsDb) contacts.close() }
 }

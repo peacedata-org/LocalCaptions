@@ -16,11 +16,11 @@ import org.localcaptions.core.ProfileQuality
 import org.localcaptions.core.VoiceProfile
 
 /** Contacts and consented vectors only. Raw enrollment audio and transcripts are never persisted. */
-class ContactRepository(context: Context) : AutoCloseable {
-    private val database = Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
+class ContactRepository internal constructor(internal val database: ContactDatabase) : AutoCloseable {
+    constructor(context: Context) : this(Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
         .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-        .addMigrations(MIGRATION_1_2)
-        .build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .build())
     private val dao = database.contacts()
     private val cipher = ProfileCipher()
 
@@ -56,7 +56,7 @@ class ContactRepository(context: Context) : AutoCloseable {
         database.withTransaction { profiles.forEach { insertProtectedProfile(it) } }
     }
 
-    private suspend fun insertProtectedProfile(profile: VoiceProfile) {
+    internal suspend fun insertProtectedProfile(profile: VoiceProfile) {
         require(profile.quality.usable) { "Voice sample is not suitable for enrollment" }
         val embedding = profile.embedding
         require(embedding.size <= MAX_DIMENSIONS)

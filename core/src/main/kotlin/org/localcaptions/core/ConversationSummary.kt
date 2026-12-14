@@ -5,6 +5,7 @@ import java.util.UUID
 import kotlin.math.sqrt
 
 enum class SummarySourceKind(val label: String) {
+    TRANSCRIPT("Текст разговора"),
     EXTRACTIVE("Ключевые реплики"),
     LOCAL_LLM("Локальное саммари"),
 }
@@ -40,6 +41,7 @@ data class SummaryUtterance(
     val speakerName: String? = null,
     val isFinal: Boolean = true,
     val speakerId: String? = null,
+    val hasVoice: Boolean = false,
 ) {
     init { require(startMs >= 0 && endMs >= startMs) }
     override fun toString() = "SummaryUtterance(final=$isFinal, content=redacted)"

@@ -86,9 +86,22 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     var onModeChanged: (SpeakerMode) -> Unit = {}
     var onFullRealtime: (Boolean) -> Unit = {}
     fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) { contacts = value; profiles = vectors; onChanged() }
-    fun updatePreferences(value: AppPreferences) { preferences = value; onChanged() }
+    private val historySamples = mutableMapOf<String, VoiceProfile>()
+    fun takeHistorySamples() = synchronized(historySamples) { historySamples.toMap().also { historySamples.clear() } }
+    private fun keepSample(id: String, vector: FloatArray, duration: Long) = synchronized(historySamples) {
+        val engine = embedding ?: return@synchronized
+        val quality = ProfileQuality(duration)
+        if (preferences.saveSummaries && quality.usable && id !in historySamples && historySamples.size < 256)
+            historySamples[id] = VoiceProfile(contactId = id, modelId = engine.modelId, modelVersion = engine.modelVersion, embedding = vector, quality = quality)
+    }
+    fun updatePreferences(value: AppPreferences) {
+        preferences = value
+        if (!value.saveSummaries) synchronized(historySamples) { historySamples.clear() }
+        onChanged()
+    }
 
     suspend fun start(mode: SpeakerMode): String {
+        takeHistorySamples()
         stop()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
@@ -360,6 +373,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 vector.fill(0f); liteMemory.deactivate(); realign(); return
             }
         }
+        if (decision.strict) keepSample(id, vector, decision.speechMs)
         vector.fill(0f)
         lastLiteEvidenceMs = chunk.endMs
         val span = decision.span
@@ -471,6 +485,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 vector = measuredEmbedding(pcm) ?: continue
             } finally { pcm.fill(0f) }
             val match = try {
+                keepSample(id, vector, ((run.endMs - start) * speechFraction).toLong())
                 matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
