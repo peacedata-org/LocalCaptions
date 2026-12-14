@@ -43,11 +43,8 @@ private val lightMarkers = listOf(0xFF83B4DA, 0xFFF2D18C, 0xFF9BA7CA, 0xFFBFE2BC
 private val darkMarkers = listOf(0xFF244562, 0xFF816239, 0xFF44375E, 0xFF496D58, 0xFF593733, 0xFF80596B).map { Color(it) }
 
 private val UiCaption.bound get() = contactId != null && !uncertain
-private val UiCaption.label get() = when {
-    isSelf -> "Я"
-    uncertain -> voiceDescription?.let { "$it (?)" } ?: "Голос не определён"
-    else -> speakerName
-}
+private val UiCaption.label get() = if (isSelf) "Я" else speakerName
+private val UiCaption.hasSpeaker get() = speakerId != null && !uncertain && !overlap
 
 @Composable
 internal fun Glyph(resource: Int, description: String? = null) =
@@ -91,7 +88,7 @@ internal fun ReaderImmersion(enabled: Boolean) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CaptionReader(
-    state: AppUiState, actions: AppActions, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
+    state: AppUiState, actions: AppActions, speaker: String?, onSpeaker: (UiCaption) -> Unit,
     onCloseSpeaker: () -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
     dark: Boolean, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit,
@@ -122,6 +119,7 @@ internal fun CaptionReader(
     }
 
     val speakers = remember(state.captions) { state.captions.filter { it.speakerId != null }.associateBy { it.speakerId }.values.toList() }
+    val identified = remember(state.captions) { state.captions.filter { it.hasSpeaker }.associateBy { it.speakerId }.values }
     val colors = remember(speakers, state.contacts, dark) {
         val palette = if (dark) darkMarkers else lightMarkers
         val voices = speakers.filterNot { it.isSelf }
@@ -137,7 +135,7 @@ internal fun CaptionReader(
         ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
             ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onHistory, onMicrophone,
                 followTail, onLatest = { followTail = true; close() }, people = {
-                    if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) speakers.forEach { c ->
+                    if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) identified.forEach { c ->
                         ReaderRow(onClick = { close(); onSpeaker(c) }) {
                             Badge(c, marker(c))
                             Column(Modifier.weight(1f)) {
@@ -157,7 +155,7 @@ internal fun CaptionReader(
                 IconButton(openControls, Modifier.size(48.dp).testTag("reader-menu")) { Glyph(R.drawable.reader_menu, "Открыть управление разговором") }
                 if (state.error != null) Text(state.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
                 else Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    speakers.forEach { c ->
+                    identified.forEach { c ->
                         Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
@@ -184,12 +182,12 @@ internal fun CaptionReader(
                 .semantics { customActions = accessibilityActions },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
                 onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
-                    state.captions.firstOrNull { it.id == annotation.item && it.speakerId != null }?.let(onSpeaker)
+                    state.captions.firstOrNull { it.id == annotation.item && it.hasSpeaker }?.let(onSpeaker)
                 } })
             }
         }
     }
-    if (speaker != null) ReaderSpeakerPanel(speaker, marker(speaker), state.contacts, actions, onCloseSpeaker)
+    identified.firstOrNull { it.speakerId == speaker }?.let { ReaderSpeakerPanel(it, marker(it), state.contacts, actions, onCloseSpeaker) }
 }
 
 @Composable

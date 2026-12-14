@@ -127,7 +127,8 @@ class SpeakerIdRegistry(private val sessionId: String) {
         val number = next++
         "$sessionId:$epoch:$number"
     }
-    @Synchronized fun label(speakerId: String): String = speakerId.takeIf { it.startsWith("$sessionId:") }
-        ?.substringAfterLast(':')?.toIntOrNull()?.takeIf { it in 1 until next }
-        ?.let { "Собеседник $it" } ?: "Голос не определён"
+    fun label(speakerId: String, description: String? = null): String {
+        val number = speakerId.substringAfterLast(':')
+        return if (description == null) "Голос $number" else "Голос $number · $description"
+    }
 }

@@ -9,18 +9,16 @@ import org.localcaptions.core.ThemeMode
 data class UiCaption(
     val id: String,
     val speakerId: String? = null,
-    val speakerName: String = "Голос не определён",
+    val speakerName: String = "",
     val text: String,
     val isFinal: Boolean = true,
     val overlap: Boolean = false,
     val uncertain: Boolean = false,
     val timeLabel: String = "",
     val contactId: String? = null,
-    val speakerChange: Boolean = false,
     val startMs: Long = 0,
     val endMs: Long = 0,
     val isSelf: Boolean = false,
-    val voiceDescription: String? = null,
 )
 
 data class UiAudioInput(

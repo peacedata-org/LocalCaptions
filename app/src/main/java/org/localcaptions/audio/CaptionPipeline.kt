@@ -666,8 +666,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
         if (changed) onChanged()
     }
-    fun voiceDescription(id: String) = voiceTraits.label(id)
-    fun speakerName(id: String) = voiceDescription(id) ?: registry.label(id)
+    fun speakerName(id: String) = registry.label(id, voiceTraits.label(id))
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }

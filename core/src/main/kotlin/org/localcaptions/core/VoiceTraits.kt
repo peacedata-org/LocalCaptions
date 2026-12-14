@@ -16,7 +16,6 @@ class VoiceTraits {
         var label: String? = null
     }
     private val voices = mutableMapOf<String, Evidence>()
-    private val labels = mutableMapOf<String, Int>()
 
     @Synchronized fun label(id: String): String? = voices[id]?.let { evidence ->
         evidence.label?.let { it + speed(evidence) }
@@ -91,10 +90,6 @@ class VoiceTraits {
             else -> "средний"
         }
         val rough = if (evidence.rough * 4 >= evidence.voiced * 3) ", хриплый" else ""
-        val description = ("$band голос" + rough).replaceFirstChar { it.uppercaseChar() }
-        val number = (labels[description] ?: 0) + 1
-        labels[description] = number
-        // Latch pitch/roughness; speech rate can arrive later with finalized text.
-        evidence.label = if (number == 1) description else "$description $number"
+        evidence.label = band + rough
     }
 }
