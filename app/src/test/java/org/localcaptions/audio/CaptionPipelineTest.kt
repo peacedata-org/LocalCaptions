@@ -147,7 +147,7 @@ class CaptionPipelineTest {
 
     @Test fun restartingSpeakerModeClearsLiteMemory() {
         liteMemory().resolve(voiceEvidence(), { false }) { "old" }
-        call("configureSpeaker", SpeakerMode.TEXT_ONLY)
+        call("configureSpeaker", SpeakerMode.TEXT_ONLY, false)
         assertEquals("new", liteMemory().resolve(voiceEvidence(), { false }) { "new" })
     }
 

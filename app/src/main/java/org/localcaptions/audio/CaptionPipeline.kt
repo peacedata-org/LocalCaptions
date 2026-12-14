@@ -14,7 +14,7 @@ data class PipelineMetrics(val rtf: Double, val droppedAudioBlocks: Int, val cap
 
 /** Bounded independent consumers of one PCM clock. All GPU calls stay on the speaker worker. */
 class CaptionPipeline(private val models: ModelRepository, private val fullIdentityFreshnessMs: Long = 15_000,
-    private val openFull: () -> NemotronFullDiarizer = { NemotronFullDiarizer(models.directory("nemotron"), models.hexagon) }) : Closeable {
+    private val openFull: (() -> NemotronFullDiarizer)? = null) : Closeable {
     init { require(fullIdentityFreshnessMs in 1_000L..60_000L) }
     private val asrWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-asr") }.asCoroutineDispatcher()
     private val speakerWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-speakers") }.asCoroutineDispatcher()
@@ -27,7 +27,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private var asr: StreamingAsr? = null
     private var embedding: SherpaEmbedding? = null
     private var speechGate: SileroSpeechGate? = null
-    private var full: FullDiarizer? = null
+    private var full: NemotronFullDiarizer? = null
     @Volatile private var currentMode = SpeakerMode.TEXT_ONLY
     val effectiveMode: SpeakerMode get() = currentMode
     private var sessionId = ""
@@ -152,13 +152,13 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
                             latestMs, minOf(asrEndMs, chunk.endMs), dropped)
-                        if (overloaded) {
+                        if (overloaded && !retryFullOnGpu()) {
                             onFullRealtime(false)
                             configureSpeaker(SpeakerMode.LITE)
                             onModeChanged(currentMode)
                             onStatus("Телефон не успевает: включён режим «Знакомые голоса».")
                             onError("Телефон не успевает за «Все собеседники» — включены «Знакомые голоса».")
-                        } else if (!checked && fullBudget.checked) onFullRealtime(true)
+                        } else if (!overloaded && !checked && fullBudget.checked) onFullRealtime(true)
                     }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) {
@@ -246,7 +246,15 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
         onChanged()
     }
-    private fun configureSpeaker(mode: SpeakerMode) {
+    private fun retryFullOnGpu(): Boolean {
+        if (openFull != null || full?.encoderAccelerator != com.google.ai.edge.litert.Accelerator.CPU) return false
+        return try {
+            configureSpeaker(SpeakerMode.FULL, forceGpu = true)
+            onStatus("Все собеседники · обработка продолжена на GPU")
+            true
+        } catch (failure: Exception) { logFailure("Pipeline.retryGpu", failure); false }
+    }
+    private fun configureSpeaker(mode: SpeakerMode, forceGpu: Boolean = false) {
         // Close before loading the next engine to avoid double RAM use.
         releaseSpeakerEngines()
         fullBudget.reset()
@@ -265,7 +273,17 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 speechGate = SileroSpeechGate(vadFile)
             }
             if (mode == SpeakerMode.FULL) {
-                full = openFull().also { it.start(sessionId, latestMs) }
+                val htp = if (forceGpu || openFull != null) null else models.hexagon
+                full = when {
+                    openFull != null -> openFull.invoke()
+                    htp != null || forceGpu -> NemotronFullDiarizer(models.directory("nemotron"), htp)
+                    else -> try { NemotronFullDiarizer(models.directory("nemotron-int8"), cpuThreads = 4) }
+                    catch (failure: Exception) {
+                        logFailure("Pipeline.cpuInit", failure)
+                        NemotronFullDiarizer(models.directory("nemotron"))
+                    }
+                }
+                full!!.start(sessionId, latestMs)
             }
             currentMode = mode
         } catch (failure: Exception) {
@@ -295,6 +313,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
                 catch (failure: Exception) {
                     logFailure("Pipeline.full", failure)
+                    if (retryFullOnGpu()) return
                     configureSpeaker(SpeakerMode.TEXT_ONLY)
                     onModeChanged(currentMode)
                     onStatus("Только текст · FULL остановлен")
