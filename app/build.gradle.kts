@@ -3,8 +3,8 @@ plugins { id("com.android.application"); kotlin("android"); id("org.jetbrains.ko
 configurations.configureEach { exclude(group = "com.google.android.play", module = "ai-delivery") }
 val soc = providers.gradleProperty("soc").orElse("universal").get()
 val htpVersions = mapOf("sm8550" to 73, "sm8650" to 75, "sm8750" to 79, "sm8850" to 81)
-val bundleHtp = soc != "universal"
-require(!bundleHtp || soc in htpVersions) { "Unknown -Psoc=$soc" }
+val aot = soc in htpVersions
+require(aot || soc == "universal") { "Unknown -Psoc=$soc" }
 android {
     namespace = "org.localcaptions"
     compileSdk = 35
@@ -24,18 +24,19 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         // The upstream STATIC AAR still ships a dynamic x86 ORT. This ARM64-only app never packages it.
         jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**")
-        if (bundleHtp) {
-            jniLibs.useLegacyPackaging = true
+        jniLibs.useLegacyPackaging = true
+        jniLibs.excludes += listOf("libQnnDsp*", "libQnnGpu", "libQnnHtpV6*", "libQnnHtpV85*").map { "**/$it.so" }
+        if (aot) {
             // AOT graph only: drop the JIT compiler (plugin, HtpPrepare) and DSP libraries not used by this SoC.
-            jniLibs.excludes += listOf("libLiteRtCompilerPlugin_Qualcomm", "libQnnHtpPrepare", "libQnnDsp*", "libQnnGpu",
-                "libQnnHtpV6*", "libQnnHtpV85*").map { "**/$it.so" }
+            jniLibs.excludes += listOf("libLiteRtCompilerPlugin_Qualcomm", "libQnnHtpPrepare").map { "**/$it.so" }
             jniLibs.excludes += (htpVersions.values - htpVersions.getValue(soc)).map { "**/libQnnHtpV$it*.so" }
         }
     }
-    if (bundleHtp) {
+    sourceSets.getByName("main").assets.srcDir("../third_party/hexagon")
+    if (aot) {
         val assets = "src/hexagon/$soc/assets"
         check(file("$assets/models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite").isFile) { "Missing $soc graph: run scripts/hexagon-aot.sh" }
-        sourceSets.getByName("main").assets.srcDirs("../third_party/hexagon", assets)
+        sourceSets.getByName("main").assets.srcDir(assets)
     }
     androidResources { noCompress += listOf("onnx", "tflite", "litert") }
     testOptions { unitTests.isIncludeAndroidResources = true; animationsDisabled = true }
@@ -45,12 +46,10 @@ dependencies {
     implementation(project(":asr"))
     implementation(files("../third_party/sherpa/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
-    implementation("com.google.ai.edge.litert:litert:${if (bundleHtp) "2.4.1" else "2.2.0"}")
-    if (bundleHtp) {
-        implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
-        implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
-        implementation("com.qualcomm.qti:qnn-runtime:2.53.0")
-    }
+    implementation("com.google.ai.edge.litert:litert:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
+    implementation("com.qualcomm.qti:qnn-runtime:2.53.0")
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
