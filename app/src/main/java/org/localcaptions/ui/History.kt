@@ -48,7 +48,7 @@ private fun summaryTiming(summary: ConversationSummary): SummaryTiming = runCatc
 }.getOrElse { SummaryTiming("Дата недоступна", "Время недоступно", "") }
 
 @Composable
-internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
+internal fun HistoryScreen(state: AppUiState, actions: AppActions, onReader: () -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var clearing by rememberSaveable { mutableStateOf(false) }
@@ -62,6 +62,7 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onReader) { Text("← К чтению") }
                 Text("История разговоров", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("Текст разговоров хранится на этом телефоне. Коснитесь реплики в разговоре, чтобы подписать голос.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -127,7 +128,11 @@ internal fun HistoryScreen(state: AppUiState, actions: AppActions) {
         dismissButton = { TextButton(onClick = { clearing = false }) { Text("Отмена") } })
 }
 
-private fun historyLabel(line: SummaryUtterance) = line.speakerName ?: line.speakerId?.let { "Голос " + it.substringAfterLast(':') } ?: "Речь"
+private fun historyLabel(line: SummaryUtterance): String {
+    val voice = line.speakerId?.let { "Голос " + it.substringAfterLast(':') }
+    val name = line.speakerName ?: return voice ?: "Речь"
+    return if (voice != null && name.startsWith("$voice · ")) voice else name
+}
 
 @Composable
 private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, actions: AppActions, onBack: () -> Unit, onDelete: () -> Unit) {
@@ -140,7 +145,6 @@ private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, ac
             val timing = summaryTiming(summary)
             Text(timing.date + " · " + timing.interval, style = MaterialTheme.typography.titleLarge)
             Text(summary.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            if (summary.engine != "transcript-v1") Text(summary.body, style = MaterialTheme.typography.bodyMedium)
             summary.coverageNote?.let { Text(it) }
             if (speakers.isNotEmpty()) {
                 Text("Коснитесь голоса или реплики, чтобы подписать.")
