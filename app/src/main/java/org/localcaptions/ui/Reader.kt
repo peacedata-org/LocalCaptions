@@ -3,7 +3,7 @@ package org.localcaptions.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.view.WindowInsets
+import android.view.WindowInsets as PlatformInsets
 import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -79,15 +79,16 @@ internal fun ReaderImmersion(enabled: Boolean) {
         val previousBehavior = controller?.systemBarsBehavior
         if (enabled) {
             controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsets.Type.systemBars())
-        } else controller?.show(WindowInsets.Type.systemBars())
+            controller?.hide(PlatformInsets.Type.systemBars())
+        } else controller?.show(PlatformInsets.Type.systemBars())
         onDispose {
-            controller?.show(WindowInsets.Type.systemBars())
+            controller?.show(PlatformInsets.Type.systemBars())
             previousBehavior?.let { controller?.systemBarsBehavior = it }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CaptionReader(
     state: AppUiState, actions: AppActions, speaker: UiCaption?, onSpeaker: (UiCaption) -> Unit,
@@ -147,7 +148,9 @@ internal fun CaptionReader(
                 })
         }
     }) {
-        Column(Modifier.fillMaxSize().imePadding().testTag("caption-reader").semantics {
+        // A modal sheet can reveal system bars in its own window while the reader remains immersive.
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
+            .imePadding().testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
