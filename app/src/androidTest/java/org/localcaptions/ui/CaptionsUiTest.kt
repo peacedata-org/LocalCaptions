@@ -147,7 +147,7 @@ class CaptionsUiTest {
         }
         compose.onNodeWithText("Спокойно читаем разговор.").assertIsDisplayed()
         compose.onNodeWithText("Рыжий лис").assertIsDisplayed()
-        listOf("Рядом", "Настройки", "Контакты", "История", "A+", "Знакомые голоса", "Остановить разговор", "12:34", "Речь продолжается…", "К новым репликам").forEach {
+        listOf("Пара слов", "Настройки", "Контакты", "История", "A+", "Знакомые голоса", "Остановить разговор", "12:34", "Речь продолжается…", "К новым репликам").forEach {
             compose.onNodeWithText(it).assertIsNotDisplayed()
         }
         openDrawer()

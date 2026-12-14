@@ -54,7 +54,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
     val colors = MaterialTheme.colorScheme
     val (title, description) = when (step) {
         Step.Hello -> "Читайте, что говорят рядом" to "Телефон показывает речь крупным текстом даже без интернета."
-        Step.Mic -> "Доступ к микрофону" to "Чтобы показать речь текстом, «Рядом» нужно её услышать."
+        Step.Mic -> "Доступ к микрофону" to "Чтобы показать речь текстом, приложению нужно её услышать."
         Step.Size -> "Размер субтитров" to "Выберите, как вам удобнее читать."
         Step.Result -> when (status) {
             NpuStatus.PREPARING -> "Готовим распознавание" to "После этой разовой настройки телефон будет быстрее распознавать речь и тратить меньше заряда."
@@ -65,7 +65,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 53.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Рядом", Modifier.weight(1f), fontSize = 21.sp)
+                Text("Пара слов", Modifier.weight(1f), fontSize = 21.sp)
                 Text("Первый запуск", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
             }
             HorizontalDivider()
