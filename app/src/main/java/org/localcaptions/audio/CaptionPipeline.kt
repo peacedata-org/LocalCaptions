@@ -150,7 +150,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
-                            latestMs, minOf(asrEndMs, chunk.endMs))
+                            latestMs, minOf(asrEndMs, chunk.endMs), dropped)
                         if (overloaded) {
                             onFullRealtime(false)
                             configureSpeaker(SpeakerMode.LITE)
