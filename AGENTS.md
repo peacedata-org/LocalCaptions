@@ -1,6 +1,6 @@
 # AGENTS.md
 
-«Рядом»: offline Android live captions for Russian speech, aimed at people with hearing loss. Kotlin/Compose, Android 14+, ARM64. No network permission, no server. Models ship inside the APK. User-facing text and README are in Russian.
+«Пара слов» (formerly «Рядом»): offline Android live captions for Russian speech, aimed at people with hearing loss. Kotlin/Compose, Android 14+, ARM64. No network permission, no server. Models ship inside the APK. User-facing text and README are in Russian.
 
 ## Goals
 
