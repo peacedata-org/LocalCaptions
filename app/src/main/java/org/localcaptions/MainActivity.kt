@@ -49,8 +49,8 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            DisposableEffect(state.listening, state.enrollment?.recording, state.preferences.keepScreenOn) {
-                if ((state.listening || state.enrollment?.recording == true) && state.preferences.keepScreenOn)
+            DisposableEffect(state.npu.status, state.listening, state.enrollment?.recording, state.preferences.keepScreenOn) {
+                if (state.npu.status == org.localcaptions.core.NpuStatus.PREPARING || (state.listening || state.enrollment?.recording == true) && state.preferences.keepScreenOn)
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }

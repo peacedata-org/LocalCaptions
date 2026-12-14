@@ -26,13 +26,31 @@ class ModelRepository(private val context: Context) {
         }
     }
 
-    class Hexagon(val libraryDir: String, val assets: AssetManager, val graph: String)
+    class Hexagon(val libraryDir: String, val assets: AssetManager?, val graph: String)
 
-    // Only attempt HTP on the SoC its AOT graph targets; all other devices keep GPU.
+    internal val jitKey: String? get() {
+        val arch = org.localcaptions.core.htpArchitecture(Build.SOC_MODEL) ?: return null
+        if (BuildConfig.HTP_SOC != "universal") return null
+        val model = models.single { it.id == "nemotron" }
+        val sha = model.artifacts.single { it.path.endsWith(org.localcaptions.ml.nemotron.LiteRtEngine.ENCODER) }.sha256
+        return "${model.version}-$sha-${Build.SOC_MODEL}-v$arch-q2.53.0-l2.4.1"
+    }
+
+    internal val npuRoot get() = File(context.noBackupFilesDir, "htp")
+    internal fun prepared(key: String): File? {
+        val dir = File(npuRoot, key)
+        val graph = File(dir, "graph.tflite")
+        val marker = File(dir, "sha256")
+        return graph.takeIf { it.isFile && marker.isFile && sha256(it) == marker.readText() }
+    }
+
     val hexagon: Hexagon?
         get() {
             val soc = Build.SOC_MODEL.lowercase()
-            if (BuildConfig.HTP_SOC == "universal" || soc != BuildConfig.HTP_SOC) return null
+            if (BuildConfig.HTP_SOC == "universal") return jitKey?.let(::prepared)?.let {
+                Hexagon(context.applicationInfo.nativeLibraryDir, null, it.absolutePath)
+            }
+            if (soc != BuildConfig.HTP_SOC) return null
             return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
         }
 

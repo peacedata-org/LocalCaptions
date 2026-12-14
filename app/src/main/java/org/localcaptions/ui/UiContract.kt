@@ -56,6 +56,7 @@ data class UiEnrollment(
 )
 
 data class AppUiState(
+    val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
     val preferences: AppPreferences = AppPreferences(),
     val listening: Boolean = false,
     val busy: Boolean = false,
@@ -89,6 +90,8 @@ data class AppActions(
     val onTheme: (ThemeMode) -> Unit = {},
     val onHideExcluded: (Boolean) -> Unit = {},
     val onAutomaticRecognition: (Boolean) -> Unit = {},
+    val onPrepareNpu: () -> Unit = {},
+    val onCancelNpu: () -> Unit = {},
     val onKeepScreenOn: (Boolean) -> Unit = {},
     val onInput: (Int?) -> Unit = {},
     val onRefreshInputs: () -> Unit = {},

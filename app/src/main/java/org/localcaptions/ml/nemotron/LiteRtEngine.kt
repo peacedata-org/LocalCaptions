@@ -90,8 +90,14 @@ class LiteRtEngine(
     return options
   }
 
+  @android.annotation.SuppressLint("RestrictedApi") // Pinned LiteRT: fallback is explicitly handled on GPU.
   private fun compile(file: String, p: Precision, inputs: List<String>, outputs: List<String>, htp: ModelRepository.Hexagon? = null): Graph {
-    if (htp != null) return Graph(CompiledModel.create(htp.assets, htp.graph, CompiledModel.Options(Accelerator.NPU), env), inputs, outputs)
+    if (htp != null) {
+      val opts = CompiledModel.Options(Accelerator.NPU).disableAutoFallbackToCpu()
+      val model = htp.assets?.let { CompiledModel.create(it, htp.graph, opts, env) }
+        ?: CompiledModel.create(htp.graph, opts, env)
+      return Graph(model, inputs, outputs)
+    }
     val path = File(modelsDir, file)
     check(path.exists()) { "model not found: ${path.absolutePath} (run scripts/install_to_device.sh)" }
     return Graph(CompiledModel.create(path.absolutePath, options(p), env), inputs, outputs)
