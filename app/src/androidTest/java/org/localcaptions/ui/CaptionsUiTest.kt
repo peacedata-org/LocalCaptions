@@ -36,6 +36,10 @@ class CaptionsUiTest {
         compose.runOnIdle { state = state.copy(loading = null, listening = true) }
         compose.onNodeWithContentDescription("Пара слов, загрузка").assertDoesNotExist()
         compose.onNodeWithTag("reader-menu").assertIsDisplayed()
+        compose.onNodeWithText("Слушаю…").assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(listening = false, paused = true, loading = org.localcaptions.audio.LoadStage.CAPTURE) }
+        compose.onNodeWithContentDescription("Пара слов, загрузка").assertIsDisplayed()
+        compose.onNodeWithTag("reader-menu").assertDoesNotExist()
     }
 
     @Test fun largestTextAtDoubleSystemScaleRemainsScrollableAcrossThemes() {

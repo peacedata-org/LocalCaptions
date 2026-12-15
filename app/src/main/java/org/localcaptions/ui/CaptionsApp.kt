@@ -1,9 +1,5 @@
 package org.localcaptions.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -98,11 +94,8 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            if (reading) AnimatedContent(
-                targetState = state.loading, contentKey = { it == null },
-                transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "reader ready",
-            ) { loading ->
-                if (loading != null) ModelLoading()
+            if (reading) {
+                if (state.loading != null) ModelLoading()
                 else CaptionReader(state, actions,
                     speaker = bindingSpeaker,
                     onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },

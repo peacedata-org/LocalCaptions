@@ -177,6 +177,7 @@ internal fun CaptionReader(
                     Box(Modifier.absoluteOffset(x = with(density) { slots.speakers.toDp() })
                         .width(with(density) { (slots.end - slots.speakers).coerceAtLeast(0).toDp() })) {
                         if (state.error != null) Text(state.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
+                        else if (identified.isEmpty() && state.captions.isEmpty()) Detail(if (state.listening) "Слушаю…" else state.status)
                         else Row(Modifier.horizontalScroll(rememberScrollState())) {
                             identified.forEach { c ->
                                 Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
