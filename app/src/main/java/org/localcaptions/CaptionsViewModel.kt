@@ -178,7 +178,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         onAutoFull = { enabled -> preference { it.copy(autoFull = enabled) } },
         onTextSize = { size -> preference { it.copy(textSizeSp = size) } },
         onTheme = { theme -> preference { it.copy(theme = theme) } },
-        onHideExcluded = { enabled -> preference { it.copy(hideExcluded = enabled) } },
+        onMuteVoice = { id -> update { it.copy(mutedVoices = if (id in it.mutedVoices) it.mutedVoices - id else it.mutedVoices + id) } },
         onAutomaticRecognition = { enabled -> preference { it.copy(automaticRecognition = enabled) } },
         onFinishOnboarding = { preference { it.copy(onboardingComplete = true) } },
         onPrepareNpu = ::prepareNpu, onCancelNpu = ::cancelNpu,
@@ -378,7 +378,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 pipeline.stop(::recordSummaryCaptions)
                 enginesStopped = true
                 if (activeSession != null && startedAt != null && summaryPreferenceEnabled) {
-                    val input = summaryBuffer.snapshot(contacts, state.value.preferences.hideExcluded)
+                    val input = summaryBuffer.snapshot(contacts)
                     if (input.utterances.isNotEmpty()) {
                         update { it.copy(savingSummary = true, status = "Сохраняем разговор…") }
                         val summary = withContext(Dispatchers.Default) {
@@ -407,7 +407,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 conversationStartedAt = null
                 activeSession = null
                 update { it.copy(listening = false, paused = false, busy = false, savingSummary = false,
-                    captions = emptyList(), signalLevel = 0f,
+                    captions = emptyList(), mutedVoices = emptySet(), signalLevel = 0f,
                     status = if (savedSummary) "Разговор завершён · текст сохранён в истории" else "Разговор завершён · текст очищен") }
                 stopping = false
             }

@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.localcaptions.core.Contact
+import org.localcaptions.core.ContactType
+import org.localcaptions.core.startsReaderParagraph
 import androidx.compose.ui.res.painterResource
 import org.localcaptions.R
 import org.localcaptions.core.SpeakerMode
@@ -67,7 +69,7 @@ private fun Badge(caption: UiCaption, color: Color) {
     }
 }
 
-private tailrec fun Context.readerActivity(): Activity? = when (this) {
+internal tailrec fun Context.readerActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.readerActivity()
     else -> null
@@ -105,11 +107,13 @@ internal fun CaptionReader(
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     var followTail by rememberSaveable { mutableStateOf(true) }
+    var locked by rememberSaveable { mutableStateOf(false) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     val openControls: () -> Unit = { onCloseSpeaker(); scope.launch { drawer.open() } }
     val accessibilityActions = listOf(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
 
     BackHandler {
+        locked = false // System Back remains an intentional escape to conversation controls.
         when {
             speaker != null -> onCloseSpeaker()
             drawer.isOpen -> scope.launch { drawer.close() }
@@ -138,13 +142,15 @@ internal fun CaptionReader(
     }
     val contactMarkers = remember(state.contacts, dark) { state.contacts.associate { it.id to contactMarker(it.color, dark) } }
     fun marker(c: UiCaption) = if (c.bound) contactMarkers[c.contactId] ?: Color.Transparent else colors[c.speakerId] ?: Color.Transparent
+    val mutedContacts = remember(state.contacts) { state.contacts.filter { it.type == ContactType.EXCLUDED }.map { it.id }.toSet() }
+    fun muted(c: UiCaption) = c.hasSpeaker && (c.contactId?.let { it in mutedContacts } ?: (c.speakerId in state.mutedVoices))
     val close = { scope.launch { drawer.close() }; Unit }
     // Dialog windows can reveal the status bar without changing the host window's insets.
     val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
-    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+    ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !locked, drawerContent = {
         ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
             ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onHistory, onMicrophone,
-                followTail, onLatest = { followTail = true; close() }, people = {
+                people = {
                     if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) identified.forEach { c ->
                         ReaderRow(onClick = { close(); onSpeaker(c) }) {
                             Badge(c, marker(c))
@@ -158,7 +164,8 @@ internal fun CaptionReader(
                 })
         }
     }) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(safeContent.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).testTag("caption-reader").semantics {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(safeContent.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+        Column(Modifier.fillMaxSize().padding(bottom = 52.dp).then(if (locked) Modifier.clearAndSetSemantics { } else Modifier).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
@@ -182,11 +189,23 @@ internal fun CaptionReader(
                         else if (identified.isEmpty() && state.captions.isEmpty()) Detail(if (state.listening) "Слушаю…" else state.status)
                         else Row(Modifier.horizontalScroll(rememberScrollState())) {
                             identified.forEach { c ->
-                                Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
-                                        color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                        fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+                                var menuOpen by remember(c.personKey()) { mutableStateOf(false) }
+                                Box {
+                                    Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { menuOpen = true }.padding(horizontal = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
+                                            color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+                                    }
+                                    DropdownMenu(menuOpen, { menuOpen = false }) {
+                                        DropdownMenuItem(text = { Text(if (muted(c)) "Вернуть" else "Приглушить") }, onClick = {
+                                            menuOpen = false
+                                            val contact = state.contacts.firstOrNull { it.id == c.contactId }
+                                            if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
+                                                if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
+                                        })
+                                        DropdownMenuItem(text = { Text("Назвать") }, onClick = { menuOpen = false; onSpeaker(c) })
+                                    }
                                 }
                             }
                         }
@@ -198,10 +217,17 @@ internal fun CaptionReader(
             val gray = MaterialTheme.colorScheme.onSurfaceVariant
             val transcript = buildAnnotatedString {
                 state.captions.forEachIndexed { index, caption ->
-                    if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
+                    if (index > 0) {
+                        val previous = state.captions[index - 1]
+                        val paragraph = startsReaderParagraph(previous.personKey(), caption.personKey(),
+                            previous.text, previous.isFinal, caption.startMs - previous.endMs)
+                        append(if (paragraph) "\n\n" else " ")
+                    }
                     pushStringAnnotation("caption", caption.id)
-                    withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
-                        background = if (!caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
+                    val quiet = muted(caption)
+                    withStyle(SpanStyle(fontSize = if (quiet) (state.preferences.textSizeSp * .8f).sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                        color = if (quiet || caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
+                        background = if (!quiet && !caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
                     pop()
                 }
             }
@@ -213,6 +239,10 @@ internal fun CaptionReader(
                     state.captions.firstOrNull { it.id == annotation.item && it.hasSpeaker }?.let(onSpeaker)
                 } })
             }
+        }
+        ReaderLocks(locked, { locked = it }, showLatest = !followTail && list.canScrollForward, onLatest = {
+            scope.launch { list.animateScrollTo(list.maxValue); followTail = true }
+        })
         }
     }
     tracks.firstOrNull { it.speakerId == speaker }?.let { ReaderSpeakerPanel(it, marker(it), state.contacts, actions, onCloseSpeaker) }
@@ -244,7 +274,7 @@ private fun ReaderRow(onClick: (() -> Unit)? = null, content: @Composable RowSco
 @Composable
 private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit, onClose: () -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
-    followTail: Boolean, onLatest: () -> Unit, people: @Composable ColumnScope.() -> Unit) {
+    people: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().testTag("reader-controls-panel").padding(12.dp)) {
         ReaderRow {
             Column(Modifier.weight(1f)) {
@@ -283,10 +313,7 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 }
                 HorizontalDivider()
                 ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
-                ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
-                    "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
-                ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
-                    "Неопределённая и смешанная речь остаётся доступной")
+                ToggleRow("Узнавать знакомых по голосу", state.preferences.automaticRecognition, actions.onAutomaticRecognition)
             }
             Group {
                 listOf(Triple("История", R.drawable.reader_history, onHistory), Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->
@@ -294,7 +321,6 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                     ReaderRow(navigate) { Glyph(icon); Text(title, Modifier.weight(1f)); Glyph(R.drawable.reader_right) }
                 }
             }
-            if (!followTail) TextButton(onClick = onLatest) { Text("К новым репликам") }
             if (state.canUndoBinding) TextButton(onClick = actions.onUndoBinding) { Text("Отменить последнее назначение имени") }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

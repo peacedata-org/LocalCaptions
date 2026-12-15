@@ -26,7 +26,6 @@ class PipelineSmokeTest {
             val pipeline = CaptionPipeline(models)
             val errors = CopyOnWriteArrayList<String>()
             pipeline.onError = { errors.add(it) }
-            pipeline.updatePreferences(AppPreferences(hideExcluded = false))
             val samples = ReferenceAudio.utteranceWithTail(context)
             try {
                 val session = pipeline.start(SpeakerMode.LITE)

@@ -17,7 +17,7 @@ class SummarySessionBufferTest {
         record(b, listOf(c("early", 0), c("latest", 1000, text = "Нужно", final = false)))
         record(b, listOf(c("latest", 1000, text = "Нужно позвонить врачу завтра.")))
         record(b, listOf(c("latest", 1000, text = "Нужно позвонить", final = false)))
-        val values = b.snapshot(emptyList(), true).utterances
+        val values = b.snapshot(emptyList()).utterances
         assertEquals(listOf("early", "latest"), values.map { it.id })
         assertEquals("Нужно позвонить врачу завтра.", values.last().text)
         assertTrue(values.last().isFinal)
@@ -29,7 +29,7 @@ class SummarySessionBufferTest {
         record(b, listOf(early))
         b.record(CaptionStoreSnapshot(listOf(c("late", 1000), c("plain", 2000).copy(speakerId = null)), emptyList())) { "Рыжий лис · низкий" }
         assertEquals(listOf("Рыжий лис · низкий", "Рыжий лис · низкий", null),
-            b.snapshot(emptyList(), true).utterances.map { it.speakerName })
+            b.snapshot(emptyList()).utterances.map { it.speakerName })
     }
 
     @Test fun lateManualExclusionAppliesToAllBufferedSpeechAndUndoRestoresIt() {
@@ -38,19 +38,19 @@ class SummarySessionBufferTest {
         // The early caption no longer exists in the reader, but is still corrected consistently.
         b.bindManual("one", mother.id)
         record(b, listOf(c("answer", 1000, "two")), listOf(SpeakerBinding("one", mother.id, BindingSource.MANUAL)))
-        assertEquals(listOf("answer"), b.snapshot(listOf(mother), true).utterances.map { it.id })
+        assertEquals(listOf("early", "answer"), b.snapshot(listOf(mother)).utterances.map { it.id })
         b.undoBinding()
-        assertEquals(listOf("early", "answer"), b.snapshot(listOf(mother), true).utterances.map { it.id })
-        assertEquals("Рыжий лис", b.snapshot(listOf(mother), true).utterances.first().speakerName)
+        assertEquals(listOf("early", "answer"), b.snapshot(listOf(mother)).utterances.map { it.id })
+        assertEquals("Рыжий лис", b.snapshot(listOf(mother)).utterances.first().speakerName)
     }
 
     @Test fun manualUnbindingOverridesRecordedAutomaticIdentityAndUndoRestoresOriginal() {
         val b = SummarySessionBuffer().apply { begin(true) }
         record(b, listOf(c("a", 0, contact = guest.id)))
         b.bindManual("one", null)
-        assertEquals("Рыжий лис", b.snapshot(listOf(guest), true).utterances.single().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(listOf(guest)).utterances.single().speakerName)
         b.undoBinding()
-        assertEquals(guest.name, b.snapshot(listOf(guest), true).utterances.single().speakerName)
+        assertEquals(guest.name, b.snapshot(listOf(guest)).utterances.single().speakerName)
     }
 
     @Test fun deletedContactCannotBeResurrectedByUndoOrPreviouslyRecordedAutoLabels() {
@@ -59,9 +59,9 @@ class SummarySessionBufferTest {
         b.bindManual("one", mother.id)
         b.deleteContact(mother.id)
         b.undoBinding()
-        assertEquals("Рыжий лис", b.snapshot(listOf(guest), true).utterances.single().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(listOf(guest)).utterances.single().speakerName)
         b.deleteContact(guest.id)
-        assertEquals("Рыжий лис", b.snapshot(emptyList(), true).utterances.single().speakerName)
+        assertEquals("Рыжий лис", b.snapshot(emptyList()).utterances.single().speakerName)
     }
 
     @Test fun overlapAndUncertaintyStayVisibleWithoutFalseSinglePersonAttribution() {
@@ -69,22 +69,22 @@ class SummarySessionBufferTest {
         record(b, listOf(c("hidden", 0, contact = mother.id),
             c("mixed", 1000, contact = mother.id).copy(overlap = true),
             c("uncertain", 2000, contact = mother.id).copy(uncertain = true)))
-        val shown = b.snapshot(listOf(mother), true).utterances
-        assertEquals(listOf("mixed", "uncertain"), shown.map { it.id })
-        assertEquals("Говорят одновременно", shown[0].speakerName)
-        assertNull(shown[1].speakerName)
-        assertEquals(3, b.snapshot(listOf(mother), false).utterances.size)
+        val shown = b.snapshot(listOf(mother)).utterances
+        // Muted speech stays in History; it is only de-emphasised in the live reader.
+        assertEquals(listOf("hidden", "mixed", "uncertain"), shown.map { it.id })
+        assertEquals("Говорят одновременно", shown[1].speakerName)
+        assertNull(shown[2].speakerName)
     }
 
     @Test fun disablingErasesSpeechAndReenablingDoesNotRecoverOldReaderCards() {
         val b = SummarySessionBuffer().apply { begin(true) }
         record(b, listOf(c("before", 0)))
         b.setEnabled(false)
-        assertTrue(b.snapshot(emptyList(), false).utterances.isEmpty())
+        assertTrue(b.snapshot(emptyList()).utterances.isEmpty())
         record(b, listOf(c("before", 0), c("disabled", 1000)))
         b.setEnabled(true)
         record(b, listOf(c("before", 0), c("disabled", 1000), c("after", 2000)))
-        val result = b.snapshot(emptyList(), false)
+        val result = b.snapshot(emptyList())
         assertEquals(listOf("after"), result.utterances.map { it.id })
         assertTrue(result.coverageNote!!.contains("не на весь разговор"))
     }
@@ -93,14 +93,14 @@ class SummarySessionBufferTest {
         val b = SummarySessionBuffer(maxCharacters = 100, maxCaptions = 2).apply { begin(true) }
         val all = listOf(c("a", 0), c("b", 1000), c("c", 2000))
         repeat(5) { record(b, all) }
-        assertEquals(listOf("b", "c"), b.snapshot(emptyList(), false).utterances.map { it.id })
-        assertTrue(b.snapshot(emptyList(), false).coverageNote!!.contains("лимит памяти"))
+        assertEquals(listOf("b", "c"), b.snapshot(emptyList()).utterances.map { it.id })
+        assertTrue(b.snapshot(emptyList()).coverageNote!!.contains("лимит памяти"))
         b.clear()
         record(b, all)
-        assertTrue(b.snapshot(emptyList(), false).utterances.isEmpty())
+        assertTrue(b.snapshot(emptyList()).utterances.isEmpty())
         b.begin(true)
         record(b, listOf(c("new", 0)))
-        assertEquals(listOf("new"), b.snapshot(emptyList(), false).utterances.map { it.id })
-        assertNull(b.snapshot(emptyList(), false).coverageNote)
+        assertEquals(listOf("new"), b.snapshot(emptyList()).utterances.map { it.id })
+        assertNull(b.snapshot(emptyList()).coverageNote)
     }
 }

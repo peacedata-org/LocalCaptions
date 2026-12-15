@@ -11,25 +11,24 @@ class SessionCaptionStoreTest {
     private fun c(id: String, speaker: String? = "one", contact: String? = null, end: Long = 1000) =
         Caption(id, end - 500, end, "Текст $id", speaker, contact, isFinal = true)
 
-    @Test fun manualExclusionAndUndoRestoreBufferedTextWithoutMutation() {
+    @Test fun manualBindingAndUndoLeaveBufferedTextVisible() {
         val s = SessionCaptionStore()
         s.upsert(c("1")); s.upsert(c("2", "two"))
         s.bindManual("one", mother.id)
-        assertEquals(listOf("2"), s.visibleCaptions(contacts).map { it.id })
+        assertEquals(listOf("1", "2"), s.visibleCaptions(contacts).map { it.id })
         assertTrue(s.undoLastBinding())
         assertEquals(listOf("1", "2"), s.visibleCaptions(contacts).map { it.id })
         assertEquals("Текст 1", s.allCaptions().first().text)
     }
-    @Test fun filtersSeveralExcludedVoicesIndependentlyAndToggleRestoresAll() {
+    @Test fun mutedContactsRemainInReadingOrder() {
         val s = SessionCaptionStore()
         s.upsert(c("1", contact = mother.id)); s.upsert(c("2", "two", father.id)); s.upsert(c("3", "three", guest.id))
-        assertEquals(listOf("3"), s.visibleCaptions(contacts).map { it.id })
-        assertEquals(3, s.visibleCaptions(contacts, false).size)
+        assertEquals(listOf("1", "2", "3"), s.visibleCaptions(contacts).map { it.id })
     }
     @Test fun contactTypeChangeAppliesImmediatelyToAvailableHistory() {
         val s = SessionCaptionStore()
         s.upsert(c("1", contact = mother.id))
-        assertTrue(s.visibleCaptions(contacts).isEmpty())
+        assertEquals(1, s.visibleCaptions(contacts).size)
         assertEquals(1, s.visibleCaptions(listOf(mother.copy(type = ContactType.NORMAL))).size)
     }
     @Test fun mixedAndUncertainSpeechRemainsVisibleEvenIfContactIsExcluded() {
@@ -62,7 +61,7 @@ class SessionCaptionStoreTest {
         s.upsert(c("future", end = 2000))
         assertEquals(mother.id, s.allCaptions().single { it.id == "past" }.contactId)
         assertNull(s.allCaptions().single { it.id == "future" }.contactId)
-        assertEquals(listOf("future"), s.visibleCaptions(contacts).map { it.id })
+        assertEquals(listOf("past", "future"), s.visibleCaptions(contacts).map { it.id })
         s.bindManual("one", guest.id)
         assertFalse(s.revokeAutomatic("one"))
         assertEquals(guest.id, s.binding("one")!!.contactId)

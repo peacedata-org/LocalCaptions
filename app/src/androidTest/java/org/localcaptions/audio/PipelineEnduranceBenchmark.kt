@@ -65,7 +65,7 @@ class PipelineEnduranceBenchmark {
         val finalUpdates = AtomicInteger()
         val uiUpdates = AtomicInteger()
         val finalIds = ConcurrentHashMap.newKeySet<String>()
-        val preferences = AppPreferences(speakerMode = requestedMode, hideExcluded = false, keepScreenOn = true, asrModel = requestedAsr)
+        val preferences = AppPreferences(speakerMode = requestedMode, keepScreenOn = true, asrModel = requestedAsr)
         val state = MutableStateFlow(AppUiState(
             preferences = preferences, busy = true, status = "Подготовка проверки · микрофон выключен",
             actualInput = "Публичная тестовая запись · микрофон выключен",
@@ -117,7 +117,6 @@ class PipelineEnduranceBenchmark {
             },
             onTextSize = { size -> changePreferences { it.copy(textSizeSp = size) } },
             onTheme = { theme -> changePreferences { it.copy(theme = theme) } },
-            onHideExcluded = { hidden -> changePreferences { it.copy(hideExcluded = hidden) } },
             onAutomaticRecognition = { enabled -> changePreferences { it.copy(automaticRecognition = enabled) } },
             // Engine/input/start/contact callbacks intentionally have no side effects in this fixture-only harness.
             onDismissError = { state.update { it.copy(error = null) } },

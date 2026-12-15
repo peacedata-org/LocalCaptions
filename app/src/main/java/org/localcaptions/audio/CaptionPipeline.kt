@@ -38,7 +38,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private val lock = Any()
     private val activities = mutableListOf<SpeakerActivity>()
     private val results = linkedMapOf<String, AsrResult>()
-    private val firstSeen = mutableMapOf<String, Long>()
     private val audioLock = Any()
     private val recentAudio = ArrayDeque<AudioChunk>()
     private val matchers = mutableMapOf<String, ContactMatcher>()
@@ -103,7 +102,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         store.clear()
         synchronized(audioLock) { recentAudio.clear() }
         synchronized(lock) {
-            activities.clear(); results.clear(); firstSeen.clear()
+            activities.clear(); results.clear()
             liteVoiceEvidence.clear(); liteAutoEvidence.clear()
             fullAutoEvidence.clear()
         }
@@ -352,7 +351,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 ordinaryObservations = 1, excludedObservations = 1, minimumSpeechMs = 1000)
             engine?.let { ContactMatcher(strict).identify(vector, it.modelId, it.modelVersion,
                 contacts, profiles, (1500 * fraction).toLong(), 0,
-                automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)?.contactId }
+                automaticRecognition = preferences.automaticRecognition, hideExcluded = false)?.contactId }
         }
         when (decision) {
             LiteWindow.Decision.Wait -> {
@@ -393,7 +392,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val matcher = matchers.getOrPut(id) { ContactMatcher() }
         val match = if (decision.verifiedContact != null) matcher.identify(vector,
             engine!!.modelId, engine.modelVersion, contacts, profiles, decision.speechMs, chunk.endMs,
-            automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)
+            automaticRecognition = preferences.automaticRecognition, hideExcluded = false)
         else { matcher.reset(); null }
         val previousBinding = store.binding(id)
         val reliableMatch = match?.stable == true && match.contactId == decision.verifiedContact
@@ -521,7 +520,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
-                    automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)
+                    automaticRecognition = preferences.automaticRecognition, hideExcluded = false)
             } finally { vector.fill(0f) }
             if (match?.stable == true) {
                 val old = store.binding(id)
@@ -627,10 +626,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun acceptResult(result: AsrResult) {
         synchronized(lock) {
             results[result.segmentId] = result
-            firstSeen.putIfAbsent(result.segmentId, android.os.SystemClock.elapsedRealtime())
-            while (results.size > 120) { val key = results.keys.first(); results.remove(key); firstSeen.remove(key) }
+            while (results.size > 120) results.remove(results.keys.first())
             results.entries.removeAll { latestMs - it.value.endMs > 60_000 }
-            firstSeen.keys.retainAll(results.keys)
         }
         realign()
     }
@@ -670,17 +667,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         fullAutoEvidence.values.forEach { records -> records.removeAll { now - it.validUntilMs > 60_000 } }
         fullAutoEvidence.entries.removeAll { it.value.isEmpty() }
     }
-    fun visibleCaptions(): List<Caption> {
-        val now = android.os.SystemClock.elapsedRealtime()
-        return store.visibleCaptions(contacts, preferences.hideExcluded).filter { caption ->
-            if (!active || currentMode == SpeakerMode.TEXT_ONLY || !preferences.hideExcluded ||
-                contacts.none { it.type == ContactType.EXCLUDED } || caption.speakerId != null || caption.overlap) true
-            else synchronized(lock) {
-                val key = results.keys.firstOrNull { caption.id == it || caption.id.startsWith("$it:") }
-                now - (firstSeen[key] ?: 0) >= 2500
-            }
-        }
-    }
+    fun visibleCaptions(): List<Caption> = store.visibleCaptions(contacts)
     fun metricsSnapshot(): PipelineMetrics = PipelineMetrics(
         if (capturedSamples == 0L) 0.0 else (asrComputeNs + speakerComputeNs) / 1e9 / (capturedSamples / 16000.0),
         dropped, store.allCaptions().size, latestMs)
@@ -727,7 +714,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         withContext(asrWorker) { asr?.close(); asr = null }
         withContext(speakerWorker) { releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY }
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
-        synchronized(lock) { results.clear(); activities.clear(); firstSeen.clear() }
+        synchronized(lock) { results.clear(); activities.clear() }
         liteWindow.clear()
         liteMemory.clear()
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }

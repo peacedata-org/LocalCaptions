@@ -65,7 +65,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onOwner: () ->
                         Box(Modifier.size(16.dp).background(Color(contact.color), CircleShape))
                         Text(contact.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     }
-                    Text(if (contact.type == ContactType.EXCLUDED) "Не показывать речь" else "Показывать речь",
+                    Text(if (contact.type == ContactType.EXCLUDED) "Речь приглушена" else "Обычная речь",
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     if (contact.isSelf) Text("Мой голос", style = MaterialTheme.typography.labelLarge)
                     contact.note?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -139,7 +139,7 @@ internal fun ContactEditor(
                         }
                     }
                     if (own) Text("Мой голос · ваши реплики подписаны «Я»")
-                    ToggleRow("Не показывать речь", excluded, { excluded = it }, "Скрывать только надёжно определённые реплики этого человека")
+                    ToggleRow("Приглушать", excluded, { excluded = it }, "Реплики останутся в ленте, но будут мельче и серым цветом")
                     HorizontalDivider()
                     Text("Голосовой профиль", style = MaterialTheme.typography.titleLarge)
                     Text(if (profileCount > 0) "Голосовых образцов: $profileCount" else "Образцов пока нет. Имя можно назначить вручную во время разговора.")

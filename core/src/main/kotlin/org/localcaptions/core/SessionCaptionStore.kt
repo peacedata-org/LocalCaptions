@@ -94,11 +94,9 @@ class SessionCaptionStore(
         if (manual != null) caption.copy(contactId = manual.contactId) else caption
     }.sortedWith(compareBy<Caption> { it.startMs }.thenBy { it.id })
 
-    @Synchronized fun visibleCaptions(contacts: List<Contact>, hideExcluded: Boolean = true): List<Caption> {
-        val excluded = contacts.filter { it.type == ContactType.EXCLUDED }.map { it.id }.toSet()
+    @Synchronized fun visibleCaptions(contacts: List<Contact>): List<Caption> {
         val existing = contacts.map { it.id }.toSet()
         return allCaptions().map { if (it.contactId != null && it.contactId !in existing) it.copy(contactId = null) else it }
-            .filter { !hideExcluded || it.contactId !in excluded || it.overlap || it.uncertain }
     }
 
     @Synchronized fun clear() { captions.clear(); bindings.clear(); undo = null }
