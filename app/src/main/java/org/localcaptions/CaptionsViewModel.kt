@@ -378,7 +378,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 pipeline.stop(::recordSummaryCaptions)
                 enginesStopped = true
                 if (activeSession != null && startedAt != null && summaryPreferenceEnabled) {
-                    val input = summaryBuffer.snapshot(contacts, state.value.preferences.omitMutedFromHistory)
+                    val input = summaryBuffer.snapshot(contacts)
                     if (input.utterances.isNotEmpty()) {
                         update { it.copy(savingSummary = true, status = "Сохраняем разговор…") }
                         val summary = withContext(Dispatchers.Default) {

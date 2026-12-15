@@ -129,7 +129,6 @@ data class AppPreferences(
     val textSizeSp: Int = 26,
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val automaticRecognition: Boolean = true,
-    val omitMutedFromHistory: Boolean = true, // Preserve the existing local retention policy on upgrade.
     val keepScreenOn: Boolean = true,
     val preferredInputId: Int? = null,
     val asrModel: String = "gigaam-v4",

@@ -56,7 +56,6 @@ class PreferenceRepository(context: Context) {
         textSizeSp = (p[SIZE] ?: 26).coerceIn(18, 42),
         theme = p[THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
         automaticRecognition = p[AUTO] ?: true,
-        omitMutedFromHistory = p[booleanPreferencesKey("hide_excluded")] ?: true,
         keepScreenOn = p[SCREEN] ?: true,
         preferredInputId = p[INPUT],
         asrModel = p[ASR] ?: AppPreferences().asrModel,
