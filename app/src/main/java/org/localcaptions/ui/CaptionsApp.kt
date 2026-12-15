@@ -129,7 +129,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                     }
                     when (screen) {
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
-                            onEdit = { editingContact = it; editVisible = true }, onEnroll = { enrollmentConsent = it })
+                            onEdit = { editingContact = it; editVisible = true }, onEnroll = { enrollmentConsent = it }, onProbe = actions.onTestVoice)
                         2 -> SettingsScreen(state, actions, onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, onHistory = { screen = 3 })
                         3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
@@ -140,6 +140,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         if (editVisible) ContactEditor(editingContact, onClose = { editVisible = false },
             onSave = { contact ->
                 actions.onSaveContact(contact)
+                if (editingContact == null) enrollmentConsent = contact
                 editVisible = false
             }, onClearProfiles = actions.onClearProfiles, onDelete = { actions.onDeleteContact(it); editVisible = false },
             onEnroll = if (editingContact?.id in state.contacts.map { it.id }) {
@@ -149,7 +150,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
 
         if (microphoneVisible) MicrophoneSheet(state, actions) { microphoneVisible = false }
         enrollmentConsent?.let { contact ->
-            ConsentDialog(contact, onDismiss = { enrollmentConsent = null }, onConfirm = {
+            ConsentDialog(contact, ready = state.contacts.any { it.id == contact.id }, onDismiss = { enrollmentConsent = null }, onConfirm = {
                 enrollmentConsent = null
                 actions.onStartEnrollment(contact.id)
             })

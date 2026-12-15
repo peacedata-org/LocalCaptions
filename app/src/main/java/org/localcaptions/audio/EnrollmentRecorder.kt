@@ -3,7 +3,7 @@ package org.localcaptions.audio
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.min
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -15,9 +15,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
-import org.localcaptions.core.EnrollmentIssue
+import org.localcaptions.core.acceptsEnrollmentPhrase
+import org.localcaptions.core.enrollmentConsensus
+import org.localcaptions.core.enrollmentPhrases
 import org.localcaptions.core.EnrollmentQualityEvaluator
-import org.localcaptions.core.EnrollmentReport
+import org.localcaptions.ml.NemotronFullDiarizer
 import org.localcaptions.core.PcmRingBuffer
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
@@ -30,14 +32,14 @@ import org.localcaptions.ui.UiEnrollment
 /**
  * One consenting speaker, no other conversation. The host owns the only AudioCapture and feeds
  * this helper; it never opens a microphone or writes PCM to disk. Callbacks run on its worker.
- * VAD detects speech, not speaker identity or overlap. Registration cannot certify their absence.
+ * Silero locates speech; Nemotron checks candidate phrases for simultaneous speakers.
  */
 class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
     var onUpdate: (UiEnrollment) -> Unit = {}
     var onError: (String) -> Unit = {}
 
     private sealed interface Command {
-        class Pcm(val chunk: AudioChunk) : Command
+        class Pcm(val chunk: AudioChunk, val step: Int) : Command
         class Work(val run: suspend () -> Unit, val cancel: () -> Unit) : Command
     }
     private val dispatcher = Executors.newSingleThreadExecutor { runnable ->
@@ -53,16 +55,17 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
             is Command.Work -> command.cancel()
         }
     })
-    private val ring = PcmRingBuffer(16000, 30)
+    private val ring = PcmRingBuffer(16000, 12)
     private val evaluator = EnrollmentQualityEvaluator()
     private var gate: SileroSpeechGate? = null
     private var state: UiEnrollment? = null
-    private var report: EnrollmentReport? = null
-    private var spans = emptyList<SpeechSpan>()
+    private val epoch = AtomicInteger()
+    private var diarizer: NemotronFullDiarizer? = null
+    private var engine: SherpaEmbedding? = null
+    private val profiles = mutableListOf<VoiceProfile>()
+    private var result: VoiceProfile? = null
     private var recording = false
-    private var receivedSamples = 0L
-    private var lastAnalysisSample = 0L
-    private var progressSpeechMs = 0L
+    private var lastAnalysisMs = 0L
     private var previousEnd: Long? = null
     private var sourceSession: String? = null
 
@@ -72,15 +75,14 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
                 for (command in commands) when (command) {
                     is Command.Work -> command.run()
                     is Command.Pcm -> try {
-                        if (recording) process(command.chunk)
+                        if (recording && accepting.get() && command.step == epoch.get()) process(command.chunk)
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (failure: Exception) { logFailure("Enrollment.process", failure); abort("Не удалось проверить запись голоса. Повторите запись в тихом месте.") }
                     finally { command.chunk.pcm.fill(0f) }
                 }
             } finally {
                 accepting.set(false)
-                gate?.close(); gate = null
-                ring.clear(); spans = emptyList(); report = null
+                clearModels(); ring.clear(); profiles.clear(); result = null
                 commands.cancel()
                 dispatcher.close()
             }
@@ -96,20 +98,15 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
         require(contactId.isNotBlank())
         accepting.set(false)
         recording = false
-        gate?.close(); gate = null
-        ring.clear(); spans = emptyList(); report = null
-        receivedSamples = 0; lastAnalysisSample = 0; progressSpeechMs = 0
-        previousEnd = null; sourceSession = null; overflow.set(false)
-        state = UiEnrollment(contactId, busy = true, qualityMessage = "Подготовка проверки речи…")
+        clearModels(); resetPhrase(); profiles.clear(); result = null
+        state = UiEnrollment(contactId, busy = true, qualityMessage = "Подготовка записи…")
         publish()
         try {
-            check(models.isInstalled("campplus") && models.isInstalled("silero")) {
-                "Установите и проверьте модели CAM++ и Silero перед записью профиля."
-            }
             gate = SileroSpeechGate(File(models.directory("silero"), "silero_vad.onnx"))
+            diarizer = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon)
+            engine = SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx"))
             recording = true
-            state = UiEnrollment(contactId, recording = true,
-                qualityMessage = "Говорит только этот человек. Говорите естественно 20–30 секунд; остальные пусть помолчат.")
+            state = UiEnrollment(contactId, recording = true, qualityMessage = "Прочитайте вслух. Остальные пусть помолчат.")
             accepting.set(true)
             publish()
         } catch (error: Exception) {
@@ -120,158 +117,104 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
 
     /** Nonblocking audio-thread entry. A defensive copy prevents sharing mutable PCM with ASR. */
     fun accept(chunk: AudioChunk) {
+        val step = epoch.get()
         if (!accepting.get() || closed.get()) return
         if (chunk.sampleRate != 16000 || chunk.pcm.size > 16000) {
             overflow.set(true)
             return
         }
         val owned = AudioChunk(chunk.sessionId, chunk.startSample, chunk.sampleRate, chunk.pcm.copyOf())
-        if (!commands.trySend(Command.Pcm(owned)).isSuccess) {
+        if (!commands.trySend(Command.Pcm(owned, step)).isSuccess) {
             owned.pcm.fill(0f)
             overflow.set(true)
         }
     }
 
-    /** Stop AudioCapture in the host too. Drains already accepted chunks before final assessment. */
+    /** Interrupt rather than saving an incomplete take. The host stops AudioCapture too. */
     suspend fun stop() {
         accepting.set(false)
         onWorker {
-            if (recording) try { finish() }
-            catch (error: Exception) {
-                abort("Не удалось проверить запись голоса. Повторите запись.")
-                throw error
-            }
+            if (recording) end("Запись прервана. Попробуйте ещё раз.")
         }
     }
 
-    /** Saves several normalized samples after quality and consent gates; no raw audio is retained. */
+    suspend fun retryPhrase() = onWorker {
+        if (recording && state?.retry == true) {
+            resetPhrase(); state = state?.copy(retry = false, qualityMessage = "Прочитайте эту фразу ещё раз.")
+            publish(); accepting.set(true)
+        }
+    }
+
     suspend fun save(repository: ContactRepository): Int = onWorker {
-        check(!recording) { "Сначала остановите запись" }
-        val current = checkNotNull(state) { "Сначала запишите голос" }
-        check(report?.readyToSave == true && current.canSave) { "Нужно не менее 20 секунд пригодной речи" }
-        val audio = checkNotNull(ring.snapshot()) { "Запись уже очищена. Запишите голос снова." }
-        val vectors = mutableListOf<VoiceProfile>()
-        state = current.copy(busy = true, canSave = false, qualityMessage = "Создание защищённых голосовых образцов…")
-        publish()
-        val speech = speechOnly(audio, spans)
-        try {
-            check(speech.size >= 16000 * 20) { "Недостаточно чистой речи для профиля" }
-            SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx")).use { engine ->
-                var cursor = 0
-                while (speech.size - cursor >= 24000) {
-                    var length = min(48000, speech.size - cursor)
-                    val remaining = speech.size - cursor - length
-                    if (remaining in 1 until 24000 && length - (24000 - remaining) >= 24000)
-                        length -= 24000 - remaining
-                    val samples = speech.copyOfRange(cursor, cursor + length)
-                    try {
-                        val part = AudioChunk(audio.sessionId, 0, 16000, samples)
-                        val quality = evaluator.evaluate(part, listOf(SpeechSpan(0, part.endMs)))
-                        check(quality.usableForProfile) { "Один из образцов не прошёл проверку качества. Повторите запись." }
-                        val vector = engine.extract(samples)
-                        try {
-                            vectors.add(VoiceProfile(contactId = current.contactId, modelId = engine.modelId,
-                                modelVersion = engine.modelVersion, embedding = vector, quality = quality.quality))
-                        } finally { vector.fill(0f) }
-                    } finally { samples.fill(0f) }
-                    cursor += length
-                }
-            }
-            check(vectors.size >= 3) { "Недостаточно независимых голосовых образцов" }
-            // Experimental consistency guard, not a calibrated identity probability. Prefer rerecording
-            // inconsistent material to silently enrolling multiple people's voices into one contact.
-            check(consistent(vectors)) { "Образцы слишком различаются. Запишите только одного человека в тихом месте." }
-            repository.saveProfiles(vectors, consent = true)
-            val count = vectors.size
-            ring.clear(); spans = emptyList(); report = null
-            state = current.copy(recording = false, canSave = false, busy = false, signalLevel = 0f,
-                qualityMessage = "Сохранено образцов: $count. Проверьте голос на новой фразе.")
-            publish()
-            count
-        } catch (error: Exception) {
-            // Room rolls back the complete enrollment on validation, SQL or cancellation failure.
-            state = current.copy(busy = false, canSave = true,
-                qualityMessage = if (error is CancellationException) "Сохранение отменено" else
-                    error.message ?: "Не удалось сохранить образцы. Повторите запись.")
-            publish()
-            if (error !is CancellationException) notifyError(state!!.qualityMessage)
-            throw error
-        } finally { speech.fill(0f); audio.pcm.fill(0f) }
+        val profile = checkNotNull(result); result = null
+        repository.saveProfile(profile, consent = true)
+        state = state?.copy(canSave = false, qualityMessage = "Голос запомнен", saved = true, busy = false)
+        publish(); 1
     }
 
+    private fun clearModels() {
+        gate?.close(); gate = null; engine?.close(); engine = null; diarizer?.close(); diarizer = null
+    }
+    private fun resetPhrase() {
+        epoch.incrementAndGet(); ring.clear(); previousEnd = null; sourceSession = null
+        lastAnalysisMs = 0; overflow.set(false)
+    }
+    private fun retry(message: String) {
+        accepting.set(false); resetPhrase()
+        state = state?.copy(retry = true, signalLevel = 0f, qualityMessage = message); publish()
+    }
     private fun process(chunk: AudioChunk) {
-        if (overflow.getAndSet(false)) {
-            abort("Проверка голоса не успевает за микрофоном. Запись очищена; повторите её после остановки разговора.")
-            return
+        if (overflow.getAndSet(false) || (previousEnd != null && previousEnd != chunk.startSample) ||
+            (sourceSession != null && sourceSession != chunk.sessionId)) {
+            retry("Микрофон пропустил часть фразы."); return
         }
-        if ((sourceSession != null && sourceSession != chunk.sessionId) ||
-            (previousEnd != null && previousEnd != chunk.startSample)) {
-            abort("В записи голоса пропущен звук или изменился вход. Повторите запись.")
-            return
-        }
-        sourceSession = chunk.sessionId
-        previousEnd = chunk.startSample + chunk.pcm.size
-        val remaining = 480000L - receivedSamples
-        if (remaining <= 0) { finish(); return }
-        val accepted = if (chunk.pcm.size > remaining)
-            AudioChunk(chunk.sessionId, chunk.startSample, 16000, chunk.pcm.copyOf(remaining.toInt())) else chunk
-        try { ring.append(accepted); receivedSamples += accepted.pcm.size }
-        finally { if (accepted !== chunk) accepted.pcm.fill(0f) }
-        val level = if (chunk.pcm.isEmpty()) 0f else
-            (sqrt(chunk.pcm.sumOf { it.toDouble() * it } / chunk.pcm.size) * 8).toFloat().coerceIn(0f, 1f)
-        if (receivedSamples - lastAnalysisSample >= 32000) {
-            val recent = ring.latest((receivedSamples - lastAnalysisSample) * 1000 / 16000)
-            if (recent != null) try {
-                val found = gate!!.speechSpans(recent.pcm, recent.startMs)
-                val quality = evaluator.evaluate(recent, found)
-                if (quality.issues.none { it != EnrollmentIssue.TOO_SHORT && it != EnrollmentIssue.NO_SPEECH })
-                    progressSpeechMs += quality.cleanSpeechMs
-            } finally { recent.pcm.fill(0f) }
-            lastAnalysisSample = receivedSamples
-        }
-        state = state?.copy(recording = true, elapsedSeconds = (receivedSamples / 16000).toInt(),
-            usableSeconds = (progressSpeechMs / 1000).toInt(), signalLevel = level, canSave = false)
-        publish()
-        if (receivedSamples >= 480000) { accepting.set(false); finish() }
-    }
-
-    private fun finish() {
-        accepting.set(false)
-        recording = false
-        state = state?.copy(recording = false, busy = true, signalLevel = 0f,
-            qualityMessage = "Проверяем речь и качество записи…")
-        publish()
-        if (overflow.getAndSet(false)) {
-            abort("В записи пропущен звук. Повторите регистрацию голоса.")
-            return
-        }
-        val audio = ring.snapshot()
+        previousEnd = chunk.startSample + chunk.pcm.size; sourceSession = chunk.sessionId
+        ring.append(chunk)
+        val level = (sqrt(chunk.pcm.sumOf { it.toDouble() * it } / chunk.pcm.size) * 8).toFloat().coerceIn(0f, 1f)
+        state = state?.let { it.copy(signalLevel = .7f * it.signalLevel + .3f * level) }; publish()
+        val duration = ring.durationMs
+        if (duration < 2250 || duration - lastAnalysisMs < 500) return
+        lastAnalysisMs = duration
+        val audio = ring.snapshot() ?: return
         try {
-            spans = if (audio == null) emptyList() else gate!!.speechSpans(audio.pcm, audio.startMs)
-            report = if (audio == null) null else evaluator.evaluate(audio, spans)
-            val result = report
-            val message = when {
-                result == null || EnrollmentIssue.NO_SPEECH in result.issues -> "Речь не обнаружена. Поднесите телефон ближе и повторите запись."
-                EnrollmentIssue.CLIPPING in result.issues -> "Сигнал перегружен. Отодвиньте телефон и запишите голос снова."
-                EnrollmentIssue.TOO_QUIET in result.issues -> "Голос слишком тихий. Поднесите телефон ближе и повторите запись."
-                EnrollmentIssue.NOISY in result.issues -> "Слишком много фонового шума. Перейдите в тихое место."
-                !result.readyToSave -> "Пригодной речи: ${result.cleanSpeechMs / 1000} с. Нужно не менее 20 с; повторите запись."
-                else -> "Речь прошла проверку. Сохраняйте, только если говорил один человек и он согласен."
+            val spans = gate!!.speechSpans(audio.pcm, audio.startMs)
+            val quality = evaluator.evaluate(audio, spans)
+            if (quality.clippingFraction > 0) { retry("Слишком громко. Отодвиньте телефон немного дальше."); return }
+            if (!acceptsEnrollmentPhrase(quality) || (audio.endMs - spans.last().endMs < 250 && quality.cleanSpeechMs < 4000)) {
+                if (duration >= 11000) retry("Мало чёткой речи. Поднесите телефон ближе и прочитайте фразу целиком.")
+                return
             }
-            state = state?.copy(recording = false, busy = false, signalLevel = 0f,
-                usableSeconds = ((result?.cleanSpeechMs ?: 0) / 1000).toInt(),
-                canSave = result?.readyToSave == true, qualityMessage = message)
-            publish()
-        } finally { audio?.pcm?.fill(0f); gate?.close(); gate = null }
+            accepting.set(false)
+            val detector = checkNotNull(diarizer)
+            detector.start(audio.sessionId, audio.startMs)
+            val activity = detector.acceptAudio(audio) + detector.flush()
+            if (activity.none { !it.overlap } || activity.any { it.overlap }) {
+                retry("Не удалось выделить один голос. Пусть говорит только один человек."); return
+            }
+            val speech = speechOnly(audio, spans)
+            val extractor = checkNotNull(engine)
+            try {
+                val vector = extractor.extract(speech)
+                try { profiles += VoiceProfile(contactId = state!!.contactId, modelId = extractor.modelId,
+                    modelVersion = extractor.modelVersion, embedding = vector, quality = quality.quality) }
+                finally { vector.fill(0f) }
+            } finally { speech.fill(0f) }
+            resetPhrase()
+            if (profiles.size == enrollmentPhrases.size) {
+                result = enrollmentConsensus(profiles)
+                end(if (result != null) "Сохраняем голос…" else "Мало похожих фраз одного голоса. Попробуйте в более тихом месте.")
+            } else {
+                state = state?.copy(phraseIndex = profiles.size, qualityMessage = "Прочитайте следующую фразу.", signalLevel = 0f)
+                publish(); accepting.set(true)
+            }
+        } finally { audio.pcm.fill(0f) }
     }
-
-    private fun abort(message: String) {
-        accepting.set(false); recording = false
-        ring.clear(); spans = emptyList(); report = null
-        gate?.close(); gate = null
-        state = state?.copy(recording = false, busy = false, canSave = false, signalLevel = 0f, qualityMessage = message)
-        publish(); notifyError(message)
+    private fun end(message: String) {
+        accepting.set(false); recording = false; resetPhrase(); profiles.clear(); clearModels()
+        state = state?.copy(recording = false, busy = result != null, canSave = result != null, retry = false,
+            signalLevel = 0f, qualityMessage = message); publish()
     }
+    private fun abort(message: String) { result = null; end(message); notifyError(message) }
 
     private fun speechOnly(audio: AudioChunk, intervals: List<SpeechSpan>): FloatArray {
         val mask = BooleanArray(audio.pcm.size)
@@ -284,16 +227,6 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
         var index = 0
         mask.indices.forEach { if (mask[it]) compact[index++] = audio.pcm[it] }
         return compact
-    }
-
-    private fun consistent(profiles: List<VoiceProfile>): Boolean {
-        val vectors = profiles.map { it.embedding }
-        return try {
-            vectors.indices.all { a -> ((a + 1) until vectors.size).all { b ->
-                vectors[a].size == vectors[b].size &&
-                    vectors[a].indices.sumOf { (vectors[a][it] * vectors[b][it]).toDouble() } >= .55
-            } }
-        } finally { vectors.forEach { it.fill(0f) } }
     }
 
     private fun publish() { state?.let { value -> runCatching { onUpdate(value) }.onFailure { logFailure("Enrollment.update", it) } } }

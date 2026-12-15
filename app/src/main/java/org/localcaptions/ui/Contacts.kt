@@ -24,9 +24,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
+import org.localcaptions.core.enrollmentPhrases
 
 @Composable
-internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Contact) -> Unit, onEnroll: (Contact) -> Unit) {
+internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Contact) -> Unit, onEnroll: (Contact) -> Unit, onProbe: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -41,7 +42,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
             Card {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Начните с близкого человека", style = MaterialTheme.typography.titleLarge)
-                    Text("Сохраните имя, затем с согласия собеседника добавьте 20–30 секунд его речи. Контакт без образца доступен для ручного назначения имени.")
+                    Text("Сохраните имя, затем с согласия собеседника предложите ему прочитать шесть коротких фраз. Контакт без образца доступен для ручного назначения имени.")
                     Text("Для собственного голоса включите отметку «Мой голос»: его речь можно будет скрывать.")
                 }
             }
@@ -64,11 +65,12 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { onEdit(contact) }, modifier = Modifier.weight(1f)) { Text("Изменить") }
-                        Button(onClick = { onEnroll(contact) }, modifier = Modifier.weight(1f), enabled = !state.listening && !state.paused && !state.busy) {
-                            Text(if (samples > 0) "Дополнить голос" else "Записать голос")
+                        Button(onClick = { onEnroll(contact) }, modifier = Modifier.weight(1f), enabled = !state.busy) {
+                            Text("Записать голос")
                         }
                     }
-                    if (state.listening || state.paused) Text("Для записи образца сначала завершите разговор", style = MaterialTheme.typography.bodySmall)
+                    if (samples > 0) TextButton(onClick = { onProbe(contact.id) },
+                        enabled = !state.listening && !state.paused && !state.busy) { Text("Проверить новой фразой") }
                 }
             }
         }
@@ -150,19 +152,19 @@ internal fun ContactEditor(
 }
 
 @Composable
-internal fun ConsentDialog(contact: Contact, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun ConsentDialog(contact: Contact, ready: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var consent by rememberSaveable { mutableStateOf(false) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Записать голос: ${contact.name}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Попросите собеседника произнести несколько естественных фраз. Нужно 20–30 секунд чистой речи без других говорящих.")
+                Text("Передайте телефон собеседнику. На экране появятся шесть коротких фраз. Пусть читает только он. Идущий разговор будет на паузе.")
                 Text("Голосовой профиль — чувствительные данные. Он останется на телефоне. Сырой звук после обработки не сохраняется.")
                 Row(Modifier.fillMaxWidth().clickable { consent = !consent }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(consent, { consent = it })
                     Text("Собеседник согласен на создание и хранение голосового профиля", Modifier.weight(1f))
                 }
             }
-        }, confirmButton = { TextButton(onClick = onConfirm, enabled = consent) { Text("Начать запись") } },
+        }, confirmButton = { TextButton(onClick = onConfirm, enabled = consent && ready) { Text("Начать запись") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } })
 }
 
@@ -170,26 +172,28 @@ internal fun ConsentDialog(contact: Contact, onDismiss: () -> Unit, onConfirm: (
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
     Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Text(if (enrollment.isProbe) "Проверка голоса новой фразой" else "Голосовой образец", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
-                Text(if (enrollment.recording) "● Идёт запись" else if (enrollment.busy) "Проверяем качество…" else "Запись остановлена",
-                    style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                Text(if (enrollment.isProbe) "${enrollment.elapsedSeconds} из 6 секунд" else "${enrollment.elapsedSeconds} с записано · ${enrollment.usableSeconds} с пригодной речи", style = MaterialTheme.typography.titleLarge)
-                LinearProgressIndicator(progress = { (if (enrollment.isProbe) enrollment.elapsedSeconds / 6f else enrollment.usableSeconds / 25f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(12.dp))
-                SignalMeter(enrollment.signalLevel)
-                Text(enrollment.qualityMessage, style = MaterialTheme.typography.bodyLarge)
-                Text(if (enrollment.isProbe) "Скажите новую фразу, которой не было в образце. Эта проверка не изменяет голосовой профиль."
-                    else "Говорите обычным голосом, меняйте фразы и интонацию. Пусть в комнате говорит только один человек.")
-                if (enrollment.recording) Button(onClick = actions.onStopEnrollment, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Остановить запись") }
-                if (!enrollment.isProbe) Button(onClick = actions.onSaveEnrollment, enabled = enrollment.canSave && !enrollment.recording && !enrollment.busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Сохранить голосовой профиль") }
-                if (!enrollment.isProbe && !enrollment.recording && !enrollment.busy && contact != null) {
-                    OutlinedButton(onClick = { actions.onStartEnrollment(contact.id) }, modifier = Modifier.fillMaxWidth()) { Text("Перезаписать образец") }
-                    OutlinedButton(onClick = { actions.onTestVoice(contact.id) }, modifier = Modifier.fillMaxWidth()) { Text("Проверить новой фразой") }
+                if (enrollment.isProbe) {
+                    Text("Проверка голоса новой фразой", style = MaterialTheme.typography.headlineMedium)
+                    Text("${enrollment.elapsedSeconds} из 6 секунд")
+                    Text("Скажите новую фразу, которой не было в образце. Эта проверка не изменяет голосовой профиль.")
+                    if (enrollment.recording) Button(onClick = actions.onStopEnrollment) { Text("Остановить запись") }
+                } else if (enrollment.recording) {
+                    Text("Фраза ${enrollment.phraseIndex + 1} из ${enrollmentPhrases.size}")
+                    Text(enrollmentPhrases[enrollment.phraseIndex], style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
-                TextButton(onClick = actions.onCancelEnrollment, modifier = Modifier.fillMaxWidth()) { Text(if (enrollment.isProbe) "Готово" else "Закрыть без сохранения") }
+                if (enrollment.recording && !enrollment.retry) SignalMeter(enrollment.signalLevel)
+                Text(enrollment.qualityMessage, style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                if (enrollment.retry) Button(onClick = actions.onRetryPhrase) { Text("Ещё раз") }
+                if (!enrollment.isProbe && !enrollment.busy && !enrollment.recording && !enrollment.saved && contact != null)
+                    Button(onClick = { actions.onStartEnrollment(contact.id) }) { Text("Записать заново") }
+                TextButton(onClick = actions.onCancelEnrollment, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (enrollment.saved || enrollment.isProbe) "Готово" else "Закрыть")
+                }
             }
         }
     }

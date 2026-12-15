@@ -51,10 +51,13 @@ data class UiEnrollment(
     val elapsedSeconds: Int = 0,
     val usableSeconds: Int = 0,
     val signalLevel: Float = 0f,
-    val qualityMessage: String = "Говорите естественно в тихом месте. Собираем 20–30 секунд чистой речи.",
+    val qualityMessage: String = "Прочитайте фразу обычным голосом.",
     val canSave: Boolean = false,
     val busy: Boolean = false,
     val isProbe: Boolean = false,
+    val phraseIndex: Int = 0,
+    val retry: Boolean = false,
+    val saved: Boolean = false,
 )
 
 data class AppUiState(
@@ -108,7 +111,7 @@ data class AppActions(
     val onDeleteContact: (String) -> Unit = {},
     val onStartEnrollment: (String) -> Unit = {},
     val onStopEnrollment: () -> Unit = {},
-    val onSaveEnrollment: () -> Unit = {},
+    val onRetryPhrase: () -> Unit = {},
     val onCancelEnrollment: () -> Unit = {},
     val onTestVoice: (String) -> Unit = {},
     val onBindSpeaker: (String, String?) -> Unit = { _, _ -> },
