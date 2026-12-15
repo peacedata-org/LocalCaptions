@@ -42,7 +42,7 @@ fun main(args: Array<String>) {
         else -> error("Unknown model: $model")
     }
     val dataset = args[1]
-    require(dataset == "tuning" || dataset == "held-out")
+    require(dataset in setOf("tuning", "held-out", "enroll"))
     val thresholds = args.drop(2).map(String::toDouble)
     require(thresholds.isEmpty() || thresholds.size == 8)
     val extractor = if (model == "campplus") SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
@@ -86,6 +86,7 @@ fun main(args: Array<String>) {
         return FloatArray(v.size) { (v[it] / norm).toFloat() }
     }
     try {
+        if (dataset == "enroll") { evaluateEnrollment(File(data, "enrollment"), ::embedding); return }
         val indices = if (dataset == "tuning") 0..7 else 8..31
         for (index in indices) {
             val file = File(data, "conversation-$index.tsv")

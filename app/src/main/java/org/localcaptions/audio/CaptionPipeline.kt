@@ -347,7 +347,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun processLite(chunk: AudioChunk) {
         val engine = embedding
         val decision = liteWindow.accept(chunk, ::measuredVad, ::measuredEmbedding) { vector, fraction ->
-            val strict = MatchThresholds(ordinarySimilarity = .80f, ordinaryMargin = .16f,
+            val strict = MatchThresholds(ordinarySimilarity = .60f, ordinaryMargin = .16f,
                 excludedSimilarity = .90f, excludedMargin = .22f,
                 ordinaryObservations = 1, excludedObservations = 1, minimumSpeechMs = 1000)
             engine?.let { ContactMatcher(strict).identify(vector, it.modelId, it.modelVersion,
