@@ -1,9 +1,5 @@
 package org.localcaptions.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -97,11 +93,8 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            if (reading) AnimatedContent(
-                targetState = state.loading, contentKey = { it == null },
-                transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "reader ready",
-            ) { loading ->
-                if (loading != null) ModelLoading()
+            if (reading) {
+                if (state.loading != null) ModelLoading()
                 else CaptionReader(state, actions,
                     speaker = bindingSpeaker,
                     onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
@@ -129,7 +122,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                     when (screen) {
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
                             onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
-                        2 -> SettingsScreen(state, actions, onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, onHistory = { screen = 3 })
+                        2 -> SettingsScreen(state, actions, onHistory = { screen = 3 })
                         3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
                 }

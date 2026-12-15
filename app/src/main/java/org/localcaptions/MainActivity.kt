@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         var firstComposition = false
         splash.setKeepOnScreenCondition { !firstComposition }
         if (BuildConfig.DEBUG) model.debugInputWav = intent.getStringExtra("debugInputWav")

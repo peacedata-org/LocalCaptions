@@ -11,10 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.localcaptions.core.NpuStatus
 import org.localcaptions.core.SpeakerMode
-import org.localcaptions.core.ThemeMode
 import kotlin.math.roundToInt
 
 @Composable
@@ -32,7 +30,7 @@ private fun RetentionChoice(title: String, value: org.localcaptions.core.Retenti
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone: () -> Unit, onHistory: () -> Unit) {
+internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: () -> Unit) {
     var installConsent by remember { mutableStateOf<UiModel?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         when (state.npu.status) {
@@ -48,26 +46,8 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
                 Button(onClick = actions.onPrepareNpu, enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null) { Text("Подготовить нейропроцессор") }
             }
         }
-        Text("Удобно вам", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Размер субтитров · ${state.preferences.textSizeSp}", style = MaterialTheme.typography.titleMedium)
-        Slider(value = state.preferences.textSizeSp.toFloat(), onValueChange = { actions.onTextSize((it / 2f).roundToInt() * 2) },
-            valueRange = 18f..42f, steps = 11, modifier = Modifier.semantics {
-                contentDescription = "Размер текста субтитров"
-                stateDescription = "${state.preferences.textSizeSp}"
-            })
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
-            Text("Хорошо вас слышу глазами", modifier = Modifier.fillMaxWidth().padding(16.dp),
-                fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.35f).sp)
-        }
-        Text("Тема", style = MaterialTheme.typography.titleMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(ThemeMode.SYSTEM to "Как в системе", ThemeMode.LIGHT to "Светлая", ThemeMode.DARK to "Тёмная").forEach { (theme, name) ->
-                FilterChip(selected = state.preferences.theme == theme, onClick = { actions.onTheme(theme) }, label = { Text(name) }, modifier = Modifier.heightIn(min = 48.dp))
-            }
-        }
-        ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
         HorizontalDivider()
-        Text("Голоса и микрофон", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Режим распознавания голосов", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
                 FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
@@ -76,18 +56,6 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onMicrophone
         }
         ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
             "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
-        ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
-            "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
-        ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
-            "Неопределённая и смешанная речь остаётся доступной")
-        OutlinedButton(onClick = onMicrophone, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Выбрать микрофон", style = MaterialTheme.typography.titleMedium)
-                Text("Фактический вход: ${state.actualInput}")
-            }
-        }
-        Text("Телефон использует аудиовход отдельно от слухового аппарата. Подключённый Bluetooth-приёмник без микрофонного входа не появится в списке.",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()
         Text("Модели на телефоне", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("Загрузите один раз с вашего согласия. После установки распознавание работает без интернета.", color = MaterialTheme.colorScheme.onSurfaceVariant)

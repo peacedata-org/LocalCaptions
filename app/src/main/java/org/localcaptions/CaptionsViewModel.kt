@@ -255,9 +255,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             )) }
     }
     private fun installModels() { viewModelScope.launch { operations.withLock {
-        update { it.copy(busy = true) }
+        update { it.copy(busy = true, loading = LoadStage.BUNDLED) }
         runCatching { withContext(Dispatchers.IO) { models.installBundled() } }.onFailure { logFailure("VM.installModels", it); showError("Не удалось установить модели") }
-        refreshModels(); update { it.copy(busy = false) }
+        refreshModels(); update { it.copy(busy = false, loading = null) }
     } } }
     private fun refreshInputs() {
         val inputs = capture.inputs().map { UiAudioInput(it.id, it.name, it.detail, bluetooth = it.bluetooth) }
@@ -298,7 +298,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun autoStart() { if (!manuallyPaused) start(automatic = true) }
     private fun start(automatic: Boolean = false) { viewModelScope.launch { operations.withLock {
         if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
-        update { it.copy(busy = true, error = null, status = "Запуск моделей…") }
+        update { it.copy(busy = true, error = null, loading = LoadStage.CAPTURE, status = "Запуск моделей…") }
         try {
             val chosenAsr = state.value.preferences.asrModel
             check(models.isInstalled(if (chosenAsr == "gigaam-v4") "gigaam-v4" else "tone")) { "Выбранная модель распознавания не установлена" }
@@ -320,14 +320,18 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 lastCapturedSample = 0
                 startSample = 0
             }
-            check(screenVisible) { "Откройте экран приложения перед началом записи" }
             val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
                 pipeline.accept(chunk)
             }
             val wav = if (BuildConfig.DEBUG) debugInputWav else null
-            if (wav != null) capture.startDebugWav(session, wav, startSample, onChunk)
-            else capture.startAt(session, validInput(), startSample, onChunk)
+            update { it.copy(loading = LoadStage.CAPTURE) }
+            withContext(Dispatchers.IO) {
+                check(screenVisible) { "Откройте экран приложения перед началом записи" }
+                if (wav != null) capture.startDebugWav(session, wav, startSample, onChunk)
+                else capture.startAt(session, validInput(), startSample, onChunk)
+            }
+            check(screenVisible) { "Разговор прерван при открытии микрофона" }
             if (!resuming) {
                 conversationStartedAt = System.currentTimeMillis()
                 conversationZoneId = java.time.ZoneId.systemDefault().id
@@ -428,13 +432,16 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         if (state.value.enrollment?.recording == true) { showError("Сначала завершите запись образца"); return@withLock }
         if (id != null && capture.inputs().none { it.id == id }) { showError("Микрофон недоступен"); return@withLock }
         val bluetooth = capture.inputs().any { it.id == id && it.bluetooth }
-        try { capture.selectInput(id) }
+        val switching = state.value.listening
+        if (switching) update { it.copy(loading = LoadStage.CAPTURE) }
+        try { withContext(Dispatchers.IO) { capture.selectInput(id) } }
         catch (failure: Exception) {
             logFailure("VM.selectInput", failure)
             if (state.value.listening) pause("Не удалось переключить микрофон. Выберите другой вход и продолжите разговор.")
             else showError("Не удалось переключить микрофон")
             return@withLock
         }
+        finally { if (switching) update { it.copy(loading = null) } }
         settings.update { it.copy(preferredInputId = id, preferBuiltInInput = id != null && id == capture.builtInId(),
             bluetoothInputAccepted = it.bluetoothInputAccepted || bluetooth) }
         // Engine epoch resets on the next verified route if needed.
