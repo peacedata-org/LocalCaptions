@@ -38,7 +38,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private val lock = Any()
     private val activities = mutableListOf<SpeakerActivity>()
     private val results = linkedMapOf<String, AsrResult>()
-    private val firstSeen = mutableMapOf<String, Long>()
     private val audioLock = Any()
     private val recentAudio = ArrayDeque<AudioChunk>()
     private val matchers = mutableMapOf<String, ContactMatcher>()
@@ -89,13 +88,13 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     suspend fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) = withContext(speakerWorker) {
         // Re-reading the same transaction must not restart confirmation. A history sample can
         // retain its row id when moved to another contact.
-        if (contacts != value || profiles.size != vectors.size || profiles.indices.any { i ->
+        if (contacts.map { it.id } != value.map { it.id } || profiles.size != vectors.size || profiles.indices.any { i ->
                 profiles[i].id != vectors[i].id || profiles[i].contactId != vectors[i].contactId }) {
             (matchers.keys + liteSlots.keys).forEach(store::revokeAutomatic)
             matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); liteWindow.clear()
-            contacts = value; profiles = vectors
-            onChanged()
         }
+        contacts = value; profiles = vectors
+        onChanged()
     }
     private val historySamples = HistorySamples()
     fun takeHistorySamples() = historySamples.take()
@@ -114,7 +113,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         store.clear()
         synchronized(audioLock) { recentAudio.clear() }
         synchronized(lock) {
-            activities.clear(); results.clear(); firstSeen.clear()
+            activities.clear(); results.clear()
             liteVoiceEvidence.clear(); liteAutoEvidence.clear()
             fullAutoEvidence.clear()
         }
@@ -362,7 +361,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
         val engine = embedding ?: return
         val directory = LiteContacts(engine.modelId, engine.modelVersion, contacts, profiles,
-            preferences.automaticRecognition, preferences.hideExcluded, MatchLog.lite)
+            preferences.automaticRecognition, MatchLog.lite)
         val decision = liteWindow.accept(chunk, ::measuredVad, ::measuredEmbedding, directory::probe)
         when (decision) {
             LiteWindow.Decision.Wait -> return
@@ -382,13 +381,13 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         if (decision.verifiedContact == null) MatchLog.veto?.let { trace ->
             ContactMatcher().identify(vector, engine.modelId, engine.modelVersion, contacts, profiles,
                 decision.speechMs, chunk.endMs, automaticRecognition = preferences.automaticRecognition,
-                hideExcluded = preferences.hideExcluded, trace = trace)
+                trace = trace)
         }
         val previous = liteMemory.id
         val id = liteMemory.resolve(decision, { store.binding(it) != null }, confirmedContact = { track ->
             val bound = store.binding(track)
             if (bound?.source == BindingSource.MANUAL) null else liteSlots[track]?.confirmed(chunk.endMs)
-                ?: contacts.firstOrNull { it.id == bound?.contactId && it.type == ContactType.NORMAL }?.id
+                ?: bound?.contactId
         }) {
             val sample = VoiceProfile(contactId = "lite", modelId = engine.modelId, modelVersion = engine.modelVersion,
                 embedding = vector, quality = ProfileQuality(decision.speechMs))
@@ -422,8 +421,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
 
     private fun confirmLite(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
         if (store.binding(id)?.source == BindingSource.MANUAL) return@synchronized
-        // Only ordinary contacts may label prior anonymous speech on promotion. Never retro-hide text.
-        val promote = contacts.any { it.id == contact && it.type == ContactType.NORMAL } && liteAutoEvidence[id].isNullOrEmpty()
+        val promote = liteAutoEvidence[id].isNullOrEmpty()
         if (promote) {
             liteVoiceEvidence[id].orEmpty().forEach { recordLiteAutoEvidence(id, contact, it) }
             MatchLog.slot("promote", span.endMs - span.startMs, id, contact)
@@ -494,7 +492,6 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val binding = store.binding(id)
         if (binding?.source == BindingSource.MANUAL) return caption
         val contact = caption.contactId ?: binding?.contactId ?: return caption
-        if (contacts.none { it.id == contact && it.type == ContactType.EXCLUDED }) return caption
         val relevant = activities.filter { it.endMs > caption.startMs && it.startMs < caption.endMs }
         val clean = relevant.filter { it.sessionSpeakerId == id && !it.overlap && (it.score ?: 0f) >= .8f }
             .map { SpeechSpan(it.startMs, it.endMs) }
@@ -536,7 +533,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
-                    automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded, trace = MatchLog.full)
+                    automaticRecognition = preferences.automaticRecognition, trace = MatchLog.full)
             } finally { vector.fill(0f) }
             if (match?.stable == true) {
                 val old = store.binding(id)
@@ -642,10 +639,8 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private fun acceptResult(result: AsrResult) {
         synchronized(lock) {
             results[result.segmentId] = result
-            firstSeen.putIfAbsent(result.segmentId, android.os.SystemClock.elapsedRealtime())
-            while (results.size > 120) { val key = results.keys.first(); results.remove(key); firstSeen.remove(key) }
+            while (results.size > 120) results.remove(results.keys.first())
             results.entries.removeAll { latestMs - it.value.endMs > 60_000 }
-            firstSeen.keys.retainAll(results.keys)
         }
         realign()
     }
@@ -685,17 +680,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         fullAutoEvidence.values.forEach { records -> records.removeAll { now - it.validUntilMs > 60_000 } }
         fullAutoEvidence.entries.removeAll { it.value.isEmpty() }
     }
-    fun visibleCaptions(): List<Caption> {
-        val now = android.os.SystemClock.elapsedRealtime()
-        return store.visibleCaptions(contacts, preferences.hideExcluded).filter { caption ->
-            if (!active || currentMode == SpeakerMode.TEXT_ONLY || !preferences.hideExcluded ||
-                contacts.none { it.type == ContactType.EXCLUDED } || caption.speakerId != null || caption.overlap) true
-            else synchronized(lock) {
-                val key = results.keys.firstOrNull { caption.id == it || caption.id.startsWith("$it:") }
-                now - (firstSeen[key] ?: 0) >= 2500
-            }
-        }
-    }
+    fun visibleCaptions(): List<Caption> = store.visibleCaptions(contacts)
     fun metricsSnapshot(): PipelineMetrics = PipelineMetrics(
         if (capturedSamples == 0L) 0.0 else (asrComputeNs + speakerComputeNs) / 1e9 / (capturedSamples / 16000.0),
         dropped, store.allCaptions().size, latestMs)
@@ -742,7 +727,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         withContext(asrWorker) { asr?.close(); asr = null }
         withContext(speakerWorker) { releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY }
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
-        synchronized(lock) { results.clear(); activities.clear(); firstSeen.clear() }
+        synchronized(lock) { results.clear(); activities.clear() }
         liteWindow.clear()
         liteMemory.clear()
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }

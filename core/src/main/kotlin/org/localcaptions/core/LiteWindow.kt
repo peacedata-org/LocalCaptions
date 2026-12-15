@@ -26,7 +26,7 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
     fun clear() { pcm.clear(); quietSince = null; lastDecision = 0 }
 
     fun accept(chunk: AudioChunk, vad: (FloatArray) -> Float, embed: (FloatArray) -> FloatArray?,
-        candidate: (FloatArray, Float, Boolean) -> String?): Decision {
+        candidate: (FloatArray, Float) -> String?): Decision {
         rejection = null
         val energy = sqrt(chunk.pcm.sumOf { (it * it).toDouble() } / chunk.pcm.size)
         val clipping = chunk.pcm.count { kotlin.math.abs(it) >= .99f }.toFloat() / chunk.pcm.size
@@ -105,7 +105,7 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
                 val clean = window.size / 16 * fraction >= 1300 && af >= .55f && bf >= .55f &&
                     between >= cleanBetweenMin && within >= cleanWithinMin
                 val canName = !compact && clean && window.size / 16 * fraction >= 1500
-                val contact = if (strict || canName) candidate(a, af, strict)?.takeIf { it == candidate(b, bf, strict) } else null
+                val contact = if (strict || canName) candidate(a, af)?.takeIf { it == candidate(b, bf) } else null
                 accepted = true
                 return Decision.Evidence(span, vector, (window.size * 1000L / 16000 * fraction).toLong(), contact, strict, clean, compact)
             } finally {
@@ -160,8 +160,8 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
             val voice = voices.getValue(best.first)
             if (best.second < matchMin) return reject("grey")
             if (margin < (if (named) .16 else marginMin)) return reject("margin")
-            // The original anchor is deliberately strict for manual/excluded bindings. For an
-            // ordinary automatic binding, two independently verified halves also identify it.
+            // Keep the original anchor strict for manual bindings. Automatic bindings can also
+            // be corroborated by the contact profile.
             val normal = confirmedContact(best.first)
             val anchor = cosine(voice.vectors.first(), vector)
             val corroborated = normal != null && clean && !evidence.compact &&

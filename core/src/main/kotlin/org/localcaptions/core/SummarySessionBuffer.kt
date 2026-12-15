@@ -86,13 +86,12 @@ class SummarySessionBuffer(private val maxCharacters: Int = 1_000_000, private v
         undo = null
     }
 
-    @Synchronized fun snapshot(contacts: List<Contact>, hideExcluded: Boolean): SummarySessionInput {
+    @Synchronized fun snapshot(contacts: List<Contact>): SummarySessionInput {
         if (!active || !enabled) return SummarySessionInput(emptyList())
         val byId = contacts.associateBy { it.id }
         val values = captions.values.sortedWith(compareBy<Caption> { it.startMs }.thenBy { it.id }).mapNotNull { caption ->
             val contactId = if (caption.speakerId != null && manual.containsKey(caption.speakerId)) manual[caption.speakerId] else caption.contactId
             val contact = byId[contactId]
-            if (hideExcluded && contact?.type == ContactType.EXCLUDED && !caption.overlap && !caption.uncertain) return@mapNotNull null
             val name = when {
                 caption.overlap -> "Говорят одновременно"
                 caption.uncertain || caption.speakerId == null -> null

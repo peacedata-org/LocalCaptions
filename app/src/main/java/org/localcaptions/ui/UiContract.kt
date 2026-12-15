@@ -90,6 +90,7 @@ data class AppUiState(
     val paused: Boolean = false,
     val summaries: List<ConversationSummary> = emptyList(),
     val savingSummary: Boolean = false,
+    val mutedVoices: Set<String> = emptySet(),
     val startedAt: Long? = null,
     val activeMode: SpeakerMode? = null,
 )
@@ -103,7 +104,7 @@ data class AppActions(
     val onAutoFull: (Boolean) -> Unit = {},
     val onTextSize: (Int) -> Unit = {},
     val onTheme: (ThemeMode) -> Unit = {},
-    val onHideExcluded: (Boolean) -> Unit = {},
+    val onMuteVoice: (String) -> Unit = {},
     val onAutomaticRecognition: (Boolean) -> Unit = {},
     val onPrepareNpu: () -> Unit = {},
     val onCancelNpu: () -> Unit = {},

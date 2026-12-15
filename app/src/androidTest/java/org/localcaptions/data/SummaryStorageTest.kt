@@ -59,7 +59,7 @@ class SummaryStorageTest {
             val registry = SpeakerIdRegistry(summary.id).apply { newEpoch() }
             val window = LiteWindow()
             val evidence = (0..19).map { i -> window.accept(AudioChunk(summary.id, i * 1600L, 16000, FloatArray(1600) { .04f }),
-                { .68f }, { floatArrayOf(1f, 0f) }, { _, _, _ -> null }) }.last() as LiteWindow.Decision.Evidence
+                { .68f }, { floatArrayOf(1f, 0f) }, { _, _ -> null }) }.last() as LiteWindow.Decision.Evidence
             val a = checkNotNull(LiteVoiceMemory().resolve(evidence, { false }) { registry.resolve("lite:1") })
             assertFalse(evidence.strict)
             val samples = HistorySamples().apply { offerLite(a, evidence, "fixture", "1") }

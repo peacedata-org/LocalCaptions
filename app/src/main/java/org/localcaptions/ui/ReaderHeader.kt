@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,7 +29,7 @@ import org.localcaptions.R
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message: String?,
-    marker: (UiCaption) -> Color, menuClick: () -> Unit, speakerClick: (UiCaption) -> Unit) {
+    marker: (UiCaption) -> Color, menuClick: () -> Unit, muted: (UiCaption) -> Boolean, toggleMute: (UiCaption) -> Unit, speakerClick: (UiCaption) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
         val d = LocalDensity.current
         val cutout = WindowInsets.displayCutout.getTop(d)
@@ -67,12 +67,20 @@ internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message
                     } else Row(Modifier.horizontalScroll(rememberScrollState())) {
                         groups[index].forEach { i ->
                             val c = speakers[i]
-                            Row(Modifier.widthIn(max = available).fillMaxHeight().clickable { speakerClick(c) }.padding(horizontal = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (c.isSelf) Icon(painterResource(R.drawable.reader_self), null, Modifier.size(16.dp))
-                                else Box(Modifier.size(16.dp).background(marker(c), CircleShape))
-                                Text(c.stripLabel(), style = style(c), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                            var menuOpen by remember(c.personKey()) { mutableStateOf(false) }
+                            Box {
+                                Row(Modifier.widthIn(max = available).fillMaxHeight().clickable { menuOpen = true }.padding(horizontal = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (c.isSelf) Icon(painterResource(R.drawable.reader_self), null, Modifier.size(16.dp))
+                                    else Box(Modifier.size(16.dp).background(marker(c), CircleShape))
+                                    Text(c.stripLabel(), style = style(c), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                                }
+                                DropdownMenu(menuOpen, { menuOpen = false }) {
+                                    DropdownMenuItem(text = { Text(if (muted(c)) "Вернуть" else "Приглушить") },
+                                        onClick = { menuOpen = false; toggleMute(c) })
+                                    DropdownMenuItem(text = { Text("Назвать") }, onClick = { menuOpen = false; speakerClick(c) })
+                                }
                             }
                         }
                     }

@@ -8,7 +8,6 @@ import kotlinx.coroutines.withContext
 import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactMatcher
-import org.localcaptions.core.ContactType
 import org.localcaptions.core.EnrollmentIssue
 import org.localcaptions.core.EnrollmentQualityEvaluator
 import org.localcaptions.core.SpeechSpan
@@ -56,9 +55,8 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
                 }
                 val speech = compactSpeech(audio, spans)
                 try {
-                    val required = if (target.type == ContactType.EXCLUDED) 3 else 2
                     val window = 24_000 // 1.5 s of VAD-positive speech, with no duplicated evidence.
-                    if (speech.size < required * window)
+                    if (speech.size < 2 * window)
                         return "Недостаточно чистой речи. Говорите новую фразу все шесть секунд; остальные пусть помолчат."
                     val matcher = ContactMatcher()
                     var targetStable = false
@@ -72,7 +70,7 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
                                 val match = matcher.identify(vector, engine.modelId, engine.modelVersion,
                                     contacts, compatible, cleanSpeechMs = 1500,
                                     observationMs = audio.startMs + (offset + window) * 1000L / 16000,
-                                    automaticRecognition = true, hideExcluded = true)
+                                    automaticRecognition = true)
                                 checked++
                                 // The latest stable evidence wins; a late ambiguous window revokes a prior
                                 // positive result, rather than reporting success based on one lucky prefix.

@@ -12,14 +12,14 @@ class LiteContactsTest {
     private fun evidence(score: Float, named: String?) = LiteWindow.Decision.Evidence(SpeechSpan(0,2000),
         floatArrayOf(score, sqrt(1f-score*score)), 1700, named, false, true)
 
-    @Test fun cleanNaturalSpeechCanNameOwnerWithoutNearIdenticalHalvesButCannotHide() {
+    @Test fun cleanNaturalSpeechCanNameOwnerRegardlessOfDisplayMuting() {
         fun feed(d: LiteContacts): LiteWindow.Decision.Evidence {
             val window = LiteWindow(); var i = 0
             return (0..19).map { n -> window.accept(AudioChunk("session", n*1600L,16000,FloatArray(1600){.05f}),
                 { .76f }, { if (it.size != 24000) voice else evidence(.94f, null).vector.also { v -> if (i++ % 2 == 0) v[1] *= -1 } }, d::probe) }.last() as LiteWindow.Decision.Evidence
         }
         val normal = feed(directory()); assertFalse(normal.strict); assertEquals(owner.id, normal.verifiedContact)
-        assertNull(feed(directory(owner.copy(type=ContactType.EXCLUDED))).verifiedContact)
+        assertEquals(owner.id,feed(directory(owner.copy(type=ContactType.EXCLUDED))).verifiedContact)
     }
 
     @Test fun competingContactMustWinTwiceToChangeAConfirmedOrdinarySlot() {

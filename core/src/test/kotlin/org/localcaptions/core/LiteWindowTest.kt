@@ -11,7 +11,7 @@ class LiteWindowTest {
             decision = window.accept(AudioChunk("test", i * 1600L, 16000,
                 FloatArray(1600) { if (i in 20..25) 0f else .04f }),
                 { samples -> if (samples.any { it == 0f }) .4f else 1f },
-                { floatArrayOf(1f, 0f) }, { _, _, _ -> "contact" })
+                { floatArrayOf(1f, 0f) }, { _, _ -> "contact" })
         }
         val evidence = decision as LiteWindow.Decision.Evidence
         assertTrue(evidence.compact)
@@ -25,7 +25,7 @@ class LiteWindowTest {
         fun feed(index: Int) = window.accept(
             AudioChunk("test", index * 1600L, 16000, FloatArray(1600) { .04f }),
             { 1f }, { if (reject && it.size == 24000) null else floatArrayOf(1f, 0f) },
-            { _, _, _ -> null })
+            { _, _ -> null })
         for (i in 0..18) assertEquals(LiteWindow.Decision.Wait, feed(i))
         reject = true
         assertEquals(LiteWindow.Decision.Reject, feed(19))
