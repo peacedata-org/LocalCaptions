@@ -48,7 +48,6 @@ internal interface ContactDao {
     @Query("SELECT * FROM contacts ORDER BY createdAt, id") suspend fun allContacts(): List<ContactEntity>
     @Query("SELECT EXISTS(SELECT 1 FROM contacts WHERE id=:id AND isSelf=1)") suspend fun isOwner(id: String): Boolean
     @Query("SELECT * FROM contacts ORDER BY createdAt") fun observeContacts(): Flow<List<ContactEntity>>
-    @Query("SELECT * FROM voice_profiles ORDER BY createdAt") fun observeProfiles(): Flow<List<ProfileEntity>>
     @Query("SELECT * FROM voice_profiles WHERE contactId = :contactId ORDER BY createdAt")
     suspend fun profiles(contactId: String): List<ProfileEntity>
     @Query("SELECT * FROM voice_profiles ORDER BY createdAt") suspend fun allProfiles(): List<ProfileEntity>

@@ -85,7 +85,15 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     var onMetrics: (String) -> Unit = {}
     var onModeChanged: (SpeakerMode) -> Unit = {}
     var onFullRealtime: (Boolean) -> Unit = {}
-    fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) { contacts = value; profiles = vectors; onChanged() }
+    suspend fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) = withContext(speakerWorker) {
+        // Profile rows are immutable. Re-reading the same transaction must not restart confirmation.
+        if (contacts != value || profiles.map { it.id } != vectors.map { it.id }) {
+            matchers.keys.forEach(store::revokeAutomatic)
+            matchers.clear(); lastFullEmbedding.clear(); liteWindow.clear()
+            contacts = value; profiles = vectors
+            onChanged()
+        }
+    }
     private val historySamples = HistorySamples()
     fun takeHistorySamples() = historySamples.take()
     fun updatePreferences(value: AppPreferences) {

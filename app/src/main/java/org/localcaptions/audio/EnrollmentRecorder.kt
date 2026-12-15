@@ -28,7 +28,6 @@ import org.localcaptions.core.EnrollmentQualityEvaluator
 import org.localcaptions.core.PcmRingBuffer
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
-import org.localcaptions.data.ContactRepository
 import org.localcaptions.ml.ModelRepository
 import org.localcaptions.ml.SherpaEmbedding
 import org.localcaptions.ml.SileroSpeechGate
@@ -160,9 +159,9 @@ class EnrollmentRecorder(private val models: ModelRepository,
         catch (failure: Exception) { abort("Не удалось обработать запись голоса.") }
     }
 
-    suspend fun save(repository: ContactRepository): Int = onWorker {
+    suspend fun save(persist: suspend (List<VoiceProfile>) -> Unit): Int = onWorker {
         val profile = checkNotNull(result); result = null
-        repository.saveProfiles(profile, consent = true)
+        persist(profile)
         state = state?.copy(canSave = false, qualityMessage = "Голос запомнен", saved = true, busy = false)
         publish(); profile.size
     }
