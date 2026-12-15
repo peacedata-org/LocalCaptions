@@ -314,7 +314,6 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 lastCapturedSample = 0
                 startSample = 0
             }
-            check(screenVisible) { "Откройте экран приложения перед началом записи" }
             val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
                 pipeline.accept(chunk)
@@ -322,6 +321,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             val wav = if (BuildConfig.DEBUG) debugInputWav else null
             update { it.copy(loading = LoadStage.CAPTURE) }
             withContext(Dispatchers.IO) {
+                check(screenVisible) { "Откройте экран приложения перед началом записи" }
                 if (wav != null) capture.startDebugWav(session, wav, startSample, onChunk)
                 else capture.startAt(session, validInput(), startSample, onChunk)
             }
