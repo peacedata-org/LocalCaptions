@@ -1,7 +1,5 @@
 package org.localcaptions.core
 
-// Everyday stressed vowels (including ы in сыр, э in это) and reduced unstressed syllables;
-// ш/щ/ж/ч/ц/с, р/л/м/н and voiced/voiceless stops. Numbers, question and exclamation vary pitch.
 val enrollmentPhrases = listOf(
     "Утром я люблю пить чай у окна.",
     "Ты возьмёшь на рынок сумку и кошелёк?",
@@ -9,31 +7,82 @@ val enrollmentPhrases = listOf(
     "На улице свежо, а солнце уже греет!",
     "К ужину я сварю щи и накрою на стол.",
     "Это наш дом, мы живём на третьем этаже.",
+    "Послушай, как тихо сегодня во дворе.",
+    "Как здорово, что мы успели на трамвай!",
+    "Ты не помнишь, куда я положил ключи?",
+    "После дождя на дорожке блестят лужи.",
+    "Заходи вечером, вместе посмотрим старые фотографии.",
+    "Ну что, прогуляемся ещё немного перед сном?",
 )
 
-fun acceptsEnrollmentPhrase(report: EnrollmentReport) = report.usableForProfile &&
-    report.cleanSpeechMs >= 2000 && report.clippingFraction == 0f
+fun deliveryHint(index: Int) = when (index) {
+    6 -> "Скажите чуть тише, но не шёпотом."
+    7 -> "Скажите чуть громче, с радостью."
+    else -> "Прочитайте своим обычным голосом."
+}
 
-/** At most six samples: find the largest mutually agreeing set, not just neighbours of a centroid. */
-fun enrollmentConsensus(samples: List<VoiceProfile>): VoiceProfile? {
-    require(samples.size <= enrollmentPhrases.size)
-    var best = emptyList<VoiceProfile>()
-    for (mask in 1 until (1 shl samples.size)) {
-        val group = samples.filterIndexed { i, _ -> mask and (1 shl i) != 0 }
-        if (group.size <= samples.size / 2 || group.size < best.size ||
-            group.sumOf { it.quality.cleanSpeechMs } < 10_000) continue
-        if (group.any { !it.quality.usable || it.contactId != group.first().contactId } ||
-            group.any { a -> group.any { b -> (a.similarity(b) ?: -1.0) < .55 } }) continue
-        if (group.size > best.size || group.sumOf { it.quality.cleanSpeechMs } > best.sumOf { it.quality.cleanSpeechMs }) best = group
+private val words = Regex("""[\p{L}\p{N}]+""")
+private fun tokens(s: String) = words.findAll(s.lowercase().replace('ё', 'е')).map { it.value }.toList()
+private fun soundsLike(a: String, b: String): Boolean {
+    if (a == b) return true
+    if (minOf(a.length, b.length) < 4 || kotlin.math.abs(a.length - b.length) > 1) return false
+    var i = 0; var j = 0; var edits = 0
+    while (i < a.length && j < b.length) {
+        if (a[i] == b[j]) { i++; j++; continue }
+        if (++edits > 1) return false
+        if (a.length >= b.length) i++
+        if (b.length >= a.length) j++
     }
-    val first = best.firstOrNull() ?: return null
-    val sum = first.embedding.also { it.fill(0f) }
+    return edits + a.length - i + b.length - j <= 1
+}
+
+/** Longest ordered match; a repeated word can explain only one word of the prompt. */
+fun matchedWords(prompt: String, heard: String): Set<Int> {
+    val a = tokens(prompt); val b = tokens(heard)
+    val n = Array(a.size + 1) { IntArray(b.size + 1) }
+    for (i in a.indices.reversed()) for (j in b.indices.reversed()) n[i][j] =
+        if (soundsLike(a[i], b[j])) 1 + n[i+1][j+1] else maxOf(n[i+1][j], n[i][j+1])
+    return buildSet {
+        var i = 0; var j = 0
+        while (i < a.size && j < b.size) when {
+            soundsLike(a[i], b[j]) -> { add(i++); j++ }
+            n[i][j+1] == n[i][j] -> j++
+            else -> i++
+        }
+    }
+}
+
+fun phraseRead(prompt: String, matches: Set<Int>) = matches.size * 4 >= tokens(prompt).size * 3
+fun acceptsEnrollmentPhrase(report: EnrollmentReport) = report.usableForProfile && report.cleanSpeechMs >= 1500
+
+/** Largest mutually consistent majority, then longest clean duration. Cache pair scores once. */
+fun consistentTakes(samples: List<VoiceProfile>): List<Int> {
+    require(samples.size <= enrollmentPhrases.size)
+    val compatible = IntArray(samples.size) { i -> samples.indices.fold(0) { mask, j ->
+        val a = samples[i]; val b = samples[j]
+        if (a.quality.usable && a.contactId == b.contactId && (a.similarity(b) ?: -1.0) >= .55) mask or (1 shl j) else mask
+    } }
+    var best = 0; var duration = 0L
+    for (mask in 1 until (1 shl samples.size)) {
+        val size = Integer.bitCount(mask)
+        if (size <= samples.size / 2 || size < Integer.bitCount(best)) continue
+        var ms = 0L
+        for (i in samples.indices) if (mask and (1 shl i) != 0) {
+            if ((compatible[i] and mask) != mask) { ms = 0; break }; ms += samples[i].quality.cleanSpeechMs
+        }
+        if (ms > 0 && (size > Integer.bitCount(best) || ms > duration)) { best = mask; duration = ms }
+    }
+    return samples.indices.filter { best and (1 shl it) != 0 }
+}
+
+fun averageTake(samples: List<VoiceProfile>): VoiceProfile {
+    val first = samples.first(); val sum = first.embedding.also { it.fill(0f) }
     return try {
-        for (profile in best) {
+        for (profile in samples) {
             val vector = profile.embedding
             try { for (i in sum.indices) sum[i] += vector[i] } finally { vector.fill(0f) }
         }
         VoiceProfile(contactId = first.contactId, modelId = first.modelId, modelVersion = first.modelVersion,
-            embedding = sum, quality = ProfileQuality(best.sumOf { it.quality.cleanSpeechMs }))
+            embedding = sum, quality = ProfileQuality(samples.sumOf { it.quality.cleanSpeechMs }))
     } finally { sum.fill(0f) }
 }
