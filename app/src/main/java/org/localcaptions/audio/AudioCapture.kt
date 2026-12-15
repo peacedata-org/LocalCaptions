@@ -11,7 +11,7 @@ import org.localcaptions.core.AudioChunk
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sqrt
+import org.localcaptions.core.enrollmentLevel
 
 data class AudioInput(val id: Int?, val name: String, val detail: String, val bluetooth: Boolean = false)
 
@@ -170,13 +170,12 @@ class AudioCapture(private val context: Context) : Closeable {
                         val chunk = AudioChunk(sessionId, sample, sampleRate, pcm)
                         sample += count
                         nextSample = sample
-                        onChunk(chunk) // MUST be non-blocking; caller uses bounded trySend.
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - previousLevelTime >= 200) {
-                            val rms = sqrt(pcm.sumOf { (it * it).toDouble() } / count).toFloat()
-                            onLevel((rms * 8).coerceIn(0f, 1f))
+                            onLevel(enrollmentLevel(pcm))
                             previousLevelTime = now
                         }
+                        onChunk(chunk) // Transfers ownership: the consumer may immediately erase PCM.
                     }
                 } catch (_: SecurityException) {
                     if (running.compareAndSet(true, false)) onInterrupted("Доступ к микрофону отозван. Разрешите запись и продолжите разговор.")
@@ -209,12 +208,9 @@ class AudioCapture(private val context: Context) : Closeable {
                     val pcm = FloatArray(1600)
                     samples.copyInto(pcm, 0, offset, offset + count)
                     offset += count
+                    if ((sample + pcm.size - startSample) % 3200 == 0L) onLevel(enrollmentLevel(pcm))
                     onChunk(AudioChunk(sessionId, sample, 16000, pcm))
                     sample += pcm.size
-                    if ((sample - startSample) % 3200 == 0L) {
-                        val rms = sqrt(pcm.sumOf { (it * it).toDouble() } / pcm.size).toFloat()
-                        onLevel((rms * 8).coerceIn(0f, 1f))
-                    }
                 }
             } catch (_: Exception) {
                 if (running.compareAndSet(true, false)) onInterrupted("Отладочное воспроизведение прервано")

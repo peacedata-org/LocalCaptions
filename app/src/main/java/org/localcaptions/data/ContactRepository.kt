@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.localcaptions.core.retainedProfiles
 import org.localcaptions.core.Contact
+import org.localcaptions.core.existingContact
+import org.localcaptions.core.ownerName
 import org.localcaptions.core.ContactType
 import org.localcaptions.core.ProfileQuality
 import org.localcaptions.core.VoiceProfile
@@ -20,7 +22,7 @@ import org.localcaptions.core.VoiceProfile
 class ContactRepository internal constructor(internal val database: ContactDatabase) : AutoCloseable {
     constructor(context: Context) : this(Room.databaseBuilder(context.applicationContext, ContactDatabase::class.java, "contacts.db")
         .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .build())
     private val dao = database.contacts()
     private val cipher = ProfileCipher()
@@ -29,11 +31,19 @@ class ContactRepository internal constructor(internal val database: ContactDatab
     val voiceProfiles: Flow<List<VoiceProfile>> = dao.observeProfiles().map { rows -> rows.map(::decode) }.flowOn(Dispatchers.IO)
     fun observeContacts(): Flow<List<Contact>> = contacts
 
-    suspend fun upsert(contact: Contact) = withContext(Dispatchers.IO) {
+    /** Returns the existing id for a duplicate creation, never overwriting its settings. */
+    suspend fun upsert(contact: Contact): String = database.withTransaction {
+        val all = dao.allContacts().map(::decode)
+        val duplicate = existingContact(all, contact)
+        if (duplicate != null) {
+            require(all.none { it.id == contact.id }) { "Контакт с таким именем уже есть" }
+            return@withTransaction duplicate.id
+        }
         dao.upsertContact(ContactEntity(contact.id,
             cipher.encrypt(contact.name.toByteArray(Charsets.UTF_8), "contact-name:${contact.id}"),
             contact.note?.let { cipher.encrypt(it.toByteArray(Charsets.UTF_8), "contact-note:${contact.id}") },
-            contact.color, contact.type.name, contact.isSelf, contact.createdAt, contact.updatedAt))
+            contact.color, contact.type.name, contact.isSelf || ownerName(contact.name), contact.createdAt, contact.updatedAt))
+        contact.id
     }
 
     suspend fun delete(contactId: String) = withContext(Dispatchers.IO) {
@@ -59,7 +69,7 @@ class ContactRepository internal constructor(internal val database: ContactDatab
 
     internal suspend fun insertProtectedProfile(profile: VoiceProfile): String? {
         val existing = dao.allProfiles().map(::decode)
-        val retained = retainedProfiles(existing, profile)
+        val retained = retainedProfiles(existing, profile, if (dao.isOwner(profile.contactId)) 16 else 8)
         val ids = retained.mapTo(hashSetOf()) { it.id }
         existing.filter { it.contactId == profile.contactId && it.id !in ids }.forEach { dao.deleteProfile(it.id) }
         retained.filter { p -> existing.none { it.id == p.id } }.forEach { writeProfile(it) }
@@ -120,10 +130,6 @@ class ContactRepository internal constructor(internal val database: ContactDatab
     }
 
     override fun close() { database.close() }
-
-    private fun profileContext(id: String, contactId: String, model: String, version: String) =
-        // Length prefixes make authentication contexts unambiguous even with arbitrary IDs.
-        listOf("profile-v1", id, contactId, model, version).joinToString("") { "${it.length}:$it" }
 
     private companion object { const val MAX_DIMENSIONS = 8192 }
 }

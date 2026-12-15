@@ -45,6 +45,11 @@ data class UiModel(
     val selectableAsr: Boolean = false,
 )
 
+internal fun AppActions.recordOwner(state: AppUiState) {
+    val owner = state.contacts.firstOrNull { it.isSelf }
+    if (owner == null) onSaveAndEnroll(org.localcaptions.core.Contact.self()) else onStartEnrollment(owner.id)
+}
+
 data class UiEnrollment(
     val contactId: String,
     val recording: Boolean = false,
@@ -56,6 +61,7 @@ data class UiEnrollment(
     val busy: Boolean = false,
     val isProbe: Boolean = false,
     val phraseIndex: Int = 0,
+    val matched: Set<Int> = emptySet(),
     val retry: Boolean = false,
     val saved: Boolean = false,
 )
@@ -112,6 +118,7 @@ data class AppActions(
     val onDeleteContact: (String) -> Unit = {},
     val onStartEnrollment: (String) -> Unit = {},
     val onStopEnrollment: () -> Unit = {},
+    val onFinishEnrollment: () -> Unit = {},
     val onRetryPhrase: () -> Unit = {},
     val onCancelEnrollment: () -> Unit = {},
     val onTestVoice: (String) -> Unit = {},

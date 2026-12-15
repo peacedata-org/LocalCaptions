@@ -55,5 +55,8 @@ class LiteVoiceMemoryTest {
         assertNull(memory.resolve(evidence(floatArrayOf(1f, 0f), strict = false), { true }) { "new" })
         assertNull(memory.resolve(evidence(floatArrayOf(.8f, .6f)), { true }) { "new" })
         assertEquals("A", memory.resolve(evidence(floatArrayOf(1f, 0f)), { true }) { "new" })
+        val verified = evidence(floatArrayOf(.8f,.6f)).copy(verifiedContact="p")
+        assertNull(memory.resolve(verified, { true }, { "another" }) { "new" })
+        assertEquals("A", memory.resolve(verified, { true }, { "p" }) { "new" })
     }
 }

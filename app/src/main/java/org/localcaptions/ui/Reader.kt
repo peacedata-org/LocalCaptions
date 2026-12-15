@@ -127,7 +127,8 @@ internal fun CaptionReader(
     }
 
     val speakers = remember(state.captions) { state.captions.filter { it.speakerId != null }.associateBy { it.speakerId }.values.toList() }
-    val identified = remember(state.captions) { state.captions.filter { it.hasSpeaker }.associateBy { it.speakerId }.values }
+    val tracks = remember(state.captions) { state.captions.filter { it.hasSpeaker }.associateBy { it.speakerId }.values }
+    val identified = remember(tracks) { tracks.distinctBy { it.personKey() } }
     val colors = remember(speakers, state.contacts, dark) {
         val palette = if (dark) darkMarkers else lightMarkers
         val voices = speakers.filterNot { it.isSelf }
@@ -135,7 +136,8 @@ internal fun CaptionReader(
         val offset = if (first?.bound == true && state.contacts.any { it.id == first.contactId && it.color == 0xFF704D39 }) 1 else 0
         voices.mapIndexed { i, c -> c.speakerId to palette[(i + offset) % palette.size] }.toMap()
     }
-    fun marker(c: UiCaption) = colors[c.speakerId] ?: Color.Transparent
+    val contactMarkers = remember(state.contacts, dark) { state.contacts.associate { it.id to contactMarker(it.color, dark) } }
+    fun marker(c: UiCaption) = if (c.bound) contactMarkers[c.contactId] ?: Color.Transparent else colors[c.speakerId] ?: Color.Transparent
     val close = { scope.launch { drawer.close() }; Unit }
     // Dialog windows can reveal the status bar without changing the host window's insets.
     val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
@@ -213,7 +215,7 @@ internal fun CaptionReader(
             }
         }
     }
-    identified.firstOrNull { it.speakerId == speaker }?.let { ReaderSpeakerPanel(it, marker(it), state.contacts, actions, onCloseSpeaker) }
+    tracks.firstOrNull { it.speakerId == speaker }?.let { ReaderSpeakerPanel(it, marker(it), state.contacts, actions, onCloseSpeaker) }
 }
 
 @Composable

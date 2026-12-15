@@ -1,7 +1,7 @@
 package org.localcaptions.core
 
 /** Returns this contact's retained profiles. Fresh IDs ensure a history rebind never moves an aggregate. */
-fun retainedProfiles(existing: List<VoiceProfile>, sample: VoiceProfile): List<VoiceProfile> {
+fun retainedProfiles(existing: List<VoiceProfile>, sample: VoiceProfile, cap: Int = 8): List<VoiceProfile> {
     require(sample.quality.usable && existing.none { it.id == sample.id })
     val own = existing.filter { it.contactId == sample.contactId }
     fun score(p: VoiceProfile) = p.takeIf { it.quality.usable }?.similarity(sample) ?: Double.NEGATIVE_INFINITY
@@ -20,7 +20,7 @@ fun retainedProfiles(existing: List<VoiceProfile>, sample: VoiceProfile): List<V
     }
     kept += sample
     if (nearest != null && score(nearest) > .93) merge(nearest, sample)
-    while (kept.size > 8) {
+    while (kept.size > cap) {
         val pair = kept.flatMapIndexed { i, a -> kept.drop(i+1).mapNotNull { b ->
             a.similarity(b)?.takeIf { it > -.999999 }?.let { Triple(a, b, it) }
         } }.maxByOrNull { it.third } ?: return own // No compatible pair: never average different models.

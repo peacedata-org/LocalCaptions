@@ -21,6 +21,14 @@ class ContactMatcherTest {
         assertFalse(match(m, 500)!!.stable)
         assertTrue(match(m, 1000)!!.stable)
     }
+    @Test fun borderlineEvidenceMaintainsButCannotStartOrSwitchIdentity() {
+        fun observe(m: ContactMatcher, t: Long, score: Float) = match(m,t,listOf(relative),listOf(profile(relative)),
+            query = floatArrayOf(score, kotlin.math.sqrt(1-score*score)))
+        val m = ContactMatcher()
+        assertNull(observe(m,0,.57f)); assertFalse(observe(m,500,.62f)!!.stable)
+        assertTrue(observe(m,1000,.62f)!!.stable); assertTrue(observe(m,1500,.57f)!!.stable)
+        assertNull(observe(m,6500,.57f)); assertNull(observe(m,7000,.54f))
+    }
     @Test fun rapidDuplicateEvidenceDoesNotBuildConfidence() {
         val m = ContactMatcher()
         repeat(30) { assertFalse(match(m, it.toLong())!!.stable) }

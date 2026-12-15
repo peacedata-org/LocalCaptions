@@ -12,7 +12,7 @@ enum class BindingStatus { TENTATIVE, CONFIRMED }
 data class Contact(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val color: Long = 0xFF405774,
+    val color: Long = contactHues.keys.elementAt(Math.floorMod(id.hashCode(), contactHues.size)),
     val note: String? = null,
     val type: ContactType = ContactType.NORMAL,
     val isSelf: Boolean = false,
@@ -22,7 +22,7 @@ data class Contact(
     init { require(id.isNotBlank()); require(name.isNotBlank()); require(name.length <= 120); require((note?.length ?: 0) <= 2000) }
     override fun toString() = "Contact(redacted)"
     companion object {
-        fun self(name: String = "Мой голос") = Contact(name = name, type = ContactType.EXCLUDED, isSelf = true)
+        fun self(name: String = "Мой голос") = Contact(id = "owner", name = name, color = 0xFF327F82, isSelf = true)
     }
 }
 

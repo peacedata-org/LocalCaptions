@@ -45,6 +45,8 @@ internal data class ProfileEntity(
 
 @Dao
 internal interface ContactDao {
+    @Query("SELECT * FROM contacts ORDER BY createdAt, id") suspend fun allContacts(): List<ContactEntity>
+    @Query("SELECT EXISTS(SELECT 1 FROM contacts WHERE id=:id AND isSelf=1)") suspend fun isOwner(id: String): Boolean
     @Query("SELECT * FROM contacts ORDER BY createdAt") fun observeContacts(): Flow<List<ContactEntity>>
     @Query("SELECT * FROM voice_profiles ORDER BY createdAt") fun observeProfiles(): Flow<List<ProfileEntity>>
     @Query("SELECT * FROM voice_profiles WHERE contactId = :contactId ORDER BY createdAt")
@@ -106,7 +108,7 @@ internal val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
-@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class, HistoryLine::class, HistoryVoice::class], version = 4, exportSchema = true)
+@Database(entities = [ContactEntity::class, ProfileEntity::class, SummaryEntity::class, HistoryLine::class, HistoryVoice::class], version = 5, exportSchema = true)
 internal abstract class ContactDatabase : RoomDatabase() {
     abstract fun contacts(): ContactDao
     abstract fun summaries(): SummaryDao

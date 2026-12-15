@@ -51,6 +51,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
         if (step == Step.Size && !state.busy && status == NpuStatus.NOT_READY) actions.onPrepareNpu()
     }
     LaunchedEffect(leaving, preparing) { if (leaving && !preparing) actions.onFinishOnboarding() }
+    state.enrollment?.let { EnrollmentDialog(it, state.contacts.firstOrNull { c -> c.id == it.contactId }, actions) }
     val colors = MaterialTheme.colorScheme
     val (title, description) = when (step) {
         Step.Hello -> "Читайте, что говорят рядом" to "Телефон показывает речь крупным текстом даже без интернета."
@@ -110,6 +111,12 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                                 }
                             }
                         }
+                    }
+                    if (step == Step.Size) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("Запишите свой голос, чтобы приложение отличало вас от собеседников. Это необязательно.")
+                        OutlinedButton(onClick = { actions.recordOwner(state) }, enabled = !state.busy) { Text("Мой голос") }
+                        state.error?.let { Text(it) }
                     }
                     if (step == Step.Result && preparing) {
                         Spacer(Modifier.height(16.dp)); Text("Не закрывайте приложение. По возможности подключите зарядку.", color = colors.onSurfaceVariant)

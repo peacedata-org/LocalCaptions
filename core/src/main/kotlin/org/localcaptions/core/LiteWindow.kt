@@ -137,7 +137,7 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
 
     private fun reject(reason: String): String? { rejection = reason; return null }
 
-    fun resolve(evidence: LiteWindow.Decision.Evidence, strict: (String) -> Boolean, create: () -> String): String? {
+    fun resolve(evidence: LiteWindow.Decision.Evidence, strict: (String) -> Boolean, confirmedContact: (String) -> String? = { null }, create: () -> String): String? {
         rejection = null
         if (evidence.span.overlap) return reject("overlap")
         val vector = evidence.vector
@@ -151,7 +151,10 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
             val voice = voices.getValue(best.first)
             if (best.second < matchMin) return reject("grey")
             if (margin < (if (named) .16 else marginMin)) return reject("margin")
-            if (named && (!evidence.strict || cosine(voice.vectors.first(), vector) < .94)) return reject("named")
+            // The original anchor is deliberately strict for manual/excluded bindings. For an
+            // ordinary automatic binding, two independently verified halves also identify it.
+            val corroborated = named && evidence.verifiedContact != null && evidence.verifiedContact == confirmedContact(best.first)
+            if (named && (!evidence.strict || (!corroborated && cosine(voice.vectors.first(), vector) < .94))) return reject("named")
             if (!named && clean && !evidence.compact && evidence.span.startMs >= voice.updatedUntil && best.second >= updateMin && best.second < .96) {
                 if (voice.vectors.size == 3) voice.vectors.removeAt(1).fill(0f)
                 voice.vectors += vector.copyOf(); voice.updatedUntil = evidence.span.endMs

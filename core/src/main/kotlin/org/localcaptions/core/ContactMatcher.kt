@@ -2,7 +2,7 @@ package org.localcaptions.core
 
 /** Experiment defaults, deliberately not a calibrated probability or universal voice threshold. */
 data class MatchThresholds(
-    val ordinarySimilarity: Float = .76f,
+    val ordinarySimilarity: Float = .60f,
     val ordinaryMargin: Float = .12f,
     val excludedSimilarity: Float = .84f,
     val excludedMargin: Float = .18f,
@@ -59,7 +59,9 @@ class ContactMatcher(private val thresholds: MatchThresholds = MatchThresholds()
         if ((contact.type == ContactType.NORMAL && !automaticRecognition) ||
             (contact.type == ContactType.EXCLUDED && !automaticRecognition && !hideExcluded)) { reset(); return null }
         val excluded = contact.type == ContactType.EXCLUDED
-        val similarity = if (excluded) thresholds.excludedSimilarity else thresholds.ordinarySimilarity
+        val continuing = !excluded && candidate == best.key && count >= thresholds.ordinaryObservations &&
+            lastTime?.let { observationMs - it in 0..thresholds.maximumGapMs } == true
+        val similarity = if (excluded) thresholds.excludedSimilarity else thresholds.ordinarySimilarity - if (continuing) .05f else 0f
         val minimumMargin = if (excluded) thresholds.excludedMargin else thresholds.ordinaryMargin
         val margin = best.value - (scores.getOrNull(1)?.value ?: -1f)
         if (best.value < similarity || margin < minimumMargin) { reset(); return null }

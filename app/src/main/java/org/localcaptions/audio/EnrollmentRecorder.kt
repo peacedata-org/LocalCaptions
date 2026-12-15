@@ -4,7 +4,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.sqrt
+import org.localcaptions.ml.GigaAMV4Asr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +16,13 @@ import kotlinx.coroutines.launch
 import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.acceptsEnrollmentPhrase
-import org.localcaptions.core.enrollmentConsensus
+import org.localcaptions.core.consistentTakes
+import org.localcaptions.core.enrollmentViews
+import org.localcaptions.core.enrollmentLevel
+import org.localcaptions.core.normalizeTake
+import org.localcaptions.core.matchedWords
+import org.localcaptions.core.phraseRead
+import org.localcaptions.core.EnrollmentIssue
 import org.localcaptions.core.enrollmentPhrases
 import org.localcaptions.core.EnrollmentQualityEvaluator
 import org.localcaptions.core.PcmRingBuffer
@@ -57,13 +63,17 @@ class EnrollmentRecorder(private val models: ModelRepository,
         }
     })
     private val ring = PcmRingBuffer(16000, 12)
-    private val evaluator = EnrollmentQualityEvaluator()
+    private val evaluator = EnrollmentQualityEvaluator(minimumRms = .0018f)
     private var gate: SileroSpeechGate? = null
     private var state: UiEnrollment? = null
     private val epoch = AtomicInteger()
     private var engine: SherpaEmbedding? = null
     private val profiles = mutableListOf<VoiceProfile>()
-    private var result: VoiceProfile? = null
+    private val takes = mutableListOf<FloatArray>()
+    private var asr: GigaAMV4Asr? = null
+    private val heard = linkedMapOf<String, String>()
+    private var accepted = emptyList<Int>()
+    private var result: List<VoiceProfile>? = null
     private var recording = false
     private var lastAnalysisMs = 0L
     private var previousEnd: Long? = null
@@ -82,7 +92,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
                 }
             } finally {
                 accepting.set(false)
-                clearModels(); ring.clear(); profiles.clear(); result = null
+                clearModels(); ring.clear(); clearTakes(); heard.clear(); result = null
                 commands.cancel()
                 dispatcher.close()
             }
@@ -98,12 +108,13 @@ class EnrollmentRecorder(private val models: ModelRepository,
         require(contactId.isNotBlank())
         accepting.set(false)
         recording = false
-        clearModels(); resetPhrase(); profiles.clear(); result = null
+        clearModels(); resetPhrase(); clearTakes(); result = null
         state = UiEnrollment(contactId, busy = true, qualityMessage = "Подготовка записи…")
         publish()
         try {
             gate = SileroSpeechGate(File(models.directory("silero"), "silero_vad.onnx"))
             engine = SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx"))
+            asr = GigaAMV4Asr(models.directory("gigaam-v4"))
             recording = true
             state = UiEnrollment(contactId, recording = true, qualityMessage = "Прочитайте вслух. Остальные пусть помолчат.")
             accepting.set(true)
@@ -144,18 +155,25 @@ class EnrollmentRecorder(private val models: ModelRepository,
         }
     }
 
-    suspend fun save(repository: ContactRepository): Int = onWorker {
-        val profile = checkNotNull(result); result = null
-        repository.saveProfile(profile, consent = true)
-        state = state?.copy(canSave = false, qualityMessage = "Голос запомнен", saved = true, busy = false)
-        publish(); 1
+    suspend fun finishEarly() = onWorker {
+        if (recording && (state?.usableSeconds ?: 0) >= 20) try { finish() }
+        catch (failure: Exception) { abort("Не удалось обработать запись голоса.") }
     }
 
+    suspend fun save(repository: ContactRepository): Int = onWorker {
+        val profile = checkNotNull(result); result = null
+        repository.saveProfiles(profile, consent = true)
+        state = state?.copy(canSave = false, qualityMessage = "Голос запомнен", saved = true, busy = false)
+        publish(); profile.size
+    }
+
+    private fun clearTakes() { takes.forEach { it.fill(0f) }; takes.clear(); profiles.clear(); accepted = emptyList() }
     private fun clearModels() {
+        asr?.close(); asr = null
         gate?.close(); gate = null; engine?.close(); engine = null
     }
     private fun resetPhrase() {
-        epoch.incrementAndGet(); ring.clear(); previousEnd = null; sourceSession = null
+        epoch.incrementAndGet(); heard.clear(); ring.clear(); state = state?.copy(matched = emptySet()); previousEnd = null; sourceSession = null
         lastAnalysisMs = 0; overflow.set(false)
     }
     private fun retry(message: String) {
@@ -167,10 +185,15 @@ class EnrollmentRecorder(private val models: ModelRepository,
             (sourceSession != null && sourceSession != chunk.sessionId)) {
             retry("Микрофон пропустил часть фразы."); return
         }
+        if (previousEnd == null) asr!!.start(chunk.sessionId)
         previousEnd = chunk.startSample + chunk.pcm.size; sourceSession = chunk.sessionId
         ring.append(chunk)
-        val level = (sqrt(chunk.pcm.sumOf { it.toDouble() * it } / chunk.pcm.size) * 8).toFloat().coerceIn(0f, 1f)
-        state = state?.let { it.copy(signalLevel = .7f * it.signalLevel + .3f * level) }; publish()
+        val prompt = enrollmentPhrases[state!!.phraseIndex]
+        val results = asr!!.acceptAudio(chunk)
+        results.forEach { heard[it.segmentId] = it.text }
+        val matched = if (results.isEmpty()) state!!.matched else matchedWords(prompt, heard.values.joinToString(" "))
+        val level = enrollmentLevel(chunk.pcm)
+        state = state?.let { it.copy(signalLevel = .55f * it.signalLevel + .45f * level, matched = matched) }; publish()
         val duration = ring.durationMs
         if (duration < 2250 || duration - lastAnalysisMs < 500) return
         lastAnalysisMs = duration
@@ -178,9 +201,9 @@ class EnrollmentRecorder(private val models: ModelRepository,
         try {
             val spans = gate!!.speechSpans(audio.pcm, audio.startMs)
             val quality = evaluator.evaluate(audio, spans)
-            if (quality.clippingFraction > 0) { retry("Слишком громко. Отодвиньте телефон немного дальше."); return }
-            if (!acceptsEnrollmentPhrase(quality) || (audio.endMs - spans.last().endMs < 250 && quality.cleanSpeechMs < 4000)) {
-                if (duration >= 11000) retry("Мало чёткой речи. Поднесите телефон ближе и прочитайте фразу целиком.")
+            if (EnrollmentIssue.CLIPPING in quality.issues) { retry("Слишком громко. Отодвиньте телефон немного дальше."); return }
+            if (!phraseRead(prompt, matched) || !acceptsEnrollmentPhrase(quality) || audio.endMs - spans.last().endMs < 250) {
+                if (duration >= 11000) retry(if (!phraseRead(prompt, matched)) "Не расслышали всю фразу. Прочитайте слова на экране." else "Мало чёткой речи. Поднесите телефон ближе.")
                 return
             }
             accepting.set(false)
@@ -188,25 +211,33 @@ class EnrollmentRecorder(private val models: ModelRepository,
                 retry("Не удалось выделить один голос. Пусть говорит только один человек."); return
             }
             val speech = speechOnly(audio, spans)
+            normalizeTake(speech)
             val extractor = checkNotNull(engine)
             try {
                 val vector = extractor.extract(speech)
                 try { profiles += VoiceProfile(contactId = state!!.contactId, modelId = extractor.modelId,
                     modelVersion = extractor.modelVersion, embedding = vector, quality = quality.quality) }
                 finally { vector.fill(0f) }
-            } finally { speech.fill(0f) }
+                takes += speech
+            } finally { if (takes.lastOrNull() !== speech) speech.fill(0f) }
+            accepted = consistentTakes(profiles)
+            state = state?.copy(usableSeconds = (accepted.sumOf { profiles[it].quality.cleanSpeechMs } / 1000).toInt())
             resetPhrase()
-            if (profiles.size == enrollmentPhrases.size) {
-                result = enrollmentConsensus(profiles)
-                end(if (result != null) "Сохраняем голос…" else "Мало похожих фраз одного голоса. Попробуйте в более тихом месте.")
-            } else {
+            if (profiles.size == enrollmentPhrases.size) finish() else {
                 state = state?.copy(phraseIndex = profiles.size, qualityMessage = "Прочитайте следующую фразу.", signalLevel = 0f)
                 publish(); accepting.set(true)
             }
         } finally { audio.pcm.fill(0f) }
     }
+    private fun finish() {
+        accepting.set(false)
+        if (state!!.usableSeconds < 20) { end("Не набралось 20 секунд похожей речи одного человека. Попробуйте ещё раз."); return }
+        state = state?.copy(busy = true, qualityMessage = "Запись окончена. Запоминаем голос…"); publish()
+        result = enrollmentViews(profiles, takes, accepted, checkNotNull(engine)::extract)
+        end("Сохраняем голос…")
+    }
     private fun end(message: String) {
-        accepting.set(false); recording = false; resetPhrase(); profiles.clear(); clearModels()
+        accepting.set(false); recording = false; resetPhrase(); clearTakes(); clearModels()
         state = state?.copy(recording = false, busy = result != null, canSave = result != null, retry = false,
             signalLevel = 0f, qualityMessage = message); publish()
     }
