@@ -43,12 +43,12 @@ class SessionCaptionStore(
     }
 
     /** A manual choice, including an explicit unbinding, always wins. */
-    @Synchronized fun bindAutomatic(speakerId: String, contactId: String): Boolean {
+    @Synchronized fun bindAutomatic(speakerId: String, contactId: String, includePast: Boolean = true): Boolean {
         if (bindings[speakerId]?.source == BindingSource.MANUAL) return false
         val existing = bindings[speakerId]
         if (existing?.contactId != null && existing.contactId != contactId) return false
         bindings[speakerId] = SpeakerBinding(speakerId, contactId, BindingSource.AUTOMATIC)
-        captions.replaceAll { _, c ->
+        if (includePast) captions.replaceAll { _, c ->
             if (c.speakerId == speakerId && c.contactId == null && !c.overlap && !c.uncertain)
                 c.copy(contactId = contactId) else c
         }

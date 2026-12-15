@@ -104,7 +104,8 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
                     between >= .90 && within >= .90
                 val clean = window.size / 16 * fraction >= 1300 && af >= .55f && bf >= .55f &&
                     between >= cleanBetweenMin && within >= cleanWithinMin
-                val contact = if (strict) candidate(a, af)?.takeIf { it == candidate(b, bf) } else null
+                val canName = !compact && clean && window.size / 16 * fraction >= 1500
+                val contact = if (strict || canName) candidate(a, af)?.takeIf { it == candidate(b, bf) } else null
                 accepted = true
                 return Decision.Evidence(span, vector, (window.size * 1000L / 16000 * fraction).toLong(), contact, strict, clean, compact)
             } finally {
@@ -144,6 +145,14 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
         val clean = evidence.clean && evidence.speechMs >= 1300
         val scores = voices.map { (key, voice) -> key to voice.vectors.maxOf { cosine(it, vector) } }
             .sortedByDescending { it.second }
+        // A verified ordinary contact can return with a different timbre. Reuse its one slot
+        // only if no competing acoustic slot is a plausible explanation; never reuse by name alone.
+        if (clean && !evidence.compact && evidence.verifiedContact != null) {
+            val known = scores.singleOrNull { confirmedContact(it.first) == evidence.verifiedContact }
+            if (known != null && known.second >= newBelow &&
+                known.second - (scores.firstOrNull { it.first != known.first }?.second ?: -1.0) >= .16)
+                return known.first.also { id = it }
+        }
         val best = scores.firstOrNull()
         if (best != null && best.second >= newBelow) {
             val named = strict(best.first)
@@ -151,10 +160,13 @@ class LiteVoiceMemory(private val newBelow: Double = .48, private val matchMin: 
             val voice = voices.getValue(best.first)
             if (best.second < matchMin) return reject("grey")
             if (margin < (if (named) .16 else marginMin)) return reject("margin")
-            // The original anchor is deliberately strict for manual/excluded bindings. For an
-            // ordinary automatic binding, two independently verified halves also identify it.
-            val corroborated = named && evidence.verifiedContact != null && evidence.verifiedContact == confirmedContact(best.first)
-            if (named && (!evidence.strict || (!corroborated && cosine(voice.vectors.first(), vector) < .94))) return reject("named")
+            // Keep the original anchor strict for manual bindings. Automatic bindings can also
+            // be corroborated by the contact profile.
+            val normal = confirmedContact(best.first)
+            val anchor = cosine(voice.vectors.first(), vector)
+            val corroborated = normal != null && clean && !evidence.compact &&
+                (evidence.verifiedContact == normal || (evidence.verifiedContact == null && anchor >= updateMin))
+            if (named && !corroborated && (!evidence.strict || anchor < .94)) return reject("named")
             if (!named && clean && !evidence.compact && evidence.span.startMs >= voice.updatedUntil && best.second >= updateMin && best.second < .96) {
                 if (voice.vectors.size == 3) voice.vectors.removeAt(1).fill(0f)
                 voice.vectors += vector.copyOf(); voice.updatedUntil = evidence.span.endMs

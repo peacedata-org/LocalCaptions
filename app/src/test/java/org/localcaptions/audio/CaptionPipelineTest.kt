@@ -15,11 +15,45 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class CaptionPipelineTest {
     private val pipeline = CaptionPipeline(ModelRepository(RuntimeEnvironment.getApplication()))
+    private fun updateContacts(contacts: List<Contact>, profiles: List<VoiceProfile> = emptyList()) =
+        kotlinx.coroutines.runBlocking { pipeline.updateContacts(contacts, profiles) }
+
+    @Test fun newlySavedProfileResetsAutomaticEvidenceInTheSameSession() {
+        val owner = Contact.self(); updateContacts(listOf(owner))
+        val vector = floatArrayOf(1f, 0f)
+        val profile = VoiceProfile(contactId = owner.id, modelId = "cam", modelVersion = "1", embedding = vector, quality = ProfileQuality(2000))
+        @Suppress("UNCHECKED_CAST") val matchers = field("matchers") as MutableMap<String, ContactMatcher>
+        matchers["live"] = ContactMatcher(); pipeline.store.bindAutomatic("live", "old")
+        pipeline.bind("manual", owner.id)
+        updateContacts(listOf(owner), listOf(profile))
+        assertNull(pipeline.store.binding("live")); assertEquals(owner.id, pipeline.store.binding("manual")?.contactId)
+        assertTrue(matchers.isEmpty()); assertEquals(listOf(profile), field("profiles"))
+        matchers["live"] = ContactMatcher()
+        updateContacts(listOf(owner.copy(type=ContactType.EXCLUDED)), listOf(profile))
+        assertTrue("Display muting must not restart recognition", matchers.containsKey("live"))
+    }
     @After fun close() { pipeline.close() }
+
+    @Test fun promotionRelabelsEarlierFinalCaptionsEvenForMutedContactsOnThisSlotOnly() {
+        val owner = Contact.self().copy(type=ContactType.EXCLUDED); updateContacts(listOf(owner))
+        activity().add(SpeakerActivity("a",0,4000)); activity().add(SpeakerActivity("b",4000,6000))
+        call("recordLiteVoiceEvidence", "a", SpeechSpan(0,4000)); call("recordLiteVoiceEvidence", "b", SpeechSpan(4000,6000))
+        accept(AsrResult("old",0,2000,"Одна",isFinal=true)); accept(AsrResult("other",4000,6000,"Другая",isFinal=true))
+        call("confirmLite", "a", owner.id, SpeechSpan(2000,4000)); call("realign")
+        val lines = pipeline.visibleCaptions(); assertEquals(owner.id, lines.first().contactId)
+        assertFalse(lines.first().uncertain); assertNull(lines.last().contactId)
+    }
+
+    @Test fun matchLogHasOnlyDecisionMetricsAndAProcessLocalIdHash() {
+        val d = MatchDecision("candidate", "private-contact-id", .72f, .35f, .60f, 1600)
+        val line = MatchLog.line("LITE", d)
+        assertTrue(line.matches(Regex("mode=LITE decision=candidate best=[0-9a-f]{12} score=0.72 runner=0.35 threshold=0.6 speechMs=1600")))
+        assertEquals(line, MatchLog.line("LITE", d))
+    }
 
     @Test fun delayedOverlapKeepsMutedTextWithoutChangingConfirmedAuthor() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
-        pipeline.updateContacts(listOf(excluded), emptyList())
+        updateContacts(listOf(excluded))
         activity().add(SpeakerActivity("speaker-a", 0, 3000, score = .95f))
         accept(AsrResult("utterance", 0, 3000, "Ответ собеседника", isFinal = true))
         pipeline.bind("speaker-a", excluded.id)
@@ -47,7 +81,7 @@ class CaptionPipelineTest {
 
     @Test fun textOnlyDoesNotDelayUnknownSpeechForAnImpossibleIdentityDecision() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
-        pipeline.updateContacts(listOf(excluded), emptyList())
+        updateContacts(listOf(excluded))
         set("active", true)
         accept(AsrResult("now", 0, 1000, "Не задерживайте этот текст", isFinal = true))
         assertEquals("Не задерживайте этот текст", pipeline.visibleCaptions().single().text)
@@ -55,7 +89,7 @@ class CaptionPipelineTest {
 
     @Test fun anUnknownSimilarVoiceCannotInheritEarlierExcludedAutomaticBinding() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
-        pipeline.updateContacts(listOf(excluded), emptyList())
+        updateContacts(listOf(excluded))
         // Even if clustering keeps the same speaker ID, only the first interval has accepted identity evidence.
         activity().add(SpeakerActivity("lite-id", 0, 4000, score = .95f))
         call("recordLiteVoiceEvidence", "lite-id", SpeechSpan(0, 2000))
@@ -78,7 +112,7 @@ class CaptionPipelineTest {
 
     @Test fun weakFullActivityNeverHidesAutomaticallyExcludedSpeech() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
-        pipeline.updateContacts(listOf(excluded), emptyList())
+        updateContacts(listOf(excluded))
         activity().add(SpeakerActivity("full-id", 0, 3000, score = .51f))
         call("recordFullAutoEvidence", "full-id", excluded.id, SpeechSpan(0, 3000))
         pipeline.store.bindAutomatic("full-id", excluded.id)
@@ -90,7 +124,7 @@ class CaptionPipelineTest {
 
     @Test fun fullMismatchRevokesFutureIdentityWhileKeepingEarlierConfirmedContact() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
-        pipeline.updateContacts(listOf(excluded), emptyList())
+        updateContacts(listOf(excluded))
         activity().add(SpeakerActivity("full-id", 0, 2000, score = .95f))
         call("recordFullAutoEvidence", "full-id", excluded.id, SpeechSpan(0, 2000))
         pipeline.store.bindAutomatic("full-id", excluded.id)
@@ -106,7 +140,7 @@ class CaptionPipelineTest {
 
     @Test fun expiredFullIdentityCannotHideFutureSpeech() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
-        pipeline.updateContacts(listOf(excluded), emptyList())
+        updateContacts(listOf(excluded))
         call("recordFullAutoEvidence", "full-id", excluded.id, SpeechSpan(0, 2000))
         pipeline.store.bindAutomatic("full-id", excluded.id)
         activity().add(SpeakerActivity("full-id", 20000, 22000, score = .95f))

@@ -11,14 +11,14 @@ class ContactMatcherTest {
         VoiceProfile(contactId = contact.id, modelId = "campplus", modelVersion = version, embedding = vector, quality = quality)
     private fun match(m: ContactMatcher, time: Long, contacts: List<Contact> = listOf(mother),
                       profiles: List<VoiceProfile> = listOf(profile(mother)), speech: Long = 2000,
-                      overlap: Boolean = false, auto: Boolean = true, hide: Boolean = true,
+                      overlap: Boolean = false, auto: Boolean = true,
                       query: FloatArray = floatArrayOf(1f, 0f)) =
-        m.identify(query, "campplus", "1", contacts, profiles, speech, time, overlap, auto, hide)
+        m.identify(query, "campplus", "1", contacts, profiles, speech, time, overlap, auto)
 
-    @Test fun exclusionRequiresThreeSeparatedCleanObservations() {
+    @Test fun mutingDoesNotRequireAdditionalObservations() {
         val m = ContactMatcher()
         assertFalse(match(m, 0)!!.stable)
-        assertFalse(match(m, 500)!!.stable)
+        assertTrue(match(m, 500)!!.stable)
         assertTrue(match(m, 1000)!!.stable)
     }
     @Test fun borderlineEvidenceMaintainsButCannotStartOrSwitchIdentity() {
@@ -59,11 +59,10 @@ class ContactMatcherTest {
         assertNull(match(m, 1000, overlap = true))
         assertFalse(match(m, 1500)!!.stable)
     }
-    @Test fun excludedRecognitionRemainsActiveWithNormalNamesDisabled() {
+    @Test fun disablingRecognitionAppliesToMutedContactsToo() {
         val m = ContactMatcher()
-        assertNotNull(match(m, 0, auto = false))
+        assertNull(match(m, 0, auto = false))
         assertNull(match(m, 500, listOf(relative), listOf(profile(relative)), auto = false))
-        assertNull(match(m, 1000, auto = false, hide = false))
     }
     @Test fun disabledNormalContactsStillCompeteAgainstExclusion() {
         assertNull(match(ContactMatcher(), 0, listOf(mother, relative),

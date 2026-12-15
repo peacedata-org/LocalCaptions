@@ -30,6 +30,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     var debugInputWav: String? = null
     private val pipeline = CaptionPipeline(models)
     private val operations = Mutex()
+    private val contactRefresh = Mutex()
     private val mutable = MutableStateFlow(AppUiState(busy = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
     val state: StateFlow<AppUiState> = mutable.asStateFlow()
     @Volatile private var contacts = emptyList<Contact>()
@@ -151,13 +152,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }.collect { summaries -> update { it.copy(summaries = summaries) } }
         }
         viewModelScope.launch {
-            combine(repository.contacts, repository.voiceProfiles) { c, p -> c to p }.catch { logFailure("VM.contacts", it)
+            repository.contactChanges.onEach { refreshContacts() }.catch { logFailure("VM.contacts", it)
                 update { it.copy(error = "Не удалось открыть защищённые контакты. Данные не отправляются в сеть.") }
-            }.collect { (c, p) ->
-                contacts = c; profiles = p
-                pipeline.updateContacts(c, p)
-                update { it.copy(contacts = c, profileCounts = p.groupingBy { it.contactId }.eachCount()) }
-            }
+            }.collect()
         }
         viewModelScope.launch {
             runCatching {
@@ -167,6 +164,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             refreshInputs()
             update { it.copy(busy = false, loading = if (it.error == null) LoadStage.STARTING else null, status = "Готово к разговору · всё на телефоне") }
         }
+    }
+    // Serialize the read as well as publication: a late Room notification cannot restore an older snapshot.
+    private suspend fun refreshContacts() = contactRefresh.withLock {
+        val (c, p) = repository.snapshot()
+        pipeline.updateContacts(c, p)
+        contacts = c; profiles = p
+        update { it.copy(contacts = c, profileCounts = p.groupingBy { it.contactId }.eachCount()) }
     }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading?.takeUnless { stage -> stage == LoadStage.STARTING }) }
@@ -464,7 +468,10 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                     operations.withLock {
                         if (enrollment === recorder && !progress.recording && probeTarget == null) {
                             withContext(Dispatchers.IO) { capture.stop() }
-                            if (progress.canSave) try { recorder.save(repository) }
+                            if (progress.canSave) try { recorder.save { vectors ->
+                                repository.saveProfiles(vectors, consent = true)
+                                refreshContacts()
+                            } }
                             catch (failure: Exception) {
                                 logFailure("VM.saveEnrollment", failure)
                                 update { it.copy(enrollment = progress.copy(canSave = false, busy = false,

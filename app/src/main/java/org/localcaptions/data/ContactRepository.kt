@@ -28,7 +28,8 @@ class ContactRepository internal constructor(internal val database: ContactDatab
     private val cipher = ProfileCipher()
 
     val contacts: Flow<List<Contact>> = dao.observeContacts().map { rows -> rows.map(::decode) }.flowOn(Dispatchers.IO)
-    val voiceProfiles: Flow<List<VoiceProfile>> = dao.observeProfiles().map { rows -> rows.map(::decode) }.flowOn(Dispatchers.IO)
+    val contactChanges = database.invalidationTracker.createFlow("contacts", "voice_profiles")
+    suspend fun snapshot() = database.withTransaction { dao.allContacts().map(::decode) to dao.allProfiles().map(::decode) }
     fun observeContacts(): Flow<List<Contact>> = contacts
 
     /** Returns the existing id for a duplicate creation, never overwriting its settings. */

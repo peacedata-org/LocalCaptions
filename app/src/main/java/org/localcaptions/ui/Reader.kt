@@ -6,9 +6,6 @@ import android.content.ContextWrapper
 import android.view.WindowInsets as PlatformInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -168,50 +165,12 @@ internal fun CaptionReader(
         Column(Modifier.fillMaxSize().padding(bottom = 52.dp).then(if (locked) Modifier.clearAndSetSemantics { } else Modifier).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                val density = LocalDensity.current
-                val top = WindowInsets.displayCutout.getTop(density)
-                val hole = LocalView.current.rootWindowInsets?.displayCutout?.boundingRectTop
-                val origin = safeContent.getLeft(density, LocalLayoutDirection.current) + with(density) { 6.dp.roundToPx() }
-                val menu = with(density) { 48.dp.roundToPx() }
-                val width = constraints.maxWidth
-                val band = if (top > 0 && hole != null && !hole.isEmpty) readerBand(width, menu, hole.left - origin, hole.right - origin) else null
-                val inset = if (band != null) 0 else safeContent.getTop(density)
-                val slots = band ?: ReaderBand(0, menu, width)
-                Box(Modifier.fillMaxWidth().padding(top = with(density) { inset.toDp() })
-                    .heightIn(min = maxOf(60.dp, with(density) { (top - inset).toDp() })), contentAlignment = androidx.compose.ui.AbsoluteAlignment.CenterLeft) {
-                    IconButton(openControls, Modifier.absoluteOffset(x = with(density) { slots.menu.toDp() }).size(48.dp).testTag("reader-menu")) {
-                        Glyph(R.drawable.reader_menu, "Открыть управление разговором")
-                    }
-                    Box(Modifier.absoluteOffset(x = with(density) { slots.speakers.toDp() })
-                        .width(with(density) { (slots.end - slots.speakers).coerceAtLeast(0).toDp() })) {
-                        if (state.error != null) Text(state.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
-                        else if (identified.isEmpty() && state.captions.isEmpty()) Detail(if (state.listening) "Слушаю…" else state.status)
-                        else Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            identified.forEach { c ->
-                                var menuOpen by remember(c.personKey()) { mutableStateOf(false) }
-                                Box {
-                                    Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { menuOpen = true }.padding(horizontal = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
-                                            color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                            fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
-                                    }
-                                    DropdownMenu(menuOpen, { menuOpen = false }) {
-                                        DropdownMenuItem(text = { Text(if (muted(c)) "Вернуть" else "Приглушить") }, onClick = {
-                                            menuOpen = false
-                                            val contact = state.contacts.firstOrNull { it.id == c.contactId }
-                                            if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
-                                                if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
-                                        })
-                                        DropdownMenuItem(text = { Text("Назвать") }, onClick = { menuOpen = false; onSpeaker(c) })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            ReaderHeader(safeContent, identified, state.error ?: if (identified.isEmpty() && state.captions.isEmpty())
+                (if (state.listening) "Слушаю…" else state.status) else null, ::marker, openControls, ::muted, { c ->
+                    val contact = state.contacts.firstOrNull { it.id == c.contactId }
+                    if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
+                        if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
+                }, onSpeaker)
             HorizontalDivider()
             val foreground = MaterialTheme.colorScheme.onSurface
             val gray = MaterialTheme.colorScheme.onSurfaceVariant
@@ -232,7 +191,7 @@ internal fun CaptionReader(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-            ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
+            ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp).testTag("reader-transcript")
                 .semantics { customActions = accessibilityActions },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
                 onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
