@@ -19,7 +19,6 @@ import org.localcaptions.core.acceptsEnrollmentPhrase
 import org.localcaptions.core.enrollmentConsensus
 import org.localcaptions.core.enrollmentPhrases
 import org.localcaptions.core.EnrollmentQualityEvaluator
-import org.localcaptions.ml.NemotronFullDiarizer
 import org.localcaptions.core.PcmRingBuffer
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
@@ -34,7 +33,9 @@ import org.localcaptions.ui.UiEnrollment
  * this helper; it never opens a microphone or writes PCM to disk. Callbacks run on its worker.
  * Silero locates speech; Nemotron checks candidate phrases for simultaneous speakers.
  */
-class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
+class EnrollmentRecorder(private val models: ModelRepository,
+    private val singleSpeaker: suspend (AudioChunk) -> Boolean? = { null },
+) : AutoCloseable {
     var onUpdate: (UiEnrollment) -> Unit = {}
     var onError: (String) -> Unit = {}
 
@@ -60,7 +61,6 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
     private var gate: SileroSpeechGate? = null
     private var state: UiEnrollment? = null
     private val epoch = AtomicInteger()
-    private var diarizer: NemotronFullDiarizer? = null
     private var engine: SherpaEmbedding? = null
     private val profiles = mutableListOf<VoiceProfile>()
     private var result: VoiceProfile? = null
@@ -93,7 +93,7 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
         }
     }
 
-    /** The host must obtain explicit consent before invoking start. A binding alone is insufficient. */
+    /** Only an explicit recording action starts enrollment, never saving a name alone. */
     suspend fun start(contactId: String) = onWorker {
         require(contactId.isNotBlank())
         accepting.set(false)
@@ -103,7 +103,6 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
         publish()
         try {
             gate = SileroSpeechGate(File(models.directory("silero"), "silero_vad.onnx"))
-            diarizer = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon)
             engine = SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx"))
             recording = true
             state = UiEnrollment(contactId, recording = true, qualityMessage = "Прочитайте вслух. Остальные пусть помолчат.")
@@ -153,7 +152,7 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
     }
 
     private fun clearModels() {
-        gate?.close(); gate = null; engine?.close(); engine = null; diarizer?.close(); diarizer = null
+        gate?.close(); gate = null; engine?.close(); engine = null
     }
     private fun resetPhrase() {
         epoch.incrementAndGet(); ring.clear(); previousEnd = null; sourceSession = null
@@ -163,7 +162,7 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
         accepting.set(false); resetPhrase()
         state = state?.copy(retry = true, signalLevel = 0f, qualityMessage = message); publish()
     }
-    private fun process(chunk: AudioChunk) {
+    private suspend fun process(chunk: AudioChunk) {
         if (overflow.getAndSet(false) || (previousEnd != null && previousEnd != chunk.startSample) ||
             (sourceSession != null && sourceSession != chunk.sessionId)) {
             retry("Микрофон пропустил часть фразы."); return
@@ -185,10 +184,7 @@ class EnrollmentRecorder(private val models: ModelRepository) : AutoCloseable {
                 return
             }
             accepting.set(false)
-            val detector = checkNotNull(diarizer)
-            detector.start(audio.sessionId, audio.startMs)
-            val activity = detector.acceptAudio(audio) + detector.flush()
-            if (activity.none { !it.overlap } || activity.any { it.overlap }) {
+            if (singleSpeaker(audio) == false) {
                 retry("Не удалось выделить один голос. Пусть говорит только один человек."); return
             }
             val speech = speechOnly(audio, spans)

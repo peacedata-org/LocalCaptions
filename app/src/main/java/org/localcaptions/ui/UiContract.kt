@@ -105,6 +105,7 @@ data class AppActions(
     val onInput: (Int?) -> Unit = {},
     val onRefreshInputs: () -> Unit = {},
     val onAsrModel: (String) -> Unit = {},
+    val onSaveAndEnroll: (Contact) -> Unit = {},
     val onSaveContact: (Contact) -> Unit = {},
     val onCreateSpeakerContact: (String, Contact, Boolean) -> Unit = { _, _, _ -> },
     val onClearProfiles: (String) -> Unit = {},

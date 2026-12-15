@@ -90,18 +90,26 @@ class CaptionsUiTest {
         }
     }
 
-    @Test fun enrollmentRequiresExplicitConsent() {
+    @Test fun existingContactStartsEnrollmentDirectly() {
         val contact = Contact(name = "Ирина")
         var enrolled: String? = null
         compose.setContent { CaptionsApp(AppUiState(contacts = listOf(contact)), AppActions(onStartEnrollment = { enrolled = it })) }
         openDrawer()
         compose.onNodeWithText("Контакты").performScrollTo().performClick()
         compose.onNodeWithText("Записать голос").performScrollTo().performClick()
-        compose.onNodeWithText("Начать запись").assertIsNotEnabled()
-        compose.runOnIdle { assertNull(enrolled) }
-        compose.onNodeWithText("Собеседник согласен на создание и хранение голосового профиля").performScrollTo().performClick()
-        compose.onNodeWithText("Начать запись").assertIsEnabled().performClick()
+        compose.onNodeWithText("Начать запись").assertDoesNotExist()
         compose.runOnIdle { assertEquals(contact.id, enrolled) }
+    }
+
+    @Test fun newContactCanGoDirectlyFromNameToRecording() {
+        var name: String? = null
+        compose.setContent { CaptionsApp(AppUiState(), AppActions(onSaveAndEnroll = { name = it.name })) }
+        openDrawer(); compose.onNodeWithText("Контакты").performScrollTo().performClick()
+        compose.onNodeWithText("+ Добавить контакт").performClick()
+        compose.onNodeWithText("Записать голос").assertIsNotEnabled()
+        compose.onNodeWithText("Имя или обозначение").performTextInput("Нина")
+        compose.onNodeWithText("Записать голос").performClick()
+        compose.runOnIdle { assertEquals("Нина", name) }
     }
 
     @Test fun guidedRecorderRetriesAndAdvancesAtDoubleFontScale() {

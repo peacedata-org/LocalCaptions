@@ -239,6 +239,11 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     }
 
     /** An actual microphone route change invalidates voice continuity while leaving ASR untouched. */
+    /** No engine load or conversation stream mutation for enrollment. Null means FULL is cold. */
+    suspend fun singleEnrollmentSpeaker(audio: AudioChunk): Boolean? = withContext(speakerWorker) {
+        (full as? NemotronFullDiarizer)?.singleSpeaker(audio)
+    }
+
     suspend fun resetSpeakerEpoch() = withContext(speakerWorker) {
         while (speakerQueue?.tryReceive()?.isSuccess == true) { /* discard pre-route pending speaker audio */ }
         registry.newEpoch()

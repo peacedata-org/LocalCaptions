@@ -72,8 +72,21 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
         epoch++
         finished = false
         diarizer?.clearSignal()
-        diarizer = Nemotron3Diarizer(engine, MelFrontend(
-            floats("frontend_mel128_257.bin"), floats("hann400.bin")), floats("silence_embeds.bin"))
+        diarizer = newStream()
+    }
+
+    private fun newStream() = Nemotron3Diarizer(engine, MelFrontend(
+        floats("frontend_mel128_257.bin"), floats("hann400.bin")), floats("silence_embeds.bin"))
+
+    /** Called on the engine owner thread. Keep enrollment out of the conversation's speaker cache. */
+    fun singleSpeaker(audio: AudioChunk): Boolean {
+        val phrase = newStream()
+        return try {
+            val activity = (phrase.push(audio.pcm) + phrase.finish()).flatMap { step ->
+                fullSpeakerActivity(audio.sessionId, 0, audio.startMs + step.firstFrame * 10L, step.numFrames, step.logits)
+            }
+            activity.isNotEmpty() && activity.none { it.overlap }
+        } finally { phrase.clearSignal() }
     }
 
     override fun acceptAudio(chunk: AudioChunk): List<SpeakerActivity> {

@@ -42,7 +42,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
             Card {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Начните с близкого человека", style = MaterialTheme.typography.titleLarge)
-                    Text("Сохраните имя, затем с согласия собеседника предложите ему прочитать шесть коротких фраз. Контакт без образца доступен для ручного назначения имени.")
+                    Text("Попросите человека прочитать несколько фраз — так приложение запомнит его голос. Можно сохранить только имя.")
                     Text("Для собственного голоса включите отметку «Мой голос»: его речь можно будет скрывать.")
                 }
             }
@@ -81,7 +81,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
 @Composable
 internal fun ContactEditor(
     contact: Contact?, onClose: () -> Unit, onSave: (Contact) -> Unit, onDelete: (String) -> Unit,
-    onClearProfiles: (String) -> Unit, onEnroll: ((Contact) -> Unit)?, profileCount: Int,
+    onClearProfiles: (String) -> Unit, onEnroll: (Contact) -> Unit, profileCount: Int,
 ) {
     var name by rememberSaveable(contact?.id) { mutableStateOf(contact?.name.orEmpty()) }
     var note by rememberSaveable(contact?.id) { mutableStateOf(contact?.note.orEmpty()) }
@@ -132,14 +132,14 @@ internal fun ContactEditor(
                     Text("Голосовой профиль", style = MaterialTheme.typography.titleLarge)
                     Text(if (profileCount > 0) "Голосовых образцов: $profileCount" else "Образцов пока нет. Имя можно назначить вручную во время разговора.")
                     if (profileCount > 0 && contact != null) TextButton(onClick = { onClearProfiles(contact.id) }) { Text("Удалить все голосовые образцы") }
-                    if (onEnroll != null && contact != null) OutlinedButton(onClick = { onSave(draft()); onEnroll(draft()) },
-                        modifier = Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { Text("Добавить голосовые образцы") }
-                    Text("Голосовые векторы сохраняются локально с согласия собеседника. Удаление контакта удалит и его образцы.",
+                    Text("Голос хранится только на телефоне. Если удалить контакт, его голос тоже удалится.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (contact != null) TextButton(onClick = { deleteConfirm = true }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Удалить контакт и голос") }
                     Spacer(Modifier.height(16.dp))
                 }
-                Button(onClick = { onSave(draft()) }, enabled = name.isNotBlank(),
+                Button(onClick = { onEnroll(draft()) }, enabled = name.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 56.dp)) { Text("Записать голос") }
+                OutlinedButton(onClick = { onSave(draft()) }, enabled = name.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 56.dp)) { Text("Сохранить контакт") }
             }
         }
@@ -151,22 +151,7 @@ internal fun ContactEditor(
         dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("Отмена") } })
 }
 
-@Composable
-internal fun ConsentDialog(contact: Contact, ready: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    var consent by rememberSaveable { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Записать голос: ${contact.name}") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Передайте телефон собеседнику. На экране появятся шесть коротких фраз. Пусть читает только он. Идущий разговор будет на паузе.")
-                Text("Голосовой профиль — чувствительные данные. Он останется на телефоне. Сырой звук после обработки не сохраняется.")
-                Row(Modifier.fillMaxWidth().clickable { consent = !consent }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(consent, { consent = it })
-                    Text("Собеседник согласен на создание и хранение голосового профиля", Modifier.weight(1f))
-                }
-            }
-        }, confirmButton = { TextButton(onClick = onConfirm, enabled = consent && ready) { Text("Начать запись") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } })
-}
+
 
 @Composable
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
