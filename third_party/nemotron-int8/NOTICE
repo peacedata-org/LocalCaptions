@@ -1,0 +1,7 @@
+# Notice
+
+This repository contains a community LiteRT conversion of `nvidia/Nemotron-3-Diarization`. It is not an official NVIDIA, Hugging Face, or Google model release.
+
+No additional training or fine-tuning was performed. The source checkpoint revision is `f667ed73aee57d40cc39428eb768b4fd87a0a29e`; exact input hashes are recorded in `int8/source-manifest.json`. The original model card is preserved as `MODEL_CARD.md`.
+
+The reference cache and preprocessing behavior were independently implemented from the public Transformers support pinned at revision `f5af3202d63d9bb7578a41f0041c9040071e7345`. Transformers is licensed under Apache License 2.0.

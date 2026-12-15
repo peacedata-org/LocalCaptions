@@ -19,12 +19,13 @@ import java.io.File
 class LiteRtEngine(
   private val env: Environment,
   private val modelsDir: File,
-  private val frontendFile: String = FRONTEND,
-  private val encoderFile: String = ENCODER,
   precision: Precision = Precision.FP32,
+  private val cpuThreads: Int = 0,
+  private val frontendFile: String = if (cpuThreads != 0) FRONTEND_INT8 else FRONTEND,
+  private val encoderFile: String = if (cpuThreads != 0) ENCODER_INT8 else ENCODER,
   private var hexagon: ModelRepository.Hexagon? = null,
 ) : Engine {
-  val encoderAccelerator get() = if (hexagon == null) Accelerator.GPU else Accelerator.NPU
+  val encoderAccelerator get() = if (cpuThreads > 0) Accelerator.CPU else if (hexagon == null) Accelerator.GPU else Accelerator.NPU
 
 
   /** graph B GPU precision: FP32 (matches the fp32 reference), FP16 (the delegate default), FP16 with FP32 accumulation. */
@@ -59,6 +60,11 @@ class LiteRtEngine(
   private var a: Graph
   private var b: Graph
   private var ropeWritten: FloatArray? = null
+  private val int8 = cpuThreads != 0
+  private val frontendInput = if (int8) "args_0" else "mel"
+  private val frontendOutput = if (int8) "output_0" else "chunk_embeds"
+  private val encoderInputs = if (int8) List(5) { "args_$it" } else listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin")
+  private val encoderOutput = if (int8) "output_0" else "logits"
 
   var precision: Precision = precision
     private set
@@ -72,12 +78,16 @@ class LiteRtEngine(
 
   init {
     val t0 = System.nanoTime()
-    a = compile(frontendFile, Precision.FP32, listOf("mel"), listOf("chunk_embeds"))
+    a = compile(frontendFile, Precision.FP32, listOf(frontendInput), listOf(frontendOutput))
     frontendCompileMs = (System.nanoTime() - t0) / 1e6
     b = try { compileEncoder(precision) } catch (failure: Throwable) { a.close(); throw failure }
   }
 
+  @android.annotation.SuppressLint("RestrictedApi")
   private fun options(p: Precision): CompiledModel.Options {
+    if (cpuThreads > 0) return CompiledModel.Options(Accelerator.CPU).apply {
+      cpuOptions = CompiledModel.CpuOptions(numThreads = cpuThreads)
+    }
     val options = CompiledModel.Options(Accelerator.GPU)
     when (p) {
       Precision.FP32 ->
@@ -87,6 +97,7 @@ class LiteRtEngine(
         options.gpuOptions =
           CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP16_WITH_FP32_ACCUM)
     }
+    if (int8) options.disableAutoFallbackToCpu()
     return options
   }
 
@@ -105,7 +116,7 @@ class LiteRtEngine(
 
   private fun compileEncoder(p: Precision): Graph {
     val t0 = System.nanoTime()
-    val g = compile(encoderFile, p, listOf("packed_embeds", "attn_bias", "rope_cos", "rope_sin"), listOf("logits"), hexagon)
+    val g = compile(encoderFile, p, encoderInputs, listOf(encoderOutput), hexagon)
     encoderCompileMs = (System.nanoTime() - t0) / 1e6
     return g
   }
@@ -120,9 +131,9 @@ class LiteRtEngine(
   }
 
   override fun frontend(mel: FloatArray): FloatArray {
-    a.ins.getValue("mel").writeFloat(mel)
+    a.ins.getValue(frontendInput).writeFloat(mel)
     a.model.run(a.ins, a.outs)
-    return a.outs.getValue("chunk_embeds").readFloat()
+    return a.outs.getValue(frontendOutput).readFloat()
   }
 
   override fun encoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
@@ -139,15 +150,17 @@ class LiteRtEngine(
   }
 
   private fun runEncoder(packed: FloatArray, bias: FloatArray, cos: FloatArray, sin: FloatArray): FloatArray {
-    b.ins.getValue("packed_embeds").writeFloat(packed)
-    b.ins.getValue("attn_bias").writeFloat(bias)
+    b.ins.getValue(encoderInputs[0]).writeFloat(packed)
+    b.ins.getValue(encoderInputs[1]).writeFloat(bias)
+    // The streaming host uses zero bias for valid rows and padBias for all other rows.
+    if (int8) b.ins.getValue(encoderInputs[4]).writeBoolean(BooleanArray(bias.size) { bias[it] == 0f })
     if (ropeWritten !== cos) { // the RoPE tables are constant: written once per compiled graph
-      b.ins.getValue("rope_cos").writeFloat(cos)
-      b.ins.getValue("rope_sin").writeFloat(sin)
+      b.ins.getValue(encoderInputs[2]).writeFloat(cos)
+      b.ins.getValue(encoderInputs[3]).writeFloat(sin)
       ropeWritten = cos
     }
     b.model.run(b.ins, b.outs)
-    return b.outs.getValue("logits").readFloat()
+    return b.outs.getValue(encoderOutput).readFloat()
   }
 
   override fun close() {
@@ -156,6 +169,8 @@ class LiteRtEngine(
   }
 
   companion object {
+    const val FRONTEND_INT8 = "feature_stacker.tflite"
+    const val ENCODER_INT8 = "encoder_head.tflite"
     const val FRONTEND = "nemotron3_diar_frontend.tflite"
     const val ENCODER = "nemotron3_diar_encoder_low_latency_fp16.tflite"
 

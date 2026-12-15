@@ -101,6 +101,52 @@
       ]
     },
     {
+      "id": "nemotron-int8",
+      "version": "47382f642ff6648f57c8bd36c12403280baf8b8e",
+      "license": "OpenMDW-1.1",
+      "source": "https://huggingface.co/spybyscript/Nemotron-3-Diarization-litert/tree/47382f642ff6648f57c8bd36c12403280baf8b8e",
+      "runtime": "LiteRT CompiledModel CPU XNNPACK INT8 (evaluation only)",
+      "sampleRate": 16000,
+      "artifacts": [
+        {
+          "path": "nemotron/frontend_mel128_257.bin",
+          "format": "data",
+          "size": 131584,
+          "sha256": "bce5ec5f194a5913f6508cee5a85512e7bad2352db8fc28f5c6ff75af8b09137",
+          "url": "https://huggingface.co/litert-community/Nemotron-3-Diarization-LiteRT/resolve/c6e48fcb3519be365babc7bd74e3e0ae2dc5c855/assets/frontend_mel128_257.bin"
+        },
+        {
+          "path": "nemotron/hann400.bin",
+          "format": "data",
+          "size": 1600,
+          "sha256": "c427e2029118cf789649e5a4d439b6115d0dd0cbf95dcd22f65e3c848add8c5b",
+          "url": "https://huggingface.co/litert-community/Nemotron-3-Diarization-LiteRT/resolve/c6e48fcb3519be365babc7bd74e3e0ae2dc5c855/assets/hann400.bin"
+        },
+        {
+          "path": "nemotron/silence_embeds.bin",
+          "format": "data",
+          "size": 2048,
+          "sha256": "d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7",
+          "url": "https://huggingface.co/litert-community/Nemotron-3-Diarization-LiteRT/resolve/c6e48fcb3519be365babc7bd74e3e0ae2dc5c855/assets/silence_embeds.bin"
+        },
+        {
+          "path": "nemotron-int8/feature_stacker.tflite",
+          "format": "LiteRT",
+          "size": 532144,
+          "sha256": "f94a86d7d0c69bbb04c5ecb8c9b20b0714337054df58284b05cc06cf619b524e",
+          "url": "https://huggingface.co/spybyscript/Nemotron-3-Diarization-litert/resolve/47382f642ff6648f57c8bd36c12403280baf8b8e/int8/feature_stacker.tflite"
+        },
+        {
+          "path": "nemotron-int8/encoder_head.tflite",
+          "format": "LiteRT",
+          "size": 101373072,
+          "sha256": "1e0d45e38e0967ac470fac15f9234e67bd4f1c3dcb85f01e62df1e6ee0ab17d1",
+          "url": "https://huggingface.co/spybyscript/Nemotron-3-Diarization-litert/resolve/47382f642ff6648f57c8bd36c12403280baf8b8e/int8/encoder_head.tflite"
+        }
+      ],
+      "provenance": "Third-party re-export; not reproducible from a published conversion script. Frontend tables from the pinned litert-community export."
+    },
+    {
       "id": "silero",
       "version": "5.0",
       "license": "MIT",

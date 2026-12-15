@@ -55,7 +55,17 @@ class PipelineEnduranceBenchmark {
         val growthLimitKiB = (args.getString("memoryGrowthLimitMiB")?.toLongOrNull() ?: 256L).coerceAtLeast(32L) * 1024
         val context = instrumentation.targetContext
         val models = ModelRepository(context).also { it.installBundled() }
-        val pipeline = CaptionPipeline(models)
+        val nonNpuThreads = args.getString("nonNpuThreads")?.toInt()
+        var modelLoadMs: Long? = null
+        val pipeline = nonNpuThreads?.let { threads ->
+            require(threads in listOf(-1, 0, 2, 4))
+            CaptionPipeline(models) {
+                val start = SystemClock.elapsedRealtime()
+                org.localcaptions.ml.NemotronFullDiarizer(
+                    models.directory(if (threads == 0) "nemotron" else "nemotron-int8"), cpuThreads = threads
+                ).also { modelLoadMs = SystemClock.elapsedRealtime() - start }
+            }
+        } ?: CaptionPipeline(models)
         val userStopped = AtomicBoolean(false)
         val running = AtomicBoolean(false)
         val modeFailed = AtomicBoolean(false)
@@ -224,6 +234,7 @@ class PipelineEnduranceBenchmark {
             put("requestedDurationSeconds", durationSeconds); put("audioSeconds", actualSeconds)
             put("requestedMode", requestedMode.name); put("modeEverFellBack", modeFailed.get())
             put("asrModel", requestedAsr)
+            put("nonNpuThreads", nonNpuThreads); put("nemotronModelLoadMs", modelLoadMs)
             put("source", if (privateWav.isBlank()) "repeated_public_fixture" else "opted_in_wav")
             put("transcriptStored", false)
             put("productionCaptionPipeline", true); put("productionCaptionsAppRendered", true)

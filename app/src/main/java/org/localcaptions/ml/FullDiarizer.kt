@@ -23,14 +23,15 @@ interface FullDiarizer : AutoCloseable {
  * Real eight-speaker streaming Nemotron with AOSC cache + FIFO. Compile and use on one worker thread.
  * Matching Snapdragon builds prefer the FP16 HTP encoder; other devices and fallback use FP32 GPU.
  */
-class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.Hexagon? = null) : FullDiarizer {
+class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.Hexagon? = null, private val cpuThreads: Int = 0) : FullDiarizer {
     private fun backend(hexagon: ModelRepository.Hexagon? = null): Pair<Environment, LiteRtEngine> {
         // No compiler plugin directory: the HTP graph must be the AOT asset, never a JIT compile.
+        val start = android.os.SystemClock.elapsedRealtime()
         val environment = if (hexagon == null) Environment.create()
             else Environment.create(mapOf(Environment.Option.DispatchLibraryDir to hexagon.libraryDir))
         try {
-            val engine = LiteRtEngine(environment, modelDir, hexagon = hexagon)
-            Log.i("NemotronBackend", "${engine.encoderAccelerator} encoder load ${engine.encoderCompileMs} ms")
+            val engine = LiteRtEngine(environment, modelDir, cpuThreads = cpuThreads, hexagon = hexagon)
+            Log.i("NemotronBackend", "${engine.encoderAccelerator} encoder load ${engine.encoderCompileMs} ms, modelLoadMs=${android.os.SystemClock.elapsedRealtime() - start}")
             return environment to engine
         } catch (failure: Throwable) {
             environment.close()
@@ -47,7 +48,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
         }
     }) ?: try { backend() }
     catch (failure: Throwable) {
-        throw IllegalStateException("Nemotron FULL не запустился на GPU. Выберите LITE или «Только текст».", failure)
+        throw IllegalStateException("Nemotron FULL не запустился. Выберите LITE или «Только текст».", failure)
     }
     private val environment = backend.first
     private val engine = backend.second
