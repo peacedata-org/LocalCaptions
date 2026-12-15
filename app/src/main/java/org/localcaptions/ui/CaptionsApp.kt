@@ -101,7 +101,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                 targetState = state.loading, contentKey = { it == null },
                 transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "reader ready",
             ) { loading ->
-                if (loading != null) ModelLoading(loading)
+                if (loading != null) ModelLoading()
                 else CaptionReader(state, actions,
                     speaker = bindingSpeaker,
                     onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
