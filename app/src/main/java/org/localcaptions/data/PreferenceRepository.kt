@@ -37,7 +37,6 @@ class PreferenceRepository(context: Context) {
             values[FULL_RESULTS] = next.fullRealtimeResults
             values[SIZE] = next.textSizeSp.coerceIn(18, 42)
             values[THEME] = next.theme.name
-            values[HIDE] = next.hideExcluded
             values[AUTO] = next.automaticRecognition
             values[SCREEN] = next.keepScreenOn
             values[BUILT_IN] = next.preferBuiltInInput
@@ -56,8 +55,8 @@ class PreferenceRepository(context: Context) {
         speakerMode = p[MODE]?.let { runCatching { SpeakerMode.valueOf(it) }.getOrNull() } ?: SpeakerMode.LITE,
         textSizeSp = (p[SIZE] ?: 26).coerceIn(18, 42),
         theme = p[THEME]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
-        hideExcluded = p[HIDE] ?: true,
         automaticRecognition = p[AUTO] ?: true,
+        omitMutedFromHistory = p[booleanPreferencesKey("hide_excluded")] ?: true,
         keepScreenOn = p[SCREEN] ?: true,
         preferredInputId = p[INPUT],
         asrModel = p[ASR] ?: AppPreferences().asrModel,
@@ -77,7 +76,6 @@ class PreferenceRepository(context: Context) {
         val FULL_RESULTS = stringSetPreferencesKey("full_realtime_results")
         val SIZE = intPreferencesKey("text_size_sp")
         val THEME = stringPreferencesKey("theme")
-        val HIDE = booleanPreferencesKey("hide_excluded")
         val AUTO = booleanPreferencesKey("automatic_recognition")
         val SCREEN = booleanPreferencesKey("keep_screen_on")
         val INPUT = intPreferencesKey("input_id")

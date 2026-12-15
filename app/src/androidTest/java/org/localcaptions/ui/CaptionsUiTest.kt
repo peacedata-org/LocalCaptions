@@ -62,12 +62,18 @@ class CaptionsUiTest {
         compose.onNodeWithText("Встречаемся сегодня после обеда.").assertIsDisplayed()
     }
 
-    @Test fun excludedSpeechToggleCallsHost() {
-        var hidden: Boolean? = null
-        compose.setContent { CaptionsApp(AppUiState(), AppActions(onHideExcluded = { hidden = it })) }
-        openDrawer()
-        compose.onNodeWithContentDescription("Скрывать речь исключённых контактов").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(false, hidden) }
+    @Test fun mutingAChipShrinksOnlyThatVoiceWithoutRemovingText() {
+        val captions = listOf(UiCaption("a", "one", "Лис", "Тихая речь."), UiCaption("b", "two", "Сова", "Обычная речь."))
+        var state by mutableStateOf(AppUiState(captions = captions))
+        compose.setContent { CaptionsApp(state, AppActions(onMuteVoice = { state = state.copy(mutedVoices = setOf(it)) })) }
+        compose.onNodeWithText("Лис").performClick()
+        compose.onNodeWithText("Приглушить").performClick()
+        val annotated = compose.onNodeWithTag("reader-transcript").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single()
+        assertTrue(annotated.text.contains("Тихая речь."))
+        assertEquals(state.preferences.textSizeSp * .8f, annotated.spanStyles.first().item.fontSize.value, .01f)
+        assertNotEquals(annotated.spanStyles.first().item.color, annotated.spanStyles.last().item.color)
+        compose.onNodeWithText("Лис").performClick()
+        compose.onNodeWithText("Вернуть").assertIsDisplayed()
     }
 
     @Test fun ownerEntryRecordsWithoutHidingByDefault() {
@@ -224,6 +230,7 @@ class CaptionsUiTest {
             captions = listOf(UiCaption("one", "speaker-one", "Рыжий лис", "Первая реплика разговора."))))
         compose.setContent { CaptionsApp(state, AppActions()) }
         compose.onNodeWithText("Рыжий лис").performClick()
+        compose.onNodeWithText("Назвать").performClick()
         compose.onNodeWithTag("reader-controls-panel").assertIsNotDisplayed()
         compose.onNodeWithTag("reader-speaker-panel").assertIsDisplayed()
         compose.runOnIdle { state = state.copy(captions = listOf(state.captions.single().copy(text = "Новая реплика продолжает появляться."))) }

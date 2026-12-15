@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.localcaptions.core.Contact
+import org.localcaptions.core.ContactType
+import org.localcaptions.core.startsReaderParagraph
 import androidx.compose.ui.res.painterResource
 import org.localcaptions.R
 import org.localcaptions.core.SpeakerMode
@@ -140,6 +142,8 @@ internal fun CaptionReader(
     }
     val contactMarkers = remember(state.contacts, dark) { state.contacts.associate { it.id to contactMarker(it.color, dark) } }
     fun marker(c: UiCaption) = if (c.bound) contactMarkers[c.contactId] ?: Color.Transparent else colors[c.speakerId] ?: Color.Transparent
+    val mutedContacts = remember(state.contacts) { state.contacts.filter { it.type == ContactType.EXCLUDED }.map { it.id }.toSet() }
+    fun muted(c: UiCaption) = c.hasSpeaker && (c.contactId?.let { it in mutedContacts } ?: (c.speakerId in state.mutedVoices))
     val close = { scope.launch { drawer.close() }; Unit }
     // Dialog windows can reveal the status bar without changing the host window's insets.
     val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
@@ -185,11 +189,23 @@ internal fun CaptionReader(
                         else if (identified.isEmpty() && state.captions.isEmpty()) Detail(if (state.listening) "Слушаю…" else state.status)
                         else Row(Modifier.horizontalScroll(rememberScrollState())) {
                             identified.forEach { c ->
-                                Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
-                                        color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                        fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+                                var menuOpen by remember(c.personKey()) { mutableStateOf(false) }
+                                Box {
+                                    Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { menuOpen = true }.padding(horizontal = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
+                                            color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+                                    }
+                                    DropdownMenu(menuOpen, { menuOpen = false }) {
+                                        DropdownMenuItem(text = { Text(if (muted(c)) "Вернуть" else "Приглушить") }, onClick = {
+                                            menuOpen = false
+                                            val contact = state.contacts.firstOrNull { it.id == c.contactId }
+                                            if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
+                                                if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
+                                        })
+                                        DropdownMenuItem(text = { Text("Назвать") }, onClick = { menuOpen = false; onSpeaker(c) })
+                                    }
                                 }
                             }
                         }
@@ -203,13 +219,15 @@ internal fun CaptionReader(
                 state.captions.forEachIndexed { index, caption ->
                     if (index > 0) {
                         val previous = state.captions[index - 1]
-                        val paragraph = org.localcaptions.core.startsReaderParagraph(previous.personKey(), caption.personKey(),
+                        val paragraph = startsReaderParagraph(previous.personKey(), caption.personKey(),
                             previous.text, previous.isFinal, caption.startMs - previous.endMs)
                         append(if (paragraph) "\n\n" else " ")
                     }
                     pushStringAnnotation("caption", caption.id)
-                    withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
-                        background = if (!caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
+                    val quiet = muted(caption)
+                    withStyle(SpanStyle(fontSize = if (quiet) (state.preferences.textSizeSp * .8f).sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                        color = if (quiet || caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
+                        background = if (!quiet && !caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
                     pop()
                 }
             }
@@ -295,10 +313,7 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 }
                 HorizontalDivider()
                 ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
-                ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
-                    "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
-                ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
-                    "Неопределённая и смешанная речь остаётся доступной")
+                ToggleRow("Узнавать знакомых по голосу", state.preferences.automaticRecognition, actions.onAutomaticRecognition)
             }
             Group {
                 listOf(Triple("История", R.drawable.reader_history, onHistory), Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->

@@ -38,7 +38,7 @@ class CaptionAlignmentTest {
         store.bindAutomatic("one", excluded.id)
         store.bindAutomatic("two", excluded.id)
         store.upsert(c)
-        val visible = store.visibleCaptions(listOf(excluded), hideExcluded = true).single()
+        val visible = store.visibleCaptions(listOf(excluded)).single()
         assertEquals(result.text, visible.text)
         assertEquals(listOf("one", "two"), visible.detectedSpeakerIds)
         assertNull(visible.contactId)

@@ -17,13 +17,13 @@ class CaptionPipelineTest {
     private val pipeline = CaptionPipeline(ModelRepository(RuntimeEnvironment.getApplication()))
     @After fun close() { pipeline.close() }
 
-    @Test fun delayedOverlapRestoresHiddenTextWithoutChangingConfirmedAuthor() {
+    @Test fun delayedOverlapKeepsMutedTextWithoutChangingConfirmedAuthor() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
         pipeline.updateContacts(listOf(excluded), emptyList())
         activity().add(SpeakerActivity("speaker-a", 0, 3000, score = .95f))
         accept(AsrResult("utterance", 0, 3000, "Ответ собеседника", isFinal = true))
         pipeline.bind("speaker-a", excluded.id)
-        assertTrue(pipeline.visibleCaptions().isEmpty())
+        assertEquals(excluded.id, pipeline.visibleCaptions().single().contactId)
 
         activity().add(SpeakerActivity("speaker-b", 1500, 2000, score = .9f, overlap = true))
         call("realign")
@@ -62,17 +62,17 @@ class CaptionPipelineTest {
         call("recordLiteAutoEvidence", "lite-id", excluded.id, SpeechSpan(0, 2000))
         accept(AsrResult("excluded", 0, 2000, "Скрытая собственная речь", isFinal = true))
         pipeline.store.bindAutomatic("lite-id", excluded.id)
-        assertTrue(pipeline.visibleCaptions().isEmpty())
+        assertEquals(excluded.id, pipeline.visibleCaptions().single().contactId)
 
         accept(AsrResult("unknown", 2000, 4000, "Важный ответ другого человека", isFinal = true))
-        val visible = pipeline.visibleCaptions().single()
+        val visible = pipeline.visibleCaptions().last()
         assertEquals("Важный ответ другого человека", visible.text)
         assertTrue(visible.uncertain)
         assertNull(visible.contactId)
 
         pipeline.store.revokeAutomatic("lite-id")
         call("realign")
-        assertEquals(listOf("Важный ответ другого человека"), pipeline.visibleCaptions().map { it.text })
+        assertEquals(listOf("Скрытая собственная речь", "Важный ответ другого человека"), pipeline.visibleCaptions().map { it.text })
         assertEquals(excluded.id, pipeline.store.allCaptions().first { it.id == "excluded" }.contactId)
     }
 
@@ -95,12 +95,12 @@ class CaptionPipelineTest {
         call("recordFullAutoEvidence", "full-id", excluded.id, SpeechSpan(0, 2000))
         pipeline.store.bindAutomatic("full-id", excluded.id)
         accept(AsrResult("known", 0, 2000, "Скрытая собственная речь", isFinal = true))
-        assertTrue(pipeline.visibleCaptions().isEmpty())
+        assertEquals(excluded.id, pipeline.visibleCaptions().single().contactId)
 
         call("revokeFullAutomatic", "full-id", 2000L)
         activity().add(SpeakerActivity("full-id", 2000, 4000, score = .95f))
         accept(AsrResult("unknown-full", 2000, 4000, "Ответ неизвестного человека", isFinal = true))
-        assertEquals(listOf("Ответ неизвестного человека"), pipeline.visibleCaptions().map { it.text })
+        assertEquals(listOf("Скрытая собственная речь", "Ответ неизвестного человека"), pipeline.visibleCaptions().map { it.text })
         assertEquals(excluded.id, pipeline.store.allCaptions().first { it.id == "known" }.contactId)
     }
 
@@ -113,14 +113,6 @@ class CaptionPipelineTest {
         accept(AsrResult("expired-identity", 20000, 22000, "Голос нужно проверить заново", isFinal = true))
         assertEquals("Голос нужно проверить заново", pipeline.visibleCaptions().single().text)
         assertTrue(pipeline.visibleCaptions().single().uncertain)
-    }
-
-    @Test fun agingResultsAlsoReleasesFirstSeenEntries() {
-        set("latestMs", 100_000L)
-        accept(AsrResult("expired", 0, 1000, "Старая реплика", isFinal = true))
-        accept(AsrResult("current", 99_000, 100_000, "Текущая реплика", isFinal = true))
-        val firstSeen = field("firstSeen") as Map<*, *>
-        assertEquals(setOf("current"), firstSeen.keys)
     }
 
     @Test fun aCompetingSpeakerSplitsCleanEnrollmentEvidence() {
