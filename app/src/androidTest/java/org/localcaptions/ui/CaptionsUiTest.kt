@@ -234,6 +234,33 @@ class CaptionsUiTest {
         compose.onNodeWithTag("reader-speaker-panel").assertDoesNotExist()
     }
 
+    @Test fun touchLockRequiresAnUninterruptedHold() {
+        compose.setContent { CaptionsApp(AppUiState(), AppActions()) }
+        compose.onNodeWithContentDescription("Заблокировать касания").performTouchInput { click() }
+        val unlock = compose.onNodeWithContentDescription("Разблокировать касания")
+        unlock.performTouchInput { down(center); advanceEventTime(350); up() }
+        unlock.assertIsDisplayed()
+        compose.onNodeWithText("Удерживайте, чтобы разблокировать").assertExists()
+        unlock.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(2100)
+        compose.onRoot().performTouchInput { up() }
+        compose.onNodeWithContentDescription("Заблокировать касания").assertIsDisplayed()
+    }
+
+    @Test fun latestReturnsToBottomAndFollowsNewText() {
+        val captions = List(80) { UiCaption("line-$it", text = "Длинная тестовая реплика номер $it.") }
+        var state by mutableStateOf(AppUiState(listening = true, captions = captions))
+        compose.setContent { CaptionsApp(state, AppActions()) }
+        val reader = compose.onNodeWithTag("reader-transcript")
+        val latest = compose.onNodeWithContentDescription("К новым репликам")
+        reader.performTouchInput { swipeDown() }
+        latest.assertIsDisplayed().performClick()
+        latest.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(captions = captions + UiCaption("new", text = "Ещё одна реплика. ".repeat(80))) }
+        val scroll = reader.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
+        compose.runOnIdle { assertEquals(scroll.maxValue(), scroll.value(), 1f) }
+    }
+
     @Test fun scrollingTheReaderDoesNotOpenControls() {
         compose.setContent {
             CaptionsApp(AppUiState(listening = true, captions = List(24) { UiCaption("line-$it", "speaker-one", "Рыжий лис", "Общедоступная тестовая реплика номер $it.") }), AppActions())

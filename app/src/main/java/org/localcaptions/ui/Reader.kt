@@ -67,7 +67,7 @@ private fun Badge(caption: UiCaption, color: Color) {
     }
 }
 
-private tailrec fun Context.readerActivity(): Activity? = when (this) {
+internal tailrec fun Context.readerActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.readerActivity()
     else -> null
@@ -105,11 +105,13 @@ internal fun CaptionReader(
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     var followTail by rememberSaveable { mutableStateOf(true) }
+    var locked by rememberSaveable { mutableStateOf(false) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     val openControls: () -> Unit = { onCloseSpeaker(); scope.launch { drawer.open() } }
     val accessibilityActions = listOf(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
 
     BackHandler {
+        locked = false // System Back remains an intentional escape to conversation controls.
         when {
             speaker != null -> onCloseSpeaker()
             drawer.isOpen -> scope.launch { drawer.close() }
@@ -141,10 +143,10 @@ internal fun CaptionReader(
     val close = { scope.launch { drawer.close() }; Unit }
     // Dialog windows can reveal the status bar without changing the host window's insets.
     val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
-    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+    ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !locked, drawerContent = {
         ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
             ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onHistory, onMicrophone,
-                followTail, onLatest = { followTail = true; close() }, people = {
+                people = {
                     if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) identified.forEach { c ->
                         ReaderRow(onClick = { close(); onSpeaker(c) }) {
                             Badge(c, marker(c))
@@ -158,7 +160,8 @@ internal fun CaptionReader(
                 })
         }
     }) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(safeContent.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).testTag("caption-reader").semantics {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(safeContent.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+        Column(Modifier.fillMaxSize().padding(bottom = 52.dp).then(if (locked) Modifier.clearAndSetSemantics { } else Modifier).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
@@ -219,6 +222,10 @@ internal fun CaptionReader(
                 } })
             }
         }
+        ReaderLocks(locked, { locked = it }, showLatest = !followTail && list.canScrollForward, onLatest = {
+            scope.launch { list.animateScrollTo(list.maxValue); followTail = true }
+        })
+        }
     }
     tracks.firstOrNull { it.speakerId == speaker }?.let { ReaderSpeakerPanel(it, marker(it), state.contacts, actions, onCloseSpeaker) }
 }
@@ -249,7 +256,7 @@ private fun ReaderRow(onClick: (() -> Unit)? = null, content: @Composable RowSco
 @Composable
 private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit, onClose: () -> Unit,
     onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
-    followTail: Boolean, onLatest: () -> Unit, people: @Composable ColumnScope.() -> Unit) {
+    people: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().testTag("reader-controls-panel").padding(12.dp)) {
         ReaderRow {
             Column(Modifier.weight(1f)) {
@@ -299,7 +306,6 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                     ReaderRow(navigate) { Glyph(icon); Text(title, Modifier.weight(1f)); Glyph(R.drawable.reader_right) }
                 }
             }
-            if (!followTail) TextButton(onClick = onLatest) { Text("К новым репликам") }
             if (state.canUndoBinding) TextButton(onClick = actions.onUndoBinding) { Text("Отменить последнее назначение имени") }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
