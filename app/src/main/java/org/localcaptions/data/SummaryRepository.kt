@@ -68,15 +68,15 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
         database.withTransaction {
             purge(prefs)
             val voice = history.voice(id, speaker) ?: return@withTransaction
-            if (create) contacts.upsert(contact)
+            val owner = if (create) contacts.upsert(contact) else contact.id
             var profileId = voice.profileId
-            profileId = profileId?.let { contacts.moveHistoryProfile(it, contact.id) }
+            profileId = profileId?.let { contacts.moveHistoryProfile(it, owner) }
             voice.vector?.let { encrypted ->
                 val bytes = cipher.decrypt(encrypted, aad(id, "voice:$speaker"))
                 val vector = FloatArray(bytes.size / 4)
                 try {
                     ByteBuffer.wrap(bytes).asFloatBuffer().get(vector)
-                    val profile = VoiceProfile(contactId = contact.id, modelId = checkNotNull(voice.model), modelVersion = checkNotNull(voice.version), embedding = vector, quality = ProfileQuality(voice.duration))
+                    val profile = VoiceProfile(contactId = owner, modelId = checkNotNull(voice.model), modelVersion = checkNotNull(voice.version), embedding = vector, quality = ProfileQuality(voice.duration))
                     profileId = contacts.insertProtectedProfile(profile)
                 } finally { bytes.fill(0); vector.fill(0f) }
             }

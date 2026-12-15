@@ -105,17 +105,28 @@ class SummaryStorageTest {
                 arrayOf<Any>("legacy-contact", protectedName, 0xFF276A62))
             old.execSQL("INSERT INTO voice_profiles VALUES (?, ?, 'campplus', '1', ?, 2500, 0.0, 0, 1, 1000)",
                 arrayOf<Any>("legacy-profile", "legacy-contact", protectedVector))
+            old.execSQL("INSERT INTO contacts VALUES (?, ?, NULL, ?, 'NORMAL', 0, 2000, 2000)",
+                arrayOf<Any>("duplicate", cipher.encrypt(" Старый КОНТАКТ ".toByteArray(), "contact-name:duplicate"), 0xFF405774))
+            val clear = cipher.decrypt(protectedVector, profileAad)
+            val second = cipher.encrypt(clear, profileContext("second", "duplicate", "campplus", "1")); clear.fill(0)
+            old.execSQL("INSERT INTO voice_profiles VALUES ('second', 'duplicate', 'campplus','1',?,2500,0.0,0,1,2000)", arrayOf(second))
             old.version = 1
         }
-        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+        val migrated = Room.databaseBuilder(context, ContactDatabase::class.java, name).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
         try {
-            assertEquals(4, migrated.openHelper.writableDatabase.version)
+            assertEquals(5, migrated.openHelper.writableDatabase.version)
             val contact = migrated.contacts().observeContacts().first().single()
             assertEquals("legacy-contact", contact.id)
             assertEquals("EXCLUDED", contact.type)
             assertArrayEquals(protectedName, contact.encryptedName)
             assertEquals("Старый контакт", cipher.decrypt(contact.encryptedName, "contact-name:legacy-contact").toString(Charsets.UTF_8))
-            val profile = migrated.contacts().allProfiles().single()
+            val rows = migrated.contacts().allProfiles()
+            assertEquals(2, rows.size)
+            val moved = rows.single { it.id == "second" }
+            assertEquals(contact.id, moved.contactId)
+            val migratedVector = cipher.decrypt(moved.encryptedEmbedding, profileContext("second", contact.id, "campplus", "1"))
+            assertArrayEquals(cipher.decrypt(protectedVector, profileAad), migratedVector)
+            val profile = rows.single { it.id == "legacy-profile" }
             assertArrayEquals(protectedVector, profile.encryptedEmbedding)
             val restored = cipher.decrypt(profile.encryptedEmbedding, profileAad)
             assertEquals(.6f, ByteBuffer.wrap(restored).order(ByteOrder.LITTLE_ENDIAN).getFloat(4), .0001f)
