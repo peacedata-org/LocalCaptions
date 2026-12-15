@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowInsets as PlatformInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -37,6 +41,7 @@ import org.localcaptions.core.Contact
 import androidx.compose.ui.res.painterResource
 import org.localcaptions.R
 import org.localcaptions.core.SpeakerMode
+import org.localcaptions.core.ThemeMode
 
 // Alternate lighter and deeper markers so adjacent voices remain distinct in grayscale.
 private val lightMarkers = listOf(0xFF83B4DA, 0xFFF2D18C, 0xFF9BA7CA, 0xFFBFE2BC, 0xFFD49784, 0xFFF0CCD9).map { Color(it) }
@@ -74,12 +79,15 @@ internal fun ReaderImmersion(enabled: Boolean) {
     DisposableEffect(window, enabled) {
         val controller = window?.insetsController
         val previousBehavior = controller?.systemBarsBehavior
+        val previousCutout = window?.attributes?.layoutInDisplayCutoutMode
         if (enabled) {
+            window?.let { it.attributes = it.attributes.apply { layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES } }
             controller?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller?.hide(PlatformInsets.Type.systemBars())
         } else controller?.show(PlatformInsets.Type.systemBars())
         onDispose {
             controller?.show(PlatformInsets.Type.systemBars())
+            if (enabled && window != null && previousCutout != null) window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = previousCutout }
             previousBehavior?.let { controller?.systemBarsBehavior = it }
         }
     }
@@ -148,19 +156,37 @@ internal fun CaptionReader(
                 })
         }
     }) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(safeContent).testTag("caption-reader").semantics {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(safeContent.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(openControls, Modifier.size(48.dp).testTag("reader-menu")) { Glyph(R.drawable.reader_menu, "Открыть управление разговором") }
-                if (state.error != null) Text(state.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
-                else Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    identified.forEach { c ->
-                        Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
-                                color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                val density = LocalDensity.current
+                val top = WindowInsets.displayCutout.getTop(density)
+                val hole = LocalView.current.rootWindowInsets?.displayCutout?.boundingRectTop
+                val origin = safeContent.getLeft(density, LocalLayoutDirection.current) + with(density) { 6.dp.roundToPx() }
+                val menu = with(density) { 48.dp.roundToPx() }
+                val width = constraints.maxWidth
+                val band = if (top > 0 && hole != null && !hole.isEmpty) readerBand(width, menu, hole.left - origin, hole.right - origin) else null
+                val inset = if (band != null) 0 else safeContent.getTop(density)
+                val slots = band ?: ReaderBand(0, menu, width)
+                Box(Modifier.fillMaxWidth().padding(top = with(density) { inset.toDp() })
+                    .heightIn(min = maxOf(60.dp, with(density) { (top - inset).toDp() })), contentAlignment = androidx.compose.ui.AbsoluteAlignment.CenterLeft) {
+                    IconButton(openControls, Modifier.absoluteOffset(x = with(density) { slots.menu.toDp() }).size(48.dp).testTag("reader-menu")) {
+                        Glyph(R.drawable.reader_menu, "Открыть управление разговором")
+                    }
+                    Box(Modifier.absoluteOffset(x = with(density) { slots.speakers.toDp() })
+                        .width(with(density) { (slots.end - slots.speakers).coerceAtLeast(0).toDp() })) {
+                        if (state.error != null) Text(state.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 2)
+                        else if (identified.isEmpty() && state.captions.isEmpty()) Detail(if (state.listening) "Слушаю…" else state.status)
+                        else Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            identified.forEach { c ->
+                                Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable { onSpeaker(c) }.padding(horizontal = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Badge(c, marker(c)); Text(c.label, style = MaterialTheme.typography.labelLarge,
+                                        color = if (c.isSelf) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        fontStyle = if (c.isSelf) FontStyle.Italic else null, fontWeight = if (c.bound) FontWeight.Bold else FontWeight.Normal)
+                                }
+                            }
                         }
                     }
                 }
@@ -177,7 +203,7 @@ internal fun CaptionReader(
                     pop()
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
             ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
                 .semantics { customActions = accessibilityActions },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
@@ -245,6 +271,20 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 }
                 HorizontalDivider()
                 ReaderRow(onMicrophone) { Glyph(R.drawable.reader_mic); Text("Микрофон"); Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(state.actualInput) }; Glyph(R.drawable.reader_right) }
+            }
+            Group {
+                val theme = state.preferences.theme
+                ReaderRow({ actions.onTheme(ThemeMode.entries[(theme.ordinal + 1) % ThemeMode.entries.size]) }) {
+                    Text("Тема", Modifier.weight(1f))
+                    Detail(when (theme) { ThemeMode.SYSTEM -> "Как в системе"; ThemeMode.LIGHT -> "Светлая"; ThemeMode.DARK -> "Тёмная" })
+                    Glyph(R.drawable.reader_cycle)
+                }
+                HorizontalDivider()
+                ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
+                ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
+                    "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
+                ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
+                    "Неопределённая и смешанная речь остаётся доступной")
             }
             Group {
                 listOf(Triple("История", R.drawable.reader_history, onHistory), Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->
