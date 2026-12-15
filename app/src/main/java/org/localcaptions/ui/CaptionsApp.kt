@@ -128,7 +128,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                     }
                     when (screen) {
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
-                            onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
+                            onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
                         2 -> SettingsScreen(state, actions, onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, onHistory = { screen = 3 })
                         3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
@@ -136,7 +136,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
             }
         }
 
-        if (editVisible) ContactEditor(editingContact, onClose = { editVisible = false },
+        if (editVisible) ContactEditor(editingContact, state.contacts, onClose = { editVisible = false },
             onSave = { contact ->
                 actions.onSaveContact(contact)
                 editVisible = false

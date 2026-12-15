@@ -210,9 +210,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } },
         onCreateSpeakerContact = { speaker, contact, remember -> viewModelScope.launch {
             runCatching {
-                repository.upsert(contact)
-                bindSpeaker(speaker, contact.id)
-                if (remember) rememberSpeaker(speaker, contact.id)
+                val id = repository.upsert(contact)
+                bindSpeaker(speaker, id)
+                if (remember) rememberSpeaker(speaker, id)
             }.onFailure { logFailure("VM.createSpeakerContact", it); showError("Не удалось назначить новый контакт") }
         } },
         onClearProfiles = { id -> viewModelScope.launch { operations.withLock {
@@ -225,11 +225,12 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } } },
         onSaveAndEnroll = { contact -> viewModelScope.launch {
             runCatching { repository.upsert(contact) }
-                .onSuccess { requestMicrophone { startEnrollment(contact.id) } }
+                .onSuccess { id -> requestMicrophone { startEnrollment(id) } }
                 .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
         onStartEnrollment = { id -> requestMicrophone { startEnrollment(id) } },
         onStopEnrollment = ::stopEnrollment,
+        onFinishEnrollment = { viewModelScope.launch { operations.withLock { enrollment?.finishEarly() } } },
         onRetryPhrase = { viewModelScope.launch { operations.withLock { enrollment?.retryPhrase() } } },
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },

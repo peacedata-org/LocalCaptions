@@ -17,24 +17,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextDecoration
+import org.localcaptions.core.deliveryHint
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import org.localcaptions.core.contactHues
+import org.localcaptions.core.nextContactHue
+import org.localcaptions.core.existingContact
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
 import org.localcaptions.core.enrollmentPhrases
 
 @Composable
-internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Contact) -> Unit, onEnroll: (Contact) -> Unit, onProbe: (String) -> Unit) {
+internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onOwner: () -> Unit, onEdit: (Contact) -> Unit, onEnroll: (Contact) -> Unit, onProbe: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Голосовые контакты", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text("Имена и голоса остаются на этом телефоне. Доступ к системным контактам не нужен.",
                 modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = onAdd, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("+ Добавить контакт") }
+            Button(onClick = onOwner, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Мой голос") }
+            Text("Запишите свой голос, чтобы приложение отличало вас от собеседников.", modifier = Modifier.padding(vertical = 8.dp))
+            OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("+ Добавить контакт") }
             OutlinedTextField(query, { query = it }, label = { Text("Поиск по имени") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
         }
@@ -43,7 +53,6 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Начните с близкого человека", style = MaterialTheme.typography.titleLarge)
                     Text("Попросите человека прочитать несколько фраз — так приложение запомнит его голос. Можно сохранить только имя.")
-                    Text("Для собственного голоса включите отметку «Мой голос»: его речь можно будет скрывать.")
                 }
             }
         }
@@ -80,14 +89,15 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onEdit: (Conta
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ContactEditor(
-    contact: Contact?, onClose: () -> Unit, onSave: (Contact) -> Unit, onDelete: (String) -> Unit,
+    contact: Contact?, contacts: List<Contact>, onClose: () -> Unit, onSave: (Contact) -> Unit, onDelete: (String) -> Unit,
     onClearProfiles: (String) -> Unit, onEnroll: (Contact) -> Unit, profileCount: Int,
 ) {
     var name by rememberSaveable(contact?.id) { mutableStateOf(contact?.name.orEmpty()) }
     var note by rememberSaveable(contact?.id) { mutableStateOf(contact?.note.orEmpty()) }
-    var color by rememberSaveable(contact?.id) { mutableLongStateOf(contact?.color ?: 0xFF405774) }
+    var color by rememberSaveable(contact?.id) { mutableLongStateOf(contact?.color ?: nextContactHue(contacts)) }
     var excluded by rememberSaveable(contact?.id) { mutableStateOf(contact?.type == ContactType.EXCLUDED) }
-    var own by rememberSaveable(contact?.id) { mutableStateOf(contact?.isSelf == true) }
+    val own = contact?.isSelf == true
+    val duplicate = if (name.isBlank()) null else existingContact(contacts, Contact(id = contact?.id ?: "draft", name = name))
     var deleteConfirm by remember { mutableStateOf(false) }
     val draft = {
         (contact ?: Contact(name = name.trim())).copy(name = name.trim(), note = note.trim().ifEmpty { null },
@@ -107,18 +117,20 @@ internal fun ContactEditor(
                     OutlinedTextField(name, { name = it.take(120) }, label = { Text("Имя или обозначение") }, singleLine = true,
                         supportingText = { Text("${name.length}/120") },
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words), modifier = Modifier.fillMaxWidth())
+                    if (duplicate != null) {
+                        Text("Такой контакт уже есть. Можно дополнить его голосовую запись.")
+                        TextButton(onClick = { onEnroll(duplicate) }) { Text("Добавить голос к контакту «${duplicate.name}»") }
+                    }
                     OutlinedTextField(note, { note = it.take(2000) }, label = { Text("Заметка · необязательно") },
                         supportingText = { Text("${note.length}/2000") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4)
                     Text("Цвет метки", style = MaterialTheme.typography.titleMedium)
-                    val colors = listOf(0xFF405774, 0xFF704D39)
-                    val labels = listOf("Серо-синий", "Коричневый")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        colors.forEachIndexed { index, value ->
+                        contactHues.forEach { (value, label) ->
                             Box(Modifier.size(52.dp).border(if (color == value) 3.dp else 1.dp,
                                 if (color == value) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                 .clickable { color = value }.semantics {
-                                    contentDescription = labels[index]
+                                    contentDescription = label
                                     selected = color == value
                                     role = Role.RadioButton
                                 }, contentAlignment = Alignment.Center) {
@@ -126,7 +138,7 @@ internal fun ContactEditor(
                             }
                         }
                     }
-                    ToggleRow("Мой голос", own, { own = it; if (it) excluded = true }, "При включении по умолчанию скрываем вашу речь")
+                    if (own) Text("Мой голос · ваши реплики подписаны «Я»")
                     ToggleRow("Не показывать речь", excluded, { excluded = it }, "Скрывать только надёжно определённые реплики этого человека")
                     HorizontalDivider()
                     Text("Голосовой профиль", style = MaterialTheme.typography.titleLarge)
@@ -137,9 +149,9 @@ internal fun ContactEditor(
                     if (contact != null) TextButton(onClick = { deleteConfirm = true }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Удалить контакт и голос") }
                     Spacer(Modifier.height(16.dp))
                 }
-                Button(onClick = { onEnroll(draft()) }, enabled = name.isNotBlank(),
+                Button(onClick = { onEnroll(draft()) }, enabled = name.isNotBlank() && duplicate == null,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 56.dp)) { Text("Записать голос") }
-                OutlinedButton(onClick = { onSave(draft()) }, enabled = name.isNotBlank(),
+                OutlinedButton(onClick = { onSave(draft()) }, enabled = name.isNotBlank() && duplicate == null,
                     modifier = Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 56.dp)) { Text("Сохранить контакт") }
             }
         }
@@ -167,10 +179,23 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                     if (enrollment.recording) Button(onClick = actions.onStopEnrollment) { Text("Остановить запись") }
                 } else if (enrollment.recording) {
                     Text("Фраза ${enrollment.phraseIndex + 1} из ${enrollmentPhrases.size}")
-                    Text(enrollmentPhrases[enrollment.phraseIndex], style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    Text(deliveryHint(enrollment.phraseIndex))
+                    val done = MaterialTheme.colorScheme.onSurfaceVariant
+                    Text(buildAnnotatedString {
+                        enrollmentPhrases[enrollment.phraseIndex].split(' ').forEachIndexed { index, word ->
+                            if (index > 0) append(' ')
+                            if (index in enrollment.matched) withStyle(SpanStyle(color = done, textDecoration = TextDecoration.Underline)) { append(word) }
+                            else append(word)
+                        }
+                    }, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    Text("Чистой речи: ${enrollment.usableSeconds} с · минимум 20 с")
                 }
-                if (enrollment.recording && !enrollment.retry) SignalMeter(enrollment.signalLevel)
+                if (enrollment.recording && !enrollment.retry && !enrollment.busy) {
+                    SignalMeter(enrollment.signalLevel)
+                    if (!enrollment.isProbe) Text("Уровень: ${(-60 + 48 * enrollment.signalLevel).toInt()} дБFS · шкала от −60 до −12", style = MaterialTheme.typography.labelSmall)
+                }
+                if (!enrollment.isProbe && enrollment.recording && !enrollment.busy && enrollment.usableSeconds >= 20)
+                    Button(onClick = actions.onFinishEnrollment) { Text("Хватит, сохранить") }
                 Text(enrollment.qualityMessage, style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 if (enrollment.retry) Button(onClick = actions.onRetryPhrase) { Text("Ещё раз") }
