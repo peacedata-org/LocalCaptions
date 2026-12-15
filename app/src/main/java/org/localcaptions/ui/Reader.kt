@@ -41,6 +41,7 @@ import org.localcaptions.core.Contact
 import androidx.compose.ui.res.painterResource
 import org.localcaptions.R
 import org.localcaptions.core.SpeakerMode
+import org.localcaptions.core.ThemeMode
 
 // Alternate lighter and deeper markers so adjacent voices remain distinct in grayscale.
 private val lightMarkers = listOf(0xFF83B4DA, 0xFFF2D18C, 0xFF9BA7CA, 0xFFBFE2BC, 0xFFD49784, 0xFFF0CCD9).map { Color(it) }
@@ -269,6 +270,20 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 }
                 HorizontalDivider()
                 ReaderRow(onMicrophone) { Glyph(R.drawable.reader_mic); Text("Микрофон"); Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(state.actualInput) }; Glyph(R.drawable.reader_right) }
+            }
+            Group {
+                val theme = state.preferences.theme
+                ReaderRow({ actions.onTheme(ThemeMode.entries[(theme.ordinal + 1) % ThemeMode.entries.size]) }) {
+                    Text("Тема", Modifier.weight(1f))
+                    Detail(when (theme) { ThemeMode.SYSTEM -> "Как в системе"; ThemeMode.LIGHT -> "Светлая"; ThemeMode.DARK -> "Тёмная" })
+                    Glyph(R.drawable.reader_cycle)
+                }
+                HorizontalDivider()
+                ToggleRow("Не выключать экран во время разговора", state.preferences.keepScreenOn, actions.onKeepScreenOn)
+                ToggleRow("Узнавать обычные контакты автоматически", state.preferences.automaticRecognition, actions.onAutomaticRecognition,
+                    "Исключённые голоса проверяются отдельно, пока включено скрытие их речи")
+                ToggleRow("Скрывать речь исключённых контактов", state.preferences.hideExcluded, actions.onHideExcluded,
+                    "Неопределённая и смешанная речь остаётся доступной")
             }
             Group {
                 listOf(Triple("История", R.drawable.reader_history, onHistory), Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->

@@ -130,7 +130,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                     when (screen) {
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
                             onEdit = { editingContact = it; editVisible = true }, onEnroll = { enrollmentConsent = it })
-                        2 -> SettingsScreen(state, actions, onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, onHistory = { screen = 3 })
+                        2 -> SettingsScreen(state, actions, onHistory = { screen = 3 })
                         3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
                 }

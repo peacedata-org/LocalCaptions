@@ -50,12 +50,10 @@ class CaptionsUiTest {
         capturePublicFixture("large-font-light-before-caption-assert.png")
         compose.onNodeWithText("Встречаемся сегодня после обеда.").assertIsDisplayed()
         openDrawer()
-        compose.onNodeWithText("Настройки").performScrollTo().performClick()
-        compose.onNodeWithText("Хорошо вас слышу глазами").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Тёмная").performScrollTo().performClick()
+        compose.onNodeWithText("Тема").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(ThemeMode.DARK, state.preferences.theme) }
-        compose.onNodeWithText("Хорошо вас слышу глазами").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("← К чтению").performClick()
+        compose.onNodeWithText("Тёмная").assertIsDisplayed()
+        compose.onNodeWithContentDescription("К тексту").performClick()
         capturePublicFixture("large-font-dark-before-caption-assert.png")
         compose.onNodeWithText("Встречаемся сегодня после обеда.").assertIsDisplayed()
     }
@@ -64,7 +62,6 @@ class CaptionsUiTest {
         var hidden: Boolean? = null
         compose.setContent { CaptionsApp(AppUiState(), AppActions(onHideExcluded = { hidden = it })) }
         openDrawer()
-        compose.onNodeWithText("Настройки").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Скрывать речь исключённых контактов").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(false, hidden) }
     }
