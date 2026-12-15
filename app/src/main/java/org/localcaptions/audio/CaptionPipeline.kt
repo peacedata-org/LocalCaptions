@@ -374,7 +374,10 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
         val vector = decision.vector
         val previous = liteMemory.id
-        val id = liteMemory.resolve(decision, { store.binding(it) != null }) {
+        val id = liteMemory.resolve(decision, { store.binding(it) != null }, confirmedContact = { track ->
+            val bound = store.binding(track)?.takeIf { it.source == BindingSource.AUTOMATIC }?.contactId
+            contacts.firstOrNull { it.id == bound && it.type == ContactType.NORMAL }?.id
+        }) {
             val sample = VoiceProfile(contactId = "lite", modelId = engine!!.modelId, modelVersion = engine.modelVersion,
                 embedding = vector, quality = ProfileQuality(decision.speechMs))
             checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))

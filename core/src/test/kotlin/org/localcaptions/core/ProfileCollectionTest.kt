@@ -15,6 +15,10 @@ class ProfileCollectionTest {
         assertEquals(.075, merged.embedding[1].toDouble(), .002)
         assertEquals(listOf(a,b), retainedProfiles(listOf(a,b,profile(-1f,0f,owner="b")), profile(-1f,0f)))
     }
+    @Test fun ownerCanRetainSixteenDistinctViews() {
+        val samples = List(17) { n -> profile(*FloatArray(17) { if (it == n) 1f else 0f }) }
+        val kept = samples.fold(emptyList<VoiceProfile>()) { acc, p -> retainedProfiles(acc,p,16) }; assertEquals(16,kept.size)
+    }
     @Test fun capMergesTheClosestPairInsteadOfEvictingOldest() {
         val rows = (0..7).map { j -> profile(*FloatArray(8) { if (it == j) 1f else 0f }) }
         val ninth = profile(.9f,.435f,0f,0f,0f,0f,0f,0f)
