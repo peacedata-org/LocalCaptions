@@ -198,7 +198,12 @@ internal fun CaptionReader(
             val gray = MaterialTheme.colorScheme.onSurfaceVariant
             val transcript = buildAnnotatedString {
                 state.captions.forEachIndexed { index, caption ->
-                    if (index > 0) append(if (caption.startMs - state.captions[index - 1].endMs >= 4_000) "\n\n" else " ")
+                    if (index > 0) {
+                        val previous = state.captions[index - 1]
+                        val paragraph = org.localcaptions.core.startsReaderParagraph(previous.personKey(), caption.personKey(),
+                            previous.text, previous.isFinal, caption.startMs - previous.endMs)
+                        append(if (paragraph) "\n\n" else " ")
+                    }
                     pushStringAnnotation("caption", caption.id)
                     withStyle(SpanStyle(color = if (caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
                         background = if (!caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
