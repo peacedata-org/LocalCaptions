@@ -70,25 +70,23 @@ class CaptionsUiTest {
         compose.runOnIdle { assertEquals(false, hidden) }
     }
 
-    @Test fun newSelfContactDefaultsToExcludedWithoutRecording() {
-        var saved: Contact? = null
-        var recordCalls = 0
-        compose.setContent { CaptionsApp(AppUiState(), AppActions(onSaveContact = { saved = it }, onStartEnrollment = { recordCalls++ })) }
-        openDrawer()
-        compose.onNodeWithText("Контакты").performScrollTo().performClick()
-        compose.onNodeWithText("+ Добавить контакт").performClick()
-        compose.onNodeWithText("Имя или обозначение").performTextInput("Анна")
-        compose.onNodeWithContentDescription("Мой голос").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Не показывать речь").assertIsOn()
-        compose.onNodeWithText("Сохранить контакт").performClick()
-        compose.runOnIdle {
-            assertEquals("Анна", saved?.name)
-            assertEquals(ContactType.EXCLUDED, saved?.type)
-            assertTrue(saved?.isSelf == true)
-            assertEquals(0, recordCalls)
-        }
+    @Test fun ownerEntryRecordsWithoutHidingByDefault() {
+        var owner: Contact? = null
+        compose.setContent { CaptionsApp(AppUiState(), AppActions(onSaveAndEnroll = { owner = it })) }
+        openDrawer(); compose.onNodeWithText("Контакты").performScrollTo().performClick()
+        compose.onNodeWithText("Мой голос").performClick()
+        compose.runOnIdle { assertTrue(owner?.isSelf == true); assertEquals(ContactType.NORMAL, owner?.type) }
     }
-
+    @Test fun duplicateNameOffersExistingVoiceInsteadOfAnotherContact() {
+        val nina = Contact(name="Нина"); var enrolled: Contact? = null
+        compose.setContent { CaptionsApp(AppUiState(contacts=listOf(nina)), AppActions(onSaveAndEnroll={ enrolled=it })) }
+        openDrawer(); compose.onNodeWithText("Контакты").performScrollTo().performClick()
+        compose.onNodeWithText("+ Добавить контакт").performClick()
+        compose.onNodeWithText("Имя или обозначение").performTextInput(" нина ")
+        compose.onNodeWithText("Сохранить контакт").assertIsNotEnabled()
+        compose.onNodeWithText("Добавить голос к контакту «Нина»").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(nina.id,enrolled?.id) }
+    }
     @Test fun existingContactStartsEnrollmentDirectly() {
         val contact = Contact(name = "Ирина")
         var enrolled: String? = null
