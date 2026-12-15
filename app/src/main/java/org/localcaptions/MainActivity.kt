@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
                 else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
             }
             if (!state.preferencesLoaded) {
-                MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { ModelLoading(null) }
+                MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { ModelLoading() }
                 return@setContent
             }
             if (!state.preferences.onboardingComplete && !(BuildConfig.DEBUG && model.debugInputWav != null)) {
