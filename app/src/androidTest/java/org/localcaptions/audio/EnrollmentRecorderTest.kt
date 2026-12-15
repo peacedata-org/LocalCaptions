@@ -24,7 +24,7 @@ import org.localcaptions.ui.UiEnrollment
 class EnrollmentRecorderTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test fun consentingReferenceVoicePassesVadAndPersistsSeveralProtectedProfiles() = runBlocking {
+    @Test fun consentingReferenceVoicePassesGuidedStepsAndPersistsOneProtectedProfile() = runBlocking {
         withTimeout(120_000) {
             val models = ModelRepository(context).also { it.installBundled() }
             val repository = ContactRepository(context)
@@ -34,11 +34,12 @@ class EnrollmentRecorderTest {
             val errors = CopyOnWriteArrayList<String>()
             recorder.onUpdate = { updates.set(it) }
             recorder.onError = { errors.add(it) }
-            val samples = ReferenceAudio.repeatedSpeech(context, 30)
+            val samples = ReferenceAudio.repeatedSpeech(context, 50)
             try {
                 repository.upsert(contact)
                 recorder.start(contact.id) // The public fixture is explicitly authorized test material.
                 for (offset in samples.indices step 1600) {
+                    if (updates.get()?.recording == false) break
                     recorder.accept(AudioChunk("enrollment-fixture", offset.toLong(), 16000,
                         samples.copyOfRange(offset, minOf(offset + 1600, samples.size))))
                     delay(100) // Exercise a live bounded queue without intentionally overloading it.
@@ -47,11 +48,11 @@ class EnrollmentRecorderTest {
                 val checked = updates.get()
                 assertNotNull(checked)
                 assertFalse(checked.recording)
-                assertTrue("VAD found less than 20 seconds in the official reference", checked.usableSeconds >= 20)
+                assertEquals(org.localcaptions.core.enrollmentPhrases.lastIndex, checked.phraseIndex)
                 assertTrue("Quality gate rejected the official reference: ${checked.qualityMessage}", checked.canSave)
                 assertTrue("Enrollment reported errors", errors.isEmpty())
                 val saved = recorder.save(repository)
-                assertTrue("Expected several independent enrollment windows", saved >= 3)
+                assertEquals(1, saved)
                 val profiles = repository.profiles(contact.id)
                 assertEquals(saved, profiles.size)
                 assertTrue(profiles.all { it.modelId == "campplus" && it.quality.usable })

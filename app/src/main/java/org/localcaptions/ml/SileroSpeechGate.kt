@@ -46,6 +46,7 @@ class SileroSpeechGate(modelFile: File) : AutoCloseable {
                 if (last - first >= 4000) {
                     spans += SpeechSpan(startMs + first * 1000 / 16000, startMs + last * 1000 / 16000)
                 }
+                segment.samples.fill(0f)
                 vad.pop()
             }
         }
@@ -53,7 +54,7 @@ class SileroSpeechGate(modelFile: File) : AutoCloseable {
             for (offset in samples.indices step 512) {
                 val block = FloatArray(512)
                 samples.copyInto(block, 0, offset, minOf(offset + 512, samples.size))
-                vad.acceptWaveform(block)
+                try { vad.acceptWaveform(block) } finally { block.fill(0f) }
                 drain()
             }
             vad.flush()

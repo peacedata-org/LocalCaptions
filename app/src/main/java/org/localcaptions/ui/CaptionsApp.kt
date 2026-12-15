@@ -77,7 +77,6 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         var editVisible by rememberSaveable { mutableStateOf(false) }
         var bindingSpeaker by remember { mutableStateOf<String?>(null) }
         var microphoneVisible by rememberSaveable { mutableStateOf(false) }
-        var enrollmentConsent by remember { mutableStateOf<Contact?>(null) }
         val sessionActive = state.listening || state.paused
         var highlight by rememberSaveable { mutableStateOf(SpeakerMode.FULL) }
         val reading = screen == 0
@@ -122,7 +121,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                     }
                     when (screen) {
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
-                            onEdit = { editingContact = it; editVisible = true }, onEnroll = { enrollmentConsent = it })
+                            onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
                         2 -> SettingsScreen(state, actions, onHistory = { screen = 3 })
                         3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
@@ -135,18 +134,11 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                 actions.onSaveContact(contact)
                 editVisible = false
             }, onClearProfiles = actions.onClearProfiles, onDelete = { actions.onDeleteContact(it); editVisible = false },
-            onEnroll = if (editingContact?.id in state.contacts.map { it.id }) {
-                { contact -> editVisible = false; enrollmentConsent = contact }
-            } else null,
+            onEnroll = { contact -> editVisible = false; actions.onSaveAndEnroll(contact) },
             profileCount = state.profileCounts[editingContact?.id] ?: 0)
 
         if (microphoneVisible) MicrophoneSheet(state, actions) { microphoneVisible = false }
-        enrollmentConsent?.let { contact ->
-            ConsentDialog(contact, onDismiss = { enrollmentConsent = null }, onConfirm = {
-                enrollmentConsent = null
-                actions.onStartEnrollment(contact.id)
-            })
-        }
+
         state.enrollment?.let { EnrollmentDialog(it, state.contacts.firstOrNull { c -> c.id == it.contactId }, actions) }
         LaunchedEffect(reading, state.error) {
             if (reading && state.error != null) {

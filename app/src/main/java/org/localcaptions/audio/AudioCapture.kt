@@ -183,7 +183,7 @@ class AudioCapture(private val context: Context) : Closeable {
                 } catch (_: Exception) {
                     if (running.compareAndSet(true, false)) onInterrupted("Запись прервана. Проверьте микрофон и продолжите разговор.")
                 }
-                finally { running.set(false) }
+                finally { data.fill(0); running.set(false) }
             }, "captions-audio").also { it.start() }
         } catch (e: Exception) { r.release(); releaseCommunication(); throw e }
     }

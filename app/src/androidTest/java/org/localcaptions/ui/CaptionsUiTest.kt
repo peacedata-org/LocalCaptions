@@ -89,25 +89,51 @@ class CaptionsUiTest {
         }
     }
 
-    @Test fun enrollmentRequiresExplicitConsent() {
+    @Test fun existingContactStartsEnrollmentDirectly() {
         val contact = Contact(name = "Ирина")
         var enrolled: String? = null
         compose.setContent { CaptionsApp(AppUiState(contacts = listOf(contact)), AppActions(onStartEnrollment = { enrolled = it })) }
         openDrawer()
         compose.onNodeWithText("Контакты").performScrollTo().performClick()
         compose.onNodeWithText("Записать голос").performScrollTo().performClick()
-        compose.onNodeWithText("Начать запись").assertIsNotEnabled()
-        compose.runOnIdle { assertNull(enrolled) }
-        compose.onNodeWithText("Собеседник согласен на создание и хранение голосового профиля").performScrollTo().performClick()
-        compose.onNodeWithText("Начать запись").assertIsEnabled().performClick()
+        compose.onNodeWithText("Начать запись").assertDoesNotExist()
         compose.runOnIdle { assertEquals(contact.id, enrolled) }
     }
 
-    @Test fun savingLowQualityEnrollmentIsDisabled() {
-        compose.setContent {
-            CaptionsApp(AppUiState(enrollment = UiEnrollment(contactId = "test", usableSeconds = 2, canSave = false)), AppActions())
+    @Test fun newContactCanGoDirectlyFromNameToRecording() {
+        var name: String? = null
+        compose.setContent { CaptionsApp(AppUiState(), AppActions(onSaveAndEnroll = { name = it.name })) }
+        openDrawer(); compose.onNodeWithText("Контакты").performScrollTo().performClick()
+        compose.onNodeWithText("+ Добавить контакт").performClick()
+        compose.onNodeWithText("Записать голос").assertIsNotEnabled()
+        compose.onNodeWithText("Имя или обозначение").performTextInput("Нина")
+        compose.onNodeWithText("Записать голос").performClick()
+        compose.runOnIdle { assertEquals("Нина", name) }
+    }
+
+    @Test fun guidedRecorderRetriesAndAdvancesAtDoubleFontScale() {
+        val phrases = org.localcaptions.core.enrollmentPhrases
+        val contact = Contact(name = "Ирина")
+        class FakeRecorder {
+            var step by mutableStateOf(UiEnrollment(contact.id, recording = true))
+            fun speech() { step = if (step.phraseIndex == phrases.lastIndex)
+                step.copy(recording = false, saved = true, qualityMessage = "Голос запомнен")
+                else step.copy(phraseIndex = step.phraseIndex + 1) }
         }
-        compose.onNodeWithText("Сохранить голосовой профиль").performScrollTo().assertIsNotEnabled()
+        val recorder = FakeRecorder()
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                EnrollmentDialog(recorder.step, contact, AppActions(onRetryPhrase = { recorder.step = recorder.step.copy(retry = false) }))
+            }
+        }
+        compose.runOnIdle { recorder.step = recorder.step.copy(retry = true) }
+        compose.onNodeWithText("Ещё раз").performScrollTo().performClick()
+        compose.onNodeWithText("Ещё раз").assertDoesNotExist()
+        for (phrase in phrases) {
+            compose.onNodeWithText(phrase).performScrollTo().assertIsDisplayed()
+            compose.runOnIdle { recorder.speech() }
+        }
+        compose.onNodeWithText("Голос запомнен").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun aVoiceProbeCannotSaveOrModifyTheProfile() {

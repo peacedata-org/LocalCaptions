@@ -35,7 +35,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var contacts = emptyList<Contact>()
     @Volatile private var profiles = emptyList<VoiceProfile>()
     @Volatile private var enrollment: EnrollmentRecorder? = null
-    private var enrollmentSession: String? = null
+    private var resumeAfterEnrollment = false
     private var probeTarget: String? = null
     private var probeRing = PcmRingBuffer(capacitySeconds = 6)
     private var probeTimer: Job? = null
@@ -98,7 +98,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         capture.onLevel = { level -> update { it.copy(signalLevel = level,
-            enrollment = it.enrollment?.takeIf { e -> e.recording }?.copy(signalLevel = level) ?: it.enrollment) } }
+            enrollment = it.enrollment?.takeIf { e -> e.recording && e.isProbe }?.copy(signalLevel = level) ?: it.enrollment) } }
         capture.onError = { message -> update { it.copy(error = message) } }
         capture.onBluetoothFallback = { preference { it.copy(preferredInputId = capture.builtInId(), preferBuiltInInput = true) } }
         capture.onInterrupted = { message ->
@@ -223,9 +223,14 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
             runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
         } } },
+        onSaveAndEnroll = { contact -> viewModelScope.launch {
+            runCatching { repository.upsert(contact) }
+                .onSuccess { requestMicrophone { startEnrollment(contact.id) } }
+                .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
+        } },
         onStartEnrollment = { id -> requestMicrophone { startEnrollment(id) } },
         onStopEnrollment = ::stopEnrollment,
-        onSaveEnrollment = ::saveEnrollment,
+        onRetryPhrase = { viewModelScope.launch { operations.withLock { enrollment?.retryPhrase() } } },
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
         onBindSpeaker = ::bindSpeaker,
@@ -441,29 +446,40 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         // Engine epoch resets on the next verified route if needed.
     } } }
     private fun startEnrollment(id: String) { viewModelScope.launch { operations.withLock {
-        if (state.value.listening || state.value.paused || state.value.busy) { showError("Завершите разговор перед записью профиля"); return@withLock }
+        if (state.value.busy) return@withLock
         if (state.value.enrollment?.recording == true) { showError("Сначала остановите текущую запись"); return@withLock }
-        if (contacts.none { it.id == id }) { showError("Сначала сохраните контакт"); return@withLock }
         update { it.copy(busy = true, error = null) }
         try {
+            if (state.value.listening) {
+                pauseLocked(null); resumeAfterEnrollment = true
+            }
             enrollment?.close()
-            val recorder = EnrollmentRecorder(models).also { enrollment = it }
+            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker).also { enrollment = it }
             recorder.onUpdate = progressUpdate@{ progress ->
                 if (enrollment !== recorder) return@progressUpdate
                 val wasRecording = state.value.enrollment?.recording == true
                 update { it.copy(enrollment = progress) }
                 if (wasRecording && !progress.recording) viewModelScope.launch {
                     operations.withLock {
-                        if (enrollment === recorder && state.value.enrollment?.recording != true && probeTarget == null)
+                        if (enrollment === recorder && !progress.recording && probeTarget == null) {
                             withContext(Dispatchers.IO) { capture.stop() }
+                            if (progress.canSave) try { recorder.save(repository) }
+                            catch (failure: Exception) {
+                                logFailure("VM.saveEnrollment", failure)
+                                update { it.copy(enrollment = progress.copy(canSave = false, busy = false,
+                                    qualityMessage = "Не удалось сохранить голос. Попробуйте ещё раз.")) }
+                            }
+                        }
                     }
                 }
             }
             recorder.onError = ::showError
             recorder.start(id)
-            val session = "enroll-${java.util.UUID.randomUUID()}".also { enrollmentSession = it }
+            val session = "enroll-${java.util.UUID.randomUUID()}"
             check(screenVisible) { "Откройте экран приложения перед записью профиля" }
-            capture.start(session, validInput(), recorder::accept)
+            capture.start(session, validInput()) { chunk ->
+                try { recorder.accept(chunk) } finally { chunk.pcm.fill(0f) }
+            }
         } catch (failure: Exception) { logFailure("VM.startEnrollment", failure);
             withContext(Dispatchers.IO) { capture.stop() }
             val failed = enrollment
@@ -471,30 +487,21 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { failed?.stop() }.onFailure { logFailure("VM.stopFailedEnrollment", it) }; failed?.close()
             update { it.copy(enrollment = null, signalLevel = 0f) }
             showError("Не удалось начать запись образца. Проверьте микрофон и модели.")
+            resumeConversationIfNeeded()
         }
         update { it.copy(busy = false) }
     } } }
     private fun stopEnrollment() {
         if (probeTarget != null) { finishProbe(); return }
+        val recorder = enrollment ?: return
         viewModelScope.launch { operations.withLock {
+            if (enrollment !== recorder) return@withLock
             withContext(Dispatchers.IO) { capture.stop() }
-            enrollment?.stop()
+            recorder.stop()
         } }
     }
-    private fun saveEnrollment() { viewModelScope.launch { operations.withLock {
-        if (state.value.enrollment?.canSave != true) { showError("Нужно больше качественной речи"); return@withLock }
-        update { it.copy(busy = true) }
-        try {
-            withContext(Dispatchers.IO) { capture.stop() }
-            enrollment?.stop()
-            val count = enrollment?.save(repository) ?: 0
-            check(count > 0)
-            enrollment?.close(); enrollment = null
-            update { it.copy(enrollment = null, status = "Голосовой профиль сохранён · попробуйте новую фразу") }
-        } catch (failure: Exception) { logFailure("VM.saveEnrollment", failure); showError("Образец не сохранён. Запишите больше чистой речи одного человека.") }
-        finally { update { it.copy(busy = false) } }
-    } } }
-    private fun cancelEnrollment() { viewModelScope.launch { operations.withLock { discardEnrollmentLocked() } } }
+
+    private fun cancelEnrollment() { viewModelScope.launch { operations.withLock { if (state.value.enrollment != null) discardEnrollmentLocked() } } }
     private suspend fun discardEnrollmentLocked() {
         probeTimer?.cancel(); probeTimer = null; probeTarget = null
         withContext(Dispatchers.IO) { capture.stop() }
@@ -502,13 +509,17 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         val old = enrollment; enrollment = null
         runCatching { old?.stop() }.onFailure { logFailure("VM.discardEnrollment", it) }; old?.close()
         update { it.copy(enrollment = null, signalLevel = 0f) }
+        resumeConversationIfNeeded()
+    }
+    private fun resumeConversationIfNeeded() {
+        if (resumeAfterEnrollment) { resumeAfterEnrollment = false; if (screenVisible && state.value.paused) start() }
     }
     private fun testVoice(id: String) { viewModelScope.launch { operations.withLock {
         if (state.value.listening || state.value.paused || state.value.busy || state.value.enrollment?.recording == true) {
             showError("Сначала остановите запись или разговор"); return@withLock
         }
         if (profiles.none { it.contactId == id }) {
-            showError("У контакта ещё нет голосового профиля. Запишите образец с согласия собеседника."); return@withLock
+            showError("У контакта ещё нет голосового профиля. Нажмите «Записать голос»."); return@withLock
         }
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
@@ -548,18 +559,19 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val voices = pipeline.rememberSpeaker(speaker, contact)
             repository.saveProfiles(voices, consent = true)
-            update { it.copy(status = "Голосовой профиль сохранён с согласия собеседника") }
+            update { it.copy(status = "Голос запомнен") }
         }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
     } } }
     private fun pause(message: String?) {
         capture.requestStop()
-        viewModelScope.launch { operations.withLock {
-        if (!state.value.listening) return@withLock
+        viewModelScope.launch { operations.withLock { if (state.value.listening) pauseLocked(message) } }
+    }
+    private suspend fun pauseLocked(message: String?) {
         pauseAtMs = android.os.SystemClock.elapsedRealtime()
         withContext(Dispatchers.IO) { capture.stop() }
         update { it.copy(listening = false, paused = true, signalLevel = 0f,
             status = "Разговор на паузе · микрофон освобождён", error = message ?: it.error) }
-    } } }
+    }
     /** Foreground-only capture; a paused conversation remains volatile until ended or process death. */
     fun onForeground() { screenVisible = true }
     fun onBackground() {
