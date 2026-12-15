@@ -179,7 +179,13 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                     if (enrollment.recording) Button(onClick = actions.onStopEnrollment) { Text("Остановить запись") }
                 } else if (enrollment.recording) {
                     Text("Фраза ${enrollment.phraseIndex + 1} из ${enrollmentPhrases.size}")
-                    Text(deliveryHint(enrollment.phraseIndex))
+                    deliveryHint(enrollment.phraseIndex)?.let { hint ->
+                        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large) {
+                            Text("Как сказать: $hint", Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     val done = MaterialTheme.colorScheme.onSurfaceVariant
                     Text(buildAnnotatedString {
                         enrollmentPhrases[enrollment.phraseIndex].split(' ').forEachIndexed { index, word ->

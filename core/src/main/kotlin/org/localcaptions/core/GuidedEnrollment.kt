@@ -15,10 +15,11 @@ val enrollmentPhrases = listOf(
     "Ну что, прогуляемся ещё немного перед сном?",
 )
 
+/** Only phrases read in a different manner get a hint; ordinary ones stay uncluttered. */
 fun deliveryHint(index: Int) = when (index) {
-    6 -> "Скажите чуть тише, но не шёпотом."
-    7 -> "Скажите чуть громче, с радостью."
-    else -> "Прочитайте своим обычным голосом."
+    6 -> "Тише, но не шёпотом"
+    7 -> "Громче, с радостью"
+    else -> null
 }
 
 private val words = Regex("""[\p{L}\p{N}]+""")
