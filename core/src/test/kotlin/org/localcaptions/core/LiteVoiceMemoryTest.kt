@@ -50,6 +50,13 @@ class LiteVoiceMemoryTest {
         assertNull(memory.resolve(compact, { true }) { "new" })
     }
 
+    @Test fun confirmedOrdinaryVoiceWithChangedTimbreKeepsTheOriginalSlot() {
+        resolve(floatArrayOf(1f, 0f), "A")
+        val changed = evidence(floatArrayOf(.54f, .84166f), strict = false).copy(verifiedContact="p")
+        assertNull(memory.resolve(changed.copy(verifiedContact=null), { true }, { "p" }) { "duplicate" })
+        assertEquals("A", memory.resolve(changed, { true }, { "p" }) { "duplicate" })
+    }
+
     @Test fun boundVoiceNeedsStrictEvidenceAndSimilarity() {
         resolve(floatArrayOf(1f, 0f), "A")
         assertNull(memory.resolve(evidence(floatArrayOf(1f, 0f), strict = false), { true }) { "new" })

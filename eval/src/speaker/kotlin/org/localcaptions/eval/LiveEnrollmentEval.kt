@@ -31,18 +31,14 @@ internal fun evaluateLive(dir: File, extract: (FloatArray) -> FloatArray, vad: (
         val pcm = read(file, 5); trials++
         for (open in listOf(false, true)) {
             val known = contacts.filterNot { open && it.id == id }; val window = LiteWindow(); val memory = LiteVoiceMemory()
-            val matchers = mutableMapOf<String, ContactMatcher>(); val bound = mutableMapOf<String,String>(); var next = 0
+            val directory = LiteContacts("campplus", "zh-en-16k-advanced-2023", known, profiles)
+            val slots = mutableMapOf<String, LiteContacts.Slot>(); val bound = mutableMapOf<String,String>(); var next = 0
             val labels = mutableSetOf<String>()
-            // Same PCM and VAD on both passes; cache native inference in the caller if desired.
             for (offset in pcm.indices step 1600) {
                 val chunk = AudioChunk("eval", offset.toLong(), 16000, pcm.copyOfRange(offset, minOf(offset + 1600, pcm.size)))
-                val d = window.accept(chunk, vad, extract) { v, f ->
-                    ContactMatcher(MatchThresholds(ordinaryMargin=.16f, excludedSimilarity=.90f, excludedMargin=.22f,
-                        ordinaryObservations=1, excludedObservations=1, minimumSpeechMs=1000)).identify(v,"campplus","zh-en-16k-advanced-2023",
-                        known,profiles,(1500*f).toLong(),0)?.contactId
-                }
-                fun revoke(track: String?) { bound.remove(track); matchers[track]?.reset() }
-                if (d is LiteWindow.Decision.Reject) { revoke(memory.id); continue }
+                val d = window.accept(chunk, vad, extract, directory::probe)
+                fun revoke(track: String?) { bound.remove(track); slots[track]?.interrupt() }
+                if (d is LiteWindow.Decision.Reject) { val named = memory.id in bound; revoke(memory.id); if (named) memory.deactivate(); continue }
                 if (d !is LiteWindow.Decision.Evidence) continue
                 if (!open) {
                     val query = VoiceProfile(contactId=id,modelId="campplus",modelVersion="zh-en-16k-advanced-2023",embedding=d.vector,quality=ProfileQuality(d.speechMs))
@@ -50,14 +46,11 @@ internal fun evaluateLive(dir: File, extract: (FloatArray) -> FloatArray, vad: (
                     positive += scores.getValue(id); impostor += scores.filterKeys { it != id }.values.max(); if (d.verifiedContact != null) eligible++
                 }
                 val prev = memory.id
-                val track = memory.resolve(d, bound::containsKey, bound::get) { (++next).toString() }
+                val track = memory.resolve(d, bound::containsKey, { slots[it]?.confirmed(chunk.endMs) ?: bound[it] }) { (++next).toString() }
                 if (prev != track) revoke(prev)
                 if (track == null) { memory.deactivate(); continue }
-                val matcher = matchers.getOrPut(track) { ContactMatcher() }
-                val match = d.verifiedContact?.let { matcher.identify(d.vector,"campplus","zh-en-16k-advanced-2023",known,profiles,d.speechMs,chunk.endMs) }
-                if (d.verifiedContact == null) matcher.reset()
-                if (match?.stable == true && match.contactId == d.verifiedContact) { labels += match.contactId; bound[track] = match.contactId }
-                else if (bound.remove(track) != null) memory.deactivate()
+                val label = directory.observe(slots.getOrPut(track) { LiteContacts.Slot() }, d, chunk.endMs)
+                if (label != null) { labels += label; bound[track] = label } else bound.remove(track)
             }
             if (open && labels.isNotEmpty()) openFalse++
             if (!open) { if (id in labels) correct++; if (labels.any { it != id }) wrong++ }

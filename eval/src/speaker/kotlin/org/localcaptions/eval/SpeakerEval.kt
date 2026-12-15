@@ -132,7 +132,7 @@ fun main(args: Array<String>) {
             val asr = GigaAMV4Asr(File(models, "gigaam-v4"))
             asr.start("eval")
             fun lite(chunk: AudioChunk): List<SpeakerActivity> {
-                when (val d = window.accept(chunk, ::fraction, ::embedding) { _, _ -> null }) {
+                when (val d = window.accept(chunk, ::fraction, ::embedding) { _, _, _ -> null }) {
                     is LiteWindow.Decision.Evidence -> {
                         val id = memory.resolve(d, { false }) { (++next).toString() }
                         d.vector.fill(0f)

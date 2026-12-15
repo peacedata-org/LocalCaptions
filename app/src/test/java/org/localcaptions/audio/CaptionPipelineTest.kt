@@ -33,6 +33,23 @@ class CaptionPipelineTest {
     }
     @After fun close() { pipeline.close() }
 
+    @Test fun ordinaryPromotionRelabelsEarlierFinalCaptionsOnThisSlotOnly() {
+        val owner = Contact.self(); updateContacts(listOf(owner))
+        activity().add(SpeakerActivity("a",0,4000)); activity().add(SpeakerActivity("b",4000,6000))
+        call("recordLiteVoiceEvidence", "a", SpeechSpan(0,4000)); call("recordLiteVoiceEvidence", "b", SpeechSpan(4000,6000))
+        accept(AsrResult("old",0,2000,"Одна",isFinal=true)); accept(AsrResult("other",4000,6000,"Другая",isFinal=true))
+        call("confirmLite", "a", owner.id, SpeechSpan(2000,4000)); call("realign")
+        val lines = pipeline.visibleCaptions(); assertEquals(owner.id, lines.first().contactId)
+        assertFalse(lines.first().uncertain); assertNull(lines.last().contactId)
+    }
+
+    @Test fun matchLogHasOnlyDecisionMetricsAndAProcessLocalIdHash() {
+        val d = MatchDecision("candidate", "private-contact-id", .72f, .35f, .60f, 1600)
+        val line = MatchLog.line("LITE", d)
+        assertTrue(line.matches(Regex("mode=LITE decision=candidate best=[0-9a-f]{12} score=0.72 runner=0.35 threshold=0.6 speechMs=1600")))
+        assertEquals(line, MatchLog.line("LITE", d))
+    }
+
     @Test fun delayedOverlapRestoresHiddenTextWithoutChangingConfirmedAuthor() {
         val excluded = Contact(name = "Мой голос", type = ContactType.EXCLUDED)
         updateContacts(listOf(excluded))

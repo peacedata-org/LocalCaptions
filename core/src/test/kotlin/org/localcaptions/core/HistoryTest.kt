@@ -7,7 +7,7 @@ class HistoryTest {
     @Test fun ordinaryLiteSeedSurvivesHistoryHandoffAndLongestCleanWins() {
         val window = LiteWindow()
         fun feed(i: Int) = window.accept(AudioChunk("session", i * 1600L, 16000, FloatArray(1600) { .04f }),
-            { .68f }, { floatArrayOf(1f, 0f) }, { _, _ -> null })
+            { .68f }, { floatArrayOf(1f, 0f) }, { _, _, _ -> null })
         val seed = (0..19).map(::feed).last() as LiteWindow.Decision.Evidence
         val registry = SpeakerIdRegistry("session").apply { newEpoch() }
         val id = checkNotNull(LiteVoiceMemory().resolve(seed, { false }) { registry.resolve("lite:1") })

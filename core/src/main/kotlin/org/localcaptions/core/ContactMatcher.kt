@@ -22,6 +22,8 @@ data class MatchThresholds(
 
 data class ContactMatch(val contactId: String, val cosineSimilarity: Float, val margin: Float, val stable: Boolean)
 
+class MatchDecision(val outcome: String, val bestId: String?, val score: Float?, val runnerUp: Float?, val threshold: Float, val speechMs: Long)
+
 /** One matcher per session speaker. Uncertain observations reset stability and never hide speech. */
 class ContactMatcher(private val thresholds: MatchThresholds = MatchThresholds()) {
     private var candidate: String? = null
@@ -41,9 +43,14 @@ class ContactMatcher(private val thresholds: MatchThresholds = MatchThresholds()
         overlap: Boolean = false,
         automaticRecognition: Boolean = true,
         hideExcluded: Boolean = true,
+        trace: ((MatchDecision) -> Unit)? = null,
     ): ContactMatch? {
-        if (overlap || cleanSpeechMs < thresholds.minimumSpeechMs) { reset(); return null }
-        val query = runCatching { normalizeEmbedding(embedding) }.getOrNull() ?: run { reset(); return null }
+        fun unavailable(reason: String): ContactMatch? {
+            trace?.invoke(MatchDecision(reason, null, null, null, thresholds.ordinarySimilarity, cleanSpeechMs))
+            reset(); return null
+        }
+        if (overlap || cleanSpeechMs < thresholds.minimumSpeechMs) return unavailable("insufficient")
+        val query = runCatching { normalizeEmbedding(embedding) }.getOrNull() ?: return unavailable("invalid")
         val contactsById = contacts.associateBy { it.id }
         // All compatible contacts compete, even when naming normal contacts is disabled.
         val scores = profiles.asSequence().filter {
@@ -54,17 +61,17 @@ class ContactMatcher(private val thresholds: MatchThresholds = MatchThresholds()
             if (stored.size != query.size) null
             else profile.contactId to query.indices.sumOf { (query[it] * stored[it]).toDouble() }.toFloat().coerceIn(-1f, 1f)
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.max() }.entries.sortedByDescending { it.value }
-        val best = scores.firstOrNull() ?: run { reset(); return null }
+        val best = scores.firstOrNull() ?: return unavailable("no-profile")
         val contact = contactsById.getValue(best.key)
-        if ((contact.type == ContactType.NORMAL && !automaticRecognition) ||
-            (contact.type == ContactType.EXCLUDED && !automaticRecognition && !hideExcluded)) { reset(); return null }
         val excluded = contact.type == ContactType.EXCLUDED
         val continuing = !excluded && candidate == best.key && count >= thresholds.ordinaryObservations &&
             lastTime?.let { observationMs - it in 0..thresholds.maximumGapMs } == true
         val similarity = if (excluded) thresholds.excludedSimilarity else thresholds.ordinarySimilarity - if (continuing) .05f else 0f
         val minimumMargin = if (excluded) thresholds.excludedMargin else thresholds.ordinaryMargin
         val margin = best.value - (scores.getOrNull(1)?.value ?: -1f)
-        if (best.value < similarity || margin < minimumMargin) { reset(); return null }
+        fun report(reason: String) { trace?.invoke(MatchDecision(reason, best.key, best.value, scores.getOrNull(1)?.value, similarity, cleanSpeechMs)) }
+        if (!automaticRecognition && (!excluded || !hideExcluded)) { report("disabled"); reset(); return null }
+        if (best.value < similarity || margin < minimumMargin) { report("reject"); reset(); return null }
         val previousTime = lastTime
         if (best.key != candidate || previousTime == null || observationMs < previousTime ||
             observationMs - previousTime > thresholds.maximumGapMs) {
@@ -72,7 +79,8 @@ class ContactMatcher(private val thresholds: MatchThresholds = MatchThresholds()
         } else if (observationMs - previousTime >= thresholds.minimumObservationSeparationMs) {
             count++; lastTime = observationMs
         }
-        return ContactMatch(best.key, best.value, margin,
-            count >= if (excluded) thresholds.excludedObservations else thresholds.ordinaryObservations)
+        val stable = count >= if (excluded) thresholds.excludedObservations else thresholds.ordinaryObservations
+        report(if (continuing) "hold" else if (stable) "confirm" else "candidate")
+        return ContactMatch(best.key, best.value, margin, stable)
     }
 }

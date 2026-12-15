@@ -42,6 +42,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     private val audioLock = Any()
     private val recentAudio = ArrayDeque<AudioChunk>()
     private val matchers = mutableMapOf<String, ContactMatcher>()
+    private val liteSlots = mutableMapOf<String, LiteContacts.Slot>()
     private val liteWindow = LiteWindow()
     private val liteMemory = LiteVoiceMemory()
     private var lastLiteEvidenceMs = 0L
@@ -86,10 +87,12 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
     var onModeChanged: (SpeakerMode) -> Unit = {}
     var onFullRealtime: (Boolean) -> Unit = {}
     suspend fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) = withContext(speakerWorker) {
-        // Profile rows are immutable. Re-reading the same transaction must not restart confirmation.
-        if (contacts != value || profiles.map { it.id } != vectors.map { it.id }) {
-            matchers.keys.forEach(store::revokeAutomatic)
-            matchers.clear(); lastFullEmbedding.clear(); liteWindow.clear()
+        // Re-reading the same transaction must not restart confirmation. A history sample can
+        // retain its row id when moved to another contact.
+        if (contacts != value || profiles.size != vectors.size || profiles.indices.any { i ->
+                profiles[i].id != vectors[i].id || profiles[i].contactId != vectors[i].contactId }) {
+            (matchers.keys + liteSlots.keys).forEach(store::revokeAutomatic)
+            matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); liteWindow.clear()
             contacts = value; profiles = vectors
             onChanged()
         }
@@ -257,7 +260,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         registry.newEpoch()
         liteWindow.clear(); liteMemory.clear()
         lastLiteEvidenceMs = 0; expectedSpeakerSample = null
-        matchers.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
+        matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         try { full?.start(sessionId, latestMs) }
         catch (failure: Exception) {
             logFailure("Pipeline.resetEpoch", failure)
@@ -274,7 +277,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         currentMode = SpeakerMode.TEXT_ONLY
         liteWindow.clear(); liteMemory.clear()
         lastLiteEvidenceMs = 0
-        expectedSpeakerSample = null; matchers.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
+        expectedSpeakerSample = null; matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         registry.newEpoch()
         try {
             if (mode != SpeakerMode.TEXT_ONLY) {
@@ -303,7 +306,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val expected = expectedSpeakerSample
         if (expected != null && expected != chunk.startSample) {
             // Never compare engine-local slots across missing audio.
-            registry.newEpoch(); liteWindow.clear(); liteMemory.clear(); matchers.clear()
+            registry.newEpoch(); liteWindow.clear(); liteMemory.clear(); matchers.clear(); liteSlots.clear()
             lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
                 full?.start(sessionId, chunk.startMs)
         }
@@ -353,27 +356,21 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         } finally { pcm.fill(0f) }
     }
     private fun processLite(chunk: AudioChunk) {
-        val engine = embedding
-        val decision = liteWindow.accept(chunk, ::measuredVad, ::measuredEmbedding) { vector, fraction ->
-            val strict = MatchThresholds(ordinarySimilarity = .60f, ordinaryMargin = .16f,
-                excludedSimilarity = .90f, excludedMargin = .22f,
-                ordinaryObservations = 1, excludedObservations = 1, minimumSpeechMs = 1000)
-            engine?.let { ContactMatcher(strict).identify(vector, it.modelId, it.modelVersion,
-                contacts, profiles, (1500 * fraction).toLong(), 0,
-                automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)?.contactId }
+        if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
+            liteMemory.id?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
+            liteMemory.deactivate()
         }
+        val engine = embedding ?: return
+        val directory = LiteContacts(engine.modelId, engine.modelVersion, contacts, profiles,
+            preferences.automaticRecognition, preferences.hideExcluded, MatchLog.lite)
+        val decision = liteWindow.accept(chunk, ::measuredVad, ::measuredEmbedding, directory::probe)
         when (decision) {
-            LiteWindow.Decision.Wait -> {
-                if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
-                    liteMemory.id?.let { store.revokeAutomatic(it); matchers[it]?.reset() }
-                    liteMemory.deactivate()
-                }
-                return
-            }
+            LiteWindow.Decision.Wait -> return
             LiteWindow.Decision.Reject -> {
+                MatchLog.slot(liteWindow.rejection ?: "reject", null, liteMemory.id)
                 liteMemory.id?.let { id ->
                     val automatic = store.binding(id)?.source == BindingSource.AUTOMATIC
-                    store.revokeAutomatic(id); matchers[id]?.reset()
+                    store.revokeAutomatic(id); liteSlots[id]?.interrupt()
                     if (automatic) liteMemory.deactivate()
                 }
                 realign(); return
@@ -383,48 +380,52 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val vector = decision.vector
         val previous = liteMemory.id
         val id = liteMemory.resolve(decision, { store.binding(it) != null }, confirmedContact = { track ->
-            val bound = store.binding(track)?.takeIf { it.source == BindingSource.AUTOMATIC }?.contactId
-            contacts.firstOrNull { it.id == bound && it.type == ContactType.NORMAL }?.id
+            val bound = store.binding(track)
+            if (bound?.source == BindingSource.MANUAL) null else liteSlots[track]?.confirmed(chunk.endMs)
+                ?: contacts.firstOrNull { it.id == bound?.contactId && it.type == ContactType.NORMAL }?.id
         }) {
-            val sample = VoiceProfile(contactId = "lite", modelId = engine!!.modelId, modelVersion = engine.modelVersion,
+            val sample = VoiceProfile(contactId = "lite", modelId = engine.modelId, modelVersion = engine.modelVersion,
                 embedding = vector, quality = ProfileQuality(decision.speechMs))
             checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
         }
         if (id == null) {
+            MatchLog.slot(liteMemory.rejection ?: "unresolved", decision.speechMs, previous)
             vector.fill(0f)
-            previous?.let { store.revokeAutomatic(it); matchers[it]?.reset() }
+            previous?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
             liteMemory.deactivate(); realign(); return
         }
         if (previous != null && previous != id) {
-            store.revokeAutomatic(previous); matchers[previous]?.reset()
+            store.revokeAutomatic(previous); liteSlots[previous]?.interrupt()
         }
-        val matcher = matchers.getOrPut(id) { ContactMatcher() }
-        val match = if (decision.verifiedContact != null) matcher.identify(vector,
-            engine!!.modelId, engine.modelVersion, contacts, profiles, decision.speechMs, chunk.endMs,
-            automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)
-        else { matcher.reset(); null }
-        val previousBinding = store.binding(id)
-        val reliableMatch = match?.stable == true && match.contactId == decision.verifiedContact
-        if (!reliableMatch) {
-            store.revokeAutomatic(id)
-            if (previousBinding?.source == BindingSource.AUTOMATIC) {
-                vector.fill(0f); liteMemory.deactivate(); realign(); return
-            }
-        }
-        if (preferences.saveSummaries && engine != null) historySamples.offerLite(id, decision, engine.modelId, engine.modelVersion)
+        val slot = liteSlots.getOrPut(id) { LiteContacts.Slot() }
+        val prior = slot.confirmed(chunk.endMs)
+        val contact = directory.observe(slot, decision, chunk.endMs)
+        if (contact == null) store.revokeAutomatic(id)
+        MatchLog.slot(if (contact == null) "abstain" else if (contact == prior) "hold" else "bind", decision.speechMs, id, contact)
+        if (preferences.saveSummaries) historySamples.offerLite(id, decision, engine.modelId, engine.modelVersion)
         vector.fill(0f)
         lastLiteEvidenceMs = chunk.endMs
         val span = decision.span
         recordLiteVoiceEvidence(id, span)
         synchronized(lock) { activities.add(SpeakerActivity(id, span.startMs, span.endMs)); trimActivities(chunk.endMs) }
-        if (match?.stable == true && match.contactId == decision.verifiedContact) {
-            recordLiteAutoEvidence(id, match.contactId, span)
-            store.bindAutomatic(id, match.contactId)
-        }
+        if (contact != null) confirmLite(id, contact, span)
         realign()
     }
 
 
+
+    private fun confirmLite(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
+        if (store.binding(id)?.source == BindingSource.MANUAL) return@synchronized
+        // Only ordinary contacts may label prior anonymous speech on promotion. Never retro-hide text.
+        val promote = contacts.any { it.id == contact && it.type == ContactType.NORMAL } && liteAutoEvidence[id].isNullOrEmpty()
+        if (promote) {
+            liteVoiceEvidence[id].orEmpty().forEach { recordLiteAutoEvidence(id, contact, it) }
+            MatchLog.slot("promote", span.endMs - span.startMs, id, contact)
+        }
+        recordLiteAutoEvidence(id, contact, span)
+        store.bindAutomatic(id, contact, includePast = promote)
+        Unit
+    }
 
     private fun recordLiteVoiceEvidence(id: String, span: SpeechSpan) = synchronized(lock) {
         val spans = liteVoiceEvidence.getOrPut(id) { mutableListOf() }
@@ -529,7 +530,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
-                    automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded)
+                    automaticRecognition = preferences.automaticRecognition, hideExcluded = preferences.hideExcluded, trace = MatchLog.full)
             } finally { vector.fill(0f) }
             if (match?.stable == true) {
                 val old = store.binding(id)
