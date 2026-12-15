@@ -31,12 +31,10 @@ class CaptionsUiTest {
     @Test fun modelPreparationGivesWayToReaderWhenCaptureIsReady() {
         var state by mutableStateOf(AppUiState(loading = org.localcaptions.audio.LoadStage.SPEECH))
         compose.setContent { CaptionsApp(state, AppActions()) }
-        compose.onNodeWithText("Готовим распознавание речи…").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Пара слов, загрузка").assertIsDisplayed()
         compose.onNodeWithTag("reader-menu").assertDoesNotExist()
-        compose.runOnIdle { state = state.copy(loading = org.localcaptions.audio.LoadStage.VOICES) }
-        compose.onNodeWithText("Готовим различение голосов…").assertIsDisplayed()
         compose.runOnIdle { state = state.copy(loading = null, listening = true) }
-        compose.onNodeWithText("Готовим различение голосов…").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Пара слов, загрузка").assertDoesNotExist()
         compose.onNodeWithTag("reader-menu").assertIsDisplayed()
     }
 
