@@ -378,6 +378,12 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
             is LiteWindow.Decision.Evidence -> Unit
         }
         val vector = decision.vector
+        // A debug-only observation: explain high scores vetoed before naming, without updating any slot.
+        if (decision.verifiedContact == null) MatchLog.veto?.let { trace ->
+            ContactMatcher().identify(vector, engine.modelId, engine.modelVersion, contacts, profiles,
+                decision.speechMs, chunk.endMs, automaticRecognition = preferences.automaticRecognition,
+                hideExcluded = preferences.hideExcluded, trace = trace)
+        }
         val previous = liteMemory.id
         val id = liteMemory.resolve(decision, { store.binding(it) != null }, confirmedContact = { track ->
             val bound = store.binding(track)
@@ -400,7 +406,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         val slot = liteSlots.getOrPut(id) { LiteContacts.Slot() }
         val prior = slot.confirmed(chunk.endMs)
         val contact = directory.observe(slot, decision, chunk.endMs)
-        if (contact == null) store.revokeAutomatic(id)
+        if (contact == null || store.binding(id)?.contactId != contact) store.revokeAutomatic(id)
         MatchLog.slot(if (contact == null) "abstain" else if (contact == prior) "hold" else "bind", decision.speechMs, id, contact)
         if (preferences.saveSummaries) historySamples.offerLite(id, decision, engine.modelId, engine.modelVersion)
         vector.fill(0f)

@@ -22,6 +22,15 @@ class LiteContactsTest {
         assertNull(feed(directory(owner.copy(type=ContactType.EXCLUDED))).verifiedContact)
     }
 
+    @Test fun competingContactMustWinTwiceToChangeAConfirmedOrdinarySlot() {
+        val other = Contact(id="b", name="Друг"); val p = VoiceProfile(contactId=other.id,modelId="cam",modelVersion="1",
+            embedding=floatArrayOf(0f,1f), quality=ProfileQuality(2000))
+        val d = LiteContacts("cam","1",listOf(owner,other),listOf(profile,p)); val slot = LiteContacts.Slot()
+        assertEquals(owner.id,d.observe(slot,evidence(1f,owner.id),2000))
+        assertNull(d.observe(slot,evidence(0f,other.id),2400)); assertEquals(owner.id,slot.confirmed(2400))
+        assertEquals(other.id,d.observe(slot,evidence(0f,other.id),2800))
+    }
+
     @Test fun ordinarySlotCanHoldAtPoint55AfterOneMissButNotAfterTwoContraryWindowsOrGap() {
         val d = directory(); val slot = LiteContacts.Slot()
         fun observe(t: Long, score: Float, named: String? = null) = d.observe(slot, evidence(score, named), t)

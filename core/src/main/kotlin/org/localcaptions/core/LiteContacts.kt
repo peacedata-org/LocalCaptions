@@ -37,6 +37,7 @@ class LiteContacts(private val model: String, private val version: String, priva
         val match = if (e.verifiedContact != null) identify(if (paired) ContactMatcher(pairedThresholds) else slot.entering, e.vector, e.speechMs, now)
             else { slot.entering.reset(); null }
         if (match?.stable != true || match.contactId != e.verifiedContact) return null
+        if (prior != null && prior != match.contactId && slot.contact == prior) return null
         slot.contact = match.contactId.takeIf(::ordinary); slot.last = now; slot.misses = 0
         return match.contactId
     }

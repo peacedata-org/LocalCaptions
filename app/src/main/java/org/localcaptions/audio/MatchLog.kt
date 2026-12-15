@@ -14,6 +14,7 @@ internal object MatchLog {
     }
     val lite = sink("LITE")
     val full = sink("FULL")
+    val veto: ((MatchDecision) -> Unit)? = if (!BuildConfig.DEBUG) null else { d -> Log.d("PS-Match", "gate=veto " + line("LITE", d)) }
     private fun hash(id: String?) = id?.let { MessageDigest.getInstance("SHA-256").digest((salt + it).toByteArray())
         .take(6).joinToString("") { byte -> "%02x".format(byte) } } ?: "-"
     internal fun line(mode: String, d: MatchDecision): String {
