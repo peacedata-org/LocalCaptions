@@ -203,7 +203,7 @@ internal fun CaptionReader(
                     pop()
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomStart) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
             ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(14.dp).testTag("reader-transcript")
                 .semantics { customActions = accessibilityActions },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),

@@ -7,8 +7,11 @@ internal fun readerBand(width: Int, menuWidth: Int, left: Int, right: Int): Read
     val a = left.coerceIn(0, width)
     val b = right.coerceIn(a, width)
     if (a == b) return ReaderBand(0, menuWidth, width)
-    if (a < menuWidth) return if (width - b >= menuWidth) ReaderBand(b, b + menuWidth, width) else null
+    if (a < menuWidth) return if (width - b >= 2 * menuWidth) ReaderBand(b, b + menuWidth, width) else null
     // Prefer the right of a central hole; by a right-hand camera use the space after the menu instead.
-    return if (width - b >= menuWidth || width - b > a - menuWidth) ReaderBand(0, b, width)
-        else ReaderBand(0, menuWidth, a)
+    return when {
+        width - b >= menuWidth -> ReaderBand(0, b, width)
+        a >= 2 * menuWidth -> ReaderBand(0, menuWidth, a)
+        else -> null
+    }
 }
