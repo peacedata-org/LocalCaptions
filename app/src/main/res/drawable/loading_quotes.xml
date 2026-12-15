@@ -1,0 +1,15 @@
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt" android:drawable="@drawable/launcher_quotes">
+    <target android:name="left">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="0" android:valueTo="2"
+                android:valueType="floatType" android:duration="480" android:repeatMode="reverse" android:repeatCount="infinite" />
+        </aapt:attr>
+    </target>
+    <target android:name="right">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="0" android:valueTo="-2"
+                android:valueType="floatType" android:duration="480" android:repeatMode="reverse" android:repeatCount="infinite" />
+        </aapt:attr>
+    </target>
+</animated-vector>

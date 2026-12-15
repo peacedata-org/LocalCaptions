@@ -59,6 +59,7 @@ data class UiEnrollment(
 
 data class AppUiState(
     val preferencesLoaded: Boolean = false,
+    val loading: org.localcaptions.audio.LoadStage? = null,
     val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
     val preferences: AppPreferences = AppPreferences(),
     val listening: Boolean = false,

@@ -94,7 +94,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         onChanged()
     }
 
-    suspend fun start(mode: SpeakerMode): String {
+    suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}): String {
         stop()
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
@@ -109,6 +109,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
         }
         dropped = 0; asrComputeNs = 0; speakerComputeNs = 0; latestMs = 0; asrEndMs = 0; capturedSamples = 0
         nemotronNs = 0; embeddingNs = 0; vadNs = 0
+        onLoading(LoadStage.SPEECH)
         withContext(asrWorker) {
             asr = when (preferences.asrModel) {
                 "t-one" -> TOneAsr(models.directory("tone"))
@@ -116,6 +117,7 @@ class CaptionPipeline(private val models: ModelRepository, private val fullIdent
                 else -> error("Неизвестная модель распознавания")
             }.also { it.start(sessionId) }
         }
+        if (mode != SpeakerMode.TEXT_ONLY) onLoading(LoadStage.VOICES)
         try { withContext(speakerWorker) { configureSpeaker(mode) } }
         catch (e: Exception) { withContext(asrWorker) { asr?.close(); asr = null }; throw e }
         active = true

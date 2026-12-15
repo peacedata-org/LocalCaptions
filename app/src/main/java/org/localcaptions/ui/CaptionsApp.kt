@@ -1,5 +1,9 @@
 package org.localcaptions.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -94,13 +98,18 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            if (reading) CaptionReader(state, actions,
-                speaker = bindingSpeaker,
-                onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
-                onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
-                onHistory = { bindingSpeaker = null; screen = 3 },
-                onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark, highlight = highlight, onHighlight = { highlight = it })
-            else Scaffold(
+            if (reading) AnimatedContent(
+                targetState = state.loading, contentKey = { it == null },
+                transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "reader ready",
+            ) { loading ->
+                if (loading != null) ModelLoading(loading)
+                else CaptionReader(state, actions,
+                    speaker = bindingSpeaker,
+                    onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
+                    onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
+                    onHistory = { bindingSpeaker = null; screen = 3 },
+                    onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark, highlight = highlight, onHighlight = { highlight = it })
+            } else Scaffold(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
                     if (screen != 3) Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {

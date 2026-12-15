@@ -42,6 +42,7 @@ android {
     testOptions { unitTests.isIncludeAndroidResources = true; animationsDisabled = true }
 }
 dependencies {
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation(project(":core"))
     implementation(project(":asr"))
     implementation(files("../third_party/sherpa/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))

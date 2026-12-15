@@ -14,6 +14,7 @@ import org.localcaptions.core.*
 import org.localcaptions.data.*
 import org.localcaptions.ml.*
 import org.localcaptions.ui.*
+import org.localcaptions.audio.LoadStage
 
 class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = ContactRepository(app)
@@ -29,7 +30,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     var debugInputWav: String? = null
     private val pipeline = CaptionPipeline(models)
     private val operations = Mutex()
-    private val mutable = MutableStateFlow(AppUiState(busy = true, status = "Подготовка локальных моделей…"))
+    private val mutable = MutableStateFlow(AppUiState(busy = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
     val state: StateFlow<AppUiState> = mutable.asStateFlow()
     @Volatile private var contacts = emptyList<Contact>()
     @Volatile private var profiles = emptyList<VoiceProfile>()
@@ -164,11 +165,11 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }.onFailure { logFailure("VM.installBundled", it); update { it.copy(error = "Не удалось подготовить модели. Проверьте свободное место и переустановите пакет моделей.") } }
             refreshModels()
             refreshInputs()
-            update { it.copy(busy = false, status = "Готово к разговору · всё на телефоне") }
+            update { it.copy(busy = false, loading = if (it.error == null) LoadStage.STARTING else null, status = "Готово к разговору · всё на телефоне") }
         }
     }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
-    fun showError(message: String) = update { it.copy(error = message) }
+    fun showError(message: String) = update { it.copy(error = message, loading = it.loading?.takeUnless { stage -> stage == LoadStage.STARTING }) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
         onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },
@@ -307,7 +308,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 summaryBuffer.clear()
                 conversationStartedAt = null
                 realtimeModelKey = key
-                session = pipeline.start(mode)
+                session = pipeline.start(mode) { stage -> update { it.copy(loading = stage) } }
                 update { it.copy(activeMode = pipeline.effectiveMode) }
                 activeSession = session
                 lastCapturedSample = 0
@@ -327,14 +328,14 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 summaryBuffer.begin(summaryPreferenceEnabled)
                 recordSummaryCaptions()
             }
-            update { it.copy(listening = true, paused = false, busy = false, startedAt = conversationStartedAt, status = "Идёт разговор") }
+            update { it.copy(listening = true, paused = false, busy = false, loading = null, startedAt = conversationStartedAt, status = "Идёт разговор") }
         } catch (failure: Exception) { logFailure("VM.start", failure);
             withContext(Dispatchers.IO) { capture.stop() }
             if (!state.value.paused) {
                 summaryBuffer.clear(); conversationStartedAt = null
                 pipeline.stop(); activeSession = null
             }
-            update { it.copy(listening = false, busy = false, status = "Не удалось начать разговор",
+            update { it.copy(listening = false, busy = false, loading = null, status = "Не удалось начать разговор",
                 error = "Не удалось запустить выбранный режим. Проверьте микрофон; для FULL попробуйте LITE или «Только текст».") }
         }
     } } }

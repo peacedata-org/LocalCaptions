@@ -28,6 +28,18 @@ import java.time.Instant
 class CaptionsUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun modelPreparationGivesWayToReaderWhenCaptureIsReady() {
+        var state by mutableStateOf(AppUiState(loading = org.localcaptions.audio.LoadStage.SPEECH))
+        compose.setContent { CaptionsApp(state, AppActions()) }
+        compose.onNodeWithText("Готовим распознавание речи…").assertIsDisplayed()
+        compose.onNodeWithTag("reader-menu").assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(loading = org.localcaptions.audio.LoadStage.VOICES) }
+        compose.onNodeWithText("Готовим различение голосов…").assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(loading = null, listening = true) }
+        compose.onNodeWithText("Готовим различение голосов…").assertDoesNotExist()
+        compose.onNodeWithTag("reader-menu").assertIsDisplayed()
+    }
+
     @Test fun largestTextAtDoubleSystemScaleRemainsScrollableAcrossThemes() {
         var state by mutableStateOf(AppUiState(listening = true, preferences = AppPreferences(textSizeSp = 42, theme = ThemeMode.LIGHT),
             captions = listOf(UiCaption(id = "one", speakerId = "speaker-one", text = "Встречаемся сегодня после обеда."))))
