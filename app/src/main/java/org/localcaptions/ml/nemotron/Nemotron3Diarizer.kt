@@ -116,6 +116,8 @@ class Nemotron3Diarizer(
   private val firstChunkSamples = (config.melFramesPerChunk - 1) * MelFrontend.HOP + MelFrontend.WIN_LENGTH / 2
   private val chunkSamples = config.melFramesPerChunk * MelFrontend.HOP + MelFrontend.WIN_LENGTH
 
+  fun clearSignal() = mel.clearSignal()
+
   /** Appends audio and runs every chunk it completes. */
   fun push(samples: FloatArray, offset: Int = 0, count: Int = samples.size - offset): List<Step> {
     check(!finished) { "stream finished" }

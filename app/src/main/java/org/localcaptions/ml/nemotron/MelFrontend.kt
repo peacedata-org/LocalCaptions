@@ -92,7 +92,9 @@ class MelFrontend(private val melFilters: FloatArray, hann: FloatArray) {
   fun append(x: FloatArray, offset: Int = 0, count: Int = x.size - offset) {
     check(!closed) { "stream closed" }
     val retained = numSamples - sampleBase
-    if (retained + count > y.size) y = y.copyOf(maxOf(y.size * 2, retained + count))
+    if (retained + count > y.size) {
+      val old = y; y = old.copyOf(maxOf(old.size * 2, retained + count)); old.fill(0f)
+    }
     for (j in 0 until count) {
       val xi = x[offset + j]
       y[numSamples - sampleBase + j] = if (numSamples + j == 0) xi else xi - PREEMPHASIS * lastX
@@ -100,6 +102,9 @@ class MelFrontend(private val melFilters: FloatArray, hann: FloatArray) {
     }
     numSamples += count
   }
+
+  /** Release signal history when this stream will no longer be read. */
+  fun clearSignal() { y.fill(0f); lastX = 0f; buf.fill(0f); tmp.fill(0f); power.fill(0f); cache.fill(0f) }
 
   /** Marks the end of the stream. */
   fun close() {

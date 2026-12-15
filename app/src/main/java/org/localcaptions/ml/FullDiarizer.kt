@@ -71,6 +71,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
         expectedSample = null
         epoch++
         finished = false
+        diarizer?.clearSignal()
         diarizer = Nemotron3Diarizer(engine, MelFrontend(
             floats("frontend_mel128_257.bin"), floats("hann400.bin")), floats("silence_embeds.bin"))
     }
@@ -113,7 +114,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
     override fun close() {
         if (closed) return
         closed = true
-        diarizer = null
+        diarizer?.clearSignal(); diarizer = null
         try { engine.close() } finally { environment.close() }
     }
 }
