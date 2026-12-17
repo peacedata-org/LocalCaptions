@@ -3,6 +3,10 @@ package org.localcaptions.core
 import kotlin.math.max
 import kotlin.math.min
 
+internal fun AsrResult.validWordTimes() = words.isNotEmpty() && words.all {
+    it.startMs >= startMs && it.endMs <= endMs && it.endMs > it.startMs
+} && words.zipWithNext().all { (a, b) -> a.endMs <= b.startMs }
+
 /** Time matching only. Segment-only ASR is never arbitrarily split into guessed words. */
 class CaptionAligner(private val minimumCoverage: Float = .75f) {
     // Anonymous reader colour tolerates gaps; the app separately requires full evidence
@@ -21,9 +25,7 @@ class CaptionAligner(private val minimumCoverage: Float = .75f) {
         val pause = whole.speaker != null && result.words.zipWithNext().any { (a, b) -> b.startMs - a.endMs >= 800 }
         val emission = result.isFinal && result.emissionWordTimings && (conflict || pause) &&
             result.words.joinToString(" ") { it.text } == result.text
-        val timed = (result.exactWordTimings || emission) && result.words.isNotEmpty() && result.words.all {
-            it.startMs >= result.startMs && it.endMs <= result.endMs && it.endMs > it.startMs
-        } && result.words.zipWithNext().all { (a, b) -> a.endMs <= b.startMs }
+        val timed = (result.exactWordTimings || emission) && result.validWordTimes()
         if (!timed) {
             val a = whole
             return listOf(Caption(result.segmentId, result.startMs, result.endMs, result.text,

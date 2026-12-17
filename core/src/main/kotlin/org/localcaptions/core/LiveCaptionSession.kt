@@ -137,12 +137,47 @@ open class LiveCaptionSession(
         val id = caption.speakerId ?: return caption
         val voice = liteVoiceEvidence[id] ?: return caption
         val binding = store.binding(id)
-        val contact = binding?.contactId ?: caption.contactId
-        val automatic = binding?.source != BindingSource.MANUAL && contact != null
-        val voiceCovered = coveredBy(voice, caption.startMs, caption.endMs)
-        val contactCovered = !automatic || coveredBy(liteAutoEvidence[id].orEmpty()
-            .filter { it.contactId == contact }.map { it.span }, caption.startMs, caption.endMs)
-        return caption.copy(uncertain = caption.uncertain || !voiceCovered || !contactCovered)
+        if (binding?.source == BindingSource.MANUAL || liteAutoEvidence[id].isNullOrEmpty())
+            return caption.copy(uncertain = caption.uncertain || !coveredBy(voice, caption.startMs, caption.endMs))
+        val expected = caption.contactId ?: binding?.contactId
+        val margin = if (expected == null) recoveryMarginMs else 0L
+        val contact = namedInside(id, caption.startMs - margin, caption.endMs + margin)
+        val confident = !caption.uncertain && contact != null && (expected == null || expected == contact)
+        return caption.copy(contactId = if (confident) contact else caption.contactId, uncertain = !confident)
+    }
+
+    private fun namedInside(id: String, start: Long, end: Long) = liteAutoEvidence[id].orEmpty()
+        .singleOrNull { it.span.startMs < end && it.span.endMs > start }
+        ?.takeIf { it.span.startMs <= start && it.span.endMs >= end }?.contactId
+
+    // Require a full LITE window on either side before restoring a name without a live
+    // binding or trusting approximate word boundaries. Leave the edge words visible.
+    private val recoveryMarginMs = 2250L
+
+    private fun recoverInterior(result: AsrResult, aligned: List<Caption>): List<Caption> {
+        val words = result.words
+        if (!result.isFinal || !result.emissionWordTimings || liteAutoEvidence.isEmpty() ||
+            aligned.any { !it.uncertain || it.speakerId?.let(store::binding)?.source == BindingSource.MANUAL } ||
+            !result.validWordTimes() || words.joinToString(" ") { it.text } != result.text) return aligned
+        val edges = listOf(result.startMs) + words.zipWithNext().map { (a, b) -> (a.endMs + b.startMs) / 2 } + result.endMs
+        val labels = words.indices.map { i ->
+            val start = edges[i] - recoveryMarginMs
+            val end = edges[i + 1] + recoveryMarginMs
+            val active = activities.filter { it.endMs > start && it.startMs < end }
+            if (active.any { it.overlap }) return@map null
+            val id = active.map { it.sessionSpeakerId }.distinct().singleOrNull() ?: return@map null
+            val contact = namedInside(id, start, end) ?: return@map null
+            val binding = store.binding(id)
+            if (binding == null || binding.source == BindingSource.AUTOMATIC && binding.contactId == contact)
+                id to contact else null
+        }
+        if (labels.all { it == null }) return aligned
+        val cuts = listOf(0) + (1 until words.size).filter { labels[it] != labels[it - 1] } + words.size
+        return cuts.zipWithNext().map { (a, b) ->
+            val label = labels[a]
+            Caption("${result.segmentId}:${edges[a]}", edges[a], edges[b], words.subList(a, b).joinToString(" ") { it.text },
+                label?.first, label?.second, isFinal = true, uncertain = label == null)
+        }
     }
 
     protected fun recordFullAutoEvidence(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
@@ -209,7 +244,7 @@ open class LiveCaptionSession(
                         detectedSpeakerIds = identity.detectedSpeakerIds.filterNot { it.startsWith("pending:") })
                     if (hasLiteEvidence) applyLiteConfidence(safe) else applyFullConfidence(safe)
                 }
-                store.replaceSegment(result.segmentId, aligned)
+                store.replaceSegment(result.segmentId, if (hasLiteEvidence) recoverInterior(result, aligned) else aligned)
             }
         }
         onChanged()
