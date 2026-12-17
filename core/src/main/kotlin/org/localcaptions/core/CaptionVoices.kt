@@ -21,7 +21,8 @@ internal class CaptionVoices {
     }
 
     fun attribute(result: AsrResult, extract: (FloatArray) -> FloatArray?,
-        match: (FloatArray) -> ContactMatch?, resolve: (LiteWindow.Decision.Evidence) -> String?): List<Caption>? {
+        match: (FloatArray) -> ContactMatch?, candidate: (Long, String) -> Unit = { _, _ -> },
+        resolve: (LiteWindow.Decision.Evidence) -> String?): List<Caption>? {
         val pcm = audio.latest(endMs - result.startMs + 1) ?: return null
         if (pcm.startSample > result.startMs * 16 || result.endMs > endMs) return null
         fun vector(a: Long, b: Long): FloatArray? {
@@ -59,11 +60,12 @@ internal class CaptionVoices {
             }
             val name = if (b - a < 1500) null else match(v)?.takeIf { whole ->
                 val mid = (a + b) / 2
-                fun agrees(x: FloatArray?) = x?.let(match)?.let {
-                    it.contactId == whole.contactId && it.cosineSimilarity >= .84f - .08f
-                } == true
-                whole.cosineSimilarity >= .84f && whole.margin >= .16f &&
-                    listOf(vector(a, mid), vector(mid, b)).all(::agrees)
+                if (whole.cosineSimilarity < .84f || whole.margin < .16f) return@takeIf false
+                val weakest = listOf(vector(a, mid), vector(mid, b)).minOf { half ->
+                    half?.let(match)?.takeIf { it.contactId == whole.contactId }?.cosineSimilarity ?: -1f
+                }
+                if (whole.cosineSimilarity >= .86f && weakest >= .74f) candidate(a, whole.contactId)
+                weakest >= .84f - .08f
             }?.contactId
             val id = resolve(LiteWindow.Decision.Evidence(SpeechSpan(a, b), v, b - a, name, true, true))
             caption.copy(speakerId = id, contactId = name).also { previous = v to it }

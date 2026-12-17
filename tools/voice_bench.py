@@ -51,6 +51,9 @@ def score(session, turns, captions, first, activities):
         bucket = ('unassigned' if label == '-' else 'correct' if label == expected[s] else
                   ('C' if s in known else 'S') + '>' + ('C' if label in known else 'S'))
         counts[bucket] += ms; counts['caption_ms'] += ms
+        if bucket == 'S>S':
+            # Split: an extra anonymous ID. Collision: the other stranger won this ID.
+            counts['collision_ms' if label in best else 'fragment_ms'] += ms
         if bucket == 'unassigned':
             hits = [(max(a,start), min(b,end), track) for a,b,track in activities if a < end and b > start]
             tracks = {track for _,_,track in hits}
@@ -73,6 +76,7 @@ def score(session, turns, captions, first, activities):
 
 def read_result(s):
     turns, captions, first, activities, funnel = [], [], {}, [], {}
+    slots, corrections = defaultdict(Counter), []
     for line in (BENCH / (s['key']+'.tsv')).read_text().splitlines():
         a, b, speaker, _ = line.split('\t'); turns.append((int(a), int(b), speaker))
     for line in (BENCH / (s['key']+'.out')).read_text().splitlines():
@@ -80,13 +84,27 @@ def read_result(s):
         if fields[0] == 'funnel':
             funnel[fields[1]] = int(fields[2]); continue
         kind, a, b, c, *text = fields
-        if kind == 'first':
+        if kind == 'slot':
+            for x, y, speaker in turns:
+                ms = min(y, int(b)) - max(x, int(a))
+                if ms > 0:
+                    slots[c][speaker] += ms
+        elif kind == 'correction':
+            if any(x < int(b) and y > int(a) and speaker != c for x, y, speaker in turns):
+                corrections.append(tuple(map(int, text)))
+        elif kind == 'first':
             first[int(a), b] = int(c)
         elif kind == 'activity':
             activities.append((int(a), int(b), c))
         else:
             assert kind == 'caption'; captions.append((int(a), int(b), c, int(text[0]), ' '.join(text[1:])))
-    return dict(score(s, turns, captions, first, activities), funnel=funnel)
+    result = score(s, turns, captions, first, activities)
+    counts = result['counts']
+    for weights in slots.values():
+        counts['slot_ms'] += sum(weights.values())
+        counts['pure_ms'] += max(weights.values())
+    counts['corrected_ms'] = union_ms(sorted(corrections))
+    return dict(result, funnel=funnel)
 
 
 def summarize(rows):
@@ -95,6 +113,7 @@ def summarize(rows):
     def ratio(a, b, factor=100):
         return round(factor*c[a]/c[b], 2) if c[b] else None
     return {**{k: ratio(k, 'caption_ms') for k in ('correct', *ERRORS, 'unassigned', 'background')},
+            'purity': ratio('pure_ms', 'slot_ms'), 'tempSec': c['corrected_ms']/1000,
             'owner': ratio('owner_hit', 'owner_ms'), 'IDs/S': ratio('ids', 'strangers', 1),
             'p50s': round(median(lat)/1000, 2) if lat else None, 'hit%': round(100*len(lat)/c['turns'], 2),
             'WER': ratio('edits', 'words'), 'coverage': ratio('covered_ms', 'reference_ms'),
@@ -113,9 +132,9 @@ def report(sessions, label, mode, sha, start):
     for k, values in stats.items():
         print(f'{k:20}' + ''.join(f'{v if v is not None else "—":>10}' for v in values.values()))
     def pair(k):
-        return ' / '.join(str(stats[s][k]) if stats[s][k] is not None else '—' for s in ('tuning', 'held-out'))
+        return ' / '.join(str(stats[s][k]) if s in stats and stats[s][k] is not None else '—' for s in ('tuning', 'held-out'))
     label = ' '.join(label.split()).replace('|', '&#124;')
-    wrong = ' / '.join(f'{sum(stats[s][k] or 0 for k in ERRORS):.2f}' for s in ('tuning', 'held-out'))
+    wrong = ' / '.join(f'{sum(stats[s][k] or 0 for k in ERRORS):.2f}' if s in stats else '—' for s in ('tuning', 'held-out'))
     with (ROOT / 'docs/bench-progress.md').open('a') as log:
         log.write(f"| {now.date()} | `{sha}` | {mode} | {label} | {pair('correct')} | {wrong} | "
                   f"{pair('unassigned')} | {pair('background')} | {pair('owner')} | {pair('WER')} | {elapsed} |\n")
@@ -139,6 +158,7 @@ def revision():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True); parser.add_argument('--quick', action='store_true')
+    parser.add_argument('--split', choices=('tuning', 'held-out'), help='replay just one partition')
     args = parser.parse_args()
     BENCH.mkdir(parents=True, exist_ok=True)
     with (BENCH / '.lock').open('a') as lock:
@@ -149,7 +169,7 @@ def main():
                 for a in model['artifacts']:
                     if not valid(ASSETS / a['path'], a):
                         raise SystemExit(f"Missing/corrupt {a['path']}; restore the pinned assets (docs/models.md)")
-        sessions = prepare(args.quick)
+        sessions = prepare(args.quick, args.split)
         subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval', '-PspeakerArgs=campplus,bench',
                         '--max-workers=2'], cwd=ROOT, check=True)
         report(sessions, args.label, 'quick' if args.quick else 'full', sha, start)
