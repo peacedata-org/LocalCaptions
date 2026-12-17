@@ -30,8 +30,44 @@ open class LiveCaptionSession(
     @Volatile protected var latestMs = 0L
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
+    private val captionVoices = CaptionVoices()
+    protected fun clearLiteAudio() { liteWindow.clear(); captionVoices.clear() }
+
+    /** ASR and the speaker worker may finish in either order. Keep the unassigned card until PCM is ready. */
+    protected fun finishLite(extract: (FloatArray) -> FloatArray?) {
+        val ready = synchronized(lock) { results.values.filter { it.isFinal && it.endMs <= captionVoices.endMs } }
+        for (r in ready) {
+            val model = "campplus"
+            val version = "zh-en-16k-advanced-2023"
+            val matcher = ContactMatcher(MatchThresholds(minimumSpeechMs = 700))
+            val cards = captionVoices.attribute(r, extract, { v ->
+                matcher.identify(v, model, version, contacts, profiles, r.endMs - r.startMs, r.endMs,
+                    automaticRecognition = preferences.automaticRecognition)
+            }) { evidence ->
+                val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
+                    val sample = VoiceProfile(contactId = "lite", modelId = model, modelVersion = version,
+                        embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))
+                    checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
+                }
+                if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, model, version)
+                id ?: evidence.verifiedContact?.let { registry.resolve("named:$it") }
+            }
+            synchronized(lock) {
+                if (results[r.segmentId] === r) {
+                    results.remove(r.segmentId)
+                    if (cards != null) store.replaceSegment(r.segmentId, cards)
+                }
+            }
+            if (cards != null) onChanged()
+        }
+    }
+
     protected fun advanceLite(chunk: AudioChunk, modelId: String?, modelVersion: String?,
         vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray?) {
+        if (modelId == "campplus" && modelVersion == "zh-en-16k-advanced-2023" && preferences.asrModel == "gigaam-v4") {
+            captionVoices.append(chunk)
+            return finishLite(extract)
+        }
         if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
             liteMemory.id?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
             liteMemory.deactivate()

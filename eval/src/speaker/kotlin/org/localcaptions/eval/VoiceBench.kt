@@ -12,12 +12,15 @@ private class Replay(known: List<Contact>, saved: List<VoiceProfile>, val funnel
         latestMs = chunk.endMs
         asr.acceptAudio(chunk).forEach(::acceptResult)
         var tested = false; var embedded = false
-        advanceLite(chunk, "campplus", "zh-en-16k-advanced-2023", { tested = true; vad(it) }, { embedded = true; extract(it) })
+        advanceLite(chunk, "campplus", "zh-en-16k-advanced-2023", { tested = true; vad(it) }, { embedded = true; funnel.merge("calls", 1, Int::plus); extract(it) })
         if (tested) funnel.merge("tested", 1, Int::plus)
         if (embedded) funnel.merge("embedded", 1, Int::plus)
     }
     fun latestActivity() = activities.lastOrNull()
-    fun finish(asr: GigaAMV4Asr) = asr.flush().forEach(::acceptResult)
+    fun finish(asr: GigaAMV4Asr, extract: (FloatArray) -> FloatArray) {
+        asr.flush().forEach(::acceptResult)
+        finishLite { funnel.merge("calls", 1, Int::plus); extract(it) }
+    }
 }
 
 internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatArray, vad: (FloatArray) -> Float,
@@ -53,7 +56,7 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
                 val chunk = AudioChunk("bench", i.toLong(), 16000, pcm.copyOfRange(i, minOf(i + 1600, pcm.size)))
                 now = chunk.endMs; session.step(chunk, asr, vad, extract)
             }
-            session.finish(asr)
+            session.finish(asr, extract)
             File(dir, "$key.out").printWriter().use { out ->
                 for (a in evidence) out.println("activity\t${a.startMs}\t${a.endMs}\t${a.sessionSpeakerId}")
                 first.forEachIndexed { i, labels -> labels.forEach { (id, ms) -> out.println("first\t$i\t$id\t$ms") } }

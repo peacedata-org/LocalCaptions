@@ -1,0 +1,62 @@
+package org.localcaptions.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class CaptionVoicesTest {
+    private val a = floatArrayOf(1f, 0f)
+    private val b = floatArrayOf(0f, 1f)
+    private val final = AsrResult("s", 0, 3000, "один два", isFinal = true)
+    private fun audio(start: Long = 0, ms: Int = 3000) = AudioChunk("test", start * 16, 16000, FloatArray(ms * 16))
+    private fun match(v: FloatArray) = ContactMatch(if (v[0] == 1f) "a" else "b", .90f, .20f, false)
+
+    @Test fun eitherHalfCanVetoTheWholeAndShortSpeechCannotInheritAName() {
+        val voices = CaptionVoices()
+        voices.append(audio(ms = 4000))
+        fun identify(vararg vectors: FloatArray): Caption {
+            val samples = vectors.iterator()
+            return voices.attribute(final, { samples.next() }, ::match) { "slot" }!!.single()
+        }
+        assertNull(identify(a, b, a).contactId)
+        assertNull(identify(a, a, b).contactId)
+        assertEquals("a", identify(a, a, a).contactId)
+        val short = final.copy(startMs = 3000, endMs = 4000)
+        assertNull(voices.attribute(short, { a }, ::match) { "slot" }!!.single().speakerId)
+    }
+
+    @Test fun splitOnWordBoundaryAndNeverBridgeMissingAudio() {
+        val voices = CaptionVoices()
+        voices.append(audio())
+        val words = listOf(WordTiming("один", 0, 1500), WordTiming("два", 1500, 3000))
+        val vectors = listOf(a, b, a, a, a, b, b, b).iterator()
+        val cards = voices.attribute(final.copy(words = words), { vectors.next() }, ::match) { "slot" }!!
+        assertEquals(listOf("a", "b"), cards.map { it.contactId })
+        assertEquals(listOf("один", "два"), cards.map { it.text })
+        assertEquals(1500L, cards.first().endMs)
+        voices.append(audio(3100))
+        assertNull(voices.attribute(final, { error("gap") }, ::match) { "slot" })
+    }
+
+    @Test fun lateFinalIsDrainedOnceAndRecognitionPreferenceIsRespected() {
+        class Session : LiveCaptionSession() {
+            val model = "campplus"
+            val version = "zh-en-16k-advanced-2023"
+            fun run(enabled: Boolean) {
+                preferences = AppPreferences(automaticRecognition = enabled)
+                contacts = listOf(Contact.self())
+                profiles = listOf(VoiceProfile(contactId = "owner", modelId = model, modelVersion = version,
+                    embedding = a, quality = ProfileQuality(3000)))
+                advanceLite(audio(), model, version, { error("no VAD") }, { error("no final") })
+                acceptResult(final)
+                assertNull(visibleCaptions().single().contactId)
+                finishLite { a.copyOf() }
+                finishLite { error("duplicate") }
+            }
+        }
+        for (enabled in listOf(false, true)) {
+            val session = Session()
+            session.run(enabled)
+            assertEquals(if (enabled) "owner" else null, session.visibleCaptions().single().contactId)
+        }
+    }
+}
