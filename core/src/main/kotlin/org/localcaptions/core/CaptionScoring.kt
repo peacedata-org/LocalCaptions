@@ -6,8 +6,8 @@ import kotlin.math.sqrt
 class CaptionScoring(val cutoff: Int = 84, val shortPenalty: Int = 0, val top: Int = 0,
     private val cohort: List<FloatArray> = emptyList(), val edge: Int = 0, val edgeMs: Long = 1000) {
     companion object {
-        // VoxForge v2: require one second of corroboration at each edge before naming a caption.
-        val production = CaptionScoring(cutoff = 72, edge = 64, edgeMs = 1000)
+        // VoxForge v2: corroborate both edges before naming a caption.
+        val production = CaptionScoring(cutoff = 72, edge = 60, edgeMs = 1200)
     }
 
     init { require(top == 0 || top in 2..cohort.size) }
