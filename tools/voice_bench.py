@@ -161,12 +161,42 @@ def revision():
     return sha + ('-dirty' if dirty else '')
 
 
+def provisional(sessions, cutoff):
+    proposed = revoked = wrong = 0
+    gains = []
+    for session in sessions:
+        key = session['key']
+        def records(suffix):
+            return [line.split('\t') for line in (BENCH / (key + suffix)).read_text().splitlines()]
+        turns = [(int(a), int(b), who) for a, b, who, _ in records('.tsv')]
+        final = records('-2.out')
+        cards = [(int(r[1]), int(r[2]), r[3]) for r in final if r[0] == 'caption']
+        first = {(int(r[1]), r[2]): int(r[3]) for r in final if r[0] == 'first'}
+        for start, end, name, score, now in records('.early'):
+            if float(score) < cutoff:
+                continue
+            a, b = int(start), int(end)
+            proposed += b-a
+            revoked += b-a-sum(max(0, min(b,y)-max(a,x)) for x,y,c in cards if c == name)
+            for i, (x, y, who) in enumerate(turns):
+                ms = min(b,y)-max(a,x)
+                if ms > 0 and who != name:
+                    wrong += ms
+                elif ms > 0 and (i,name) in first:
+                    gains.append(max(0, first[i,name]+x-int(now)))
+    print('cutoff, proposed/revoked/wrong ms, median gain ms:', cutoff, proposed, revoked, wrong,
+          median(gains) if gains else None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True); parser.add_argument('--quick', action='store_true')
     parser.add_argument('--split', choices=('tuning', 'held-out'), help='replay just one partition')
     parser.add_argument('--sweep', action='store_true', help='tuning only: cosine, AS-norm and S-norm grid')
+    parser.add_argument('--continuity', action='store_true', help='tuning only: switch penalties and provisional names')
     args = parser.parse_args()
+    if args.continuity and (args.quick or args.split == 'held-out' or args.sweep):
+        parser.error('continuity requires full tuning')
     if args.sweep and (args.quick or args.split == 'held-out'):
         parser.error('sweep requires full tuning')
     BENCH.mkdir(parents=True, exist_ok=True)
@@ -179,9 +209,23 @@ def main():
                     if not valid(ASSETS / a['path'], a):
                         raise SystemExit(f"Missing/corrupt {a['path']}; restore the pinned assets (docs/models.md)")
         directory = BENCH.with_name('sweep') if args.sweep else BENCH
-        sessions = prepare(args.quick, 'tuning' if args.sweep else args.split, directory, args.sweep)
-        subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval',
-                        f'-PspeakerArgs=campplus,{directory.name}', '--max-workers=2'], cwd=ROOT, check=True)
+        selected = 'tuning' if args.sweep or args.continuity else args.split
+        sessions = prepare(args.quick, selected, directory, args.sweep)
+        marker = directory / 'switch-costs'
+        try:
+            if args.continuity:
+                marker.touch()
+            subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval',
+                            f'-PspeakerArgs=campplus,{directory.name}', '--max-workers=2'], cwd=ROOT, check=True)
+        finally:
+            if args.continuity:
+                marker.unlink(missing_ok=True)
+        if args.continuity:
+            for cost in (2, 4, 6):
+                print(cost, summarize([read_result(s, f'-{cost}') for s in sessions]))
+            for cutoff in (.72, .80, .85, .90):
+                provisional(sessions, cutoff)
+            return
         if args.sweep:
             print('top-cutoff-penalty correct owner S>C C>C nameGate')
             for option in (directory / 'grid.txt').read_text().splitlines():
