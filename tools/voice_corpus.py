@@ -17,7 +17,7 @@ CONDITIONS = ('clean', 'far', 'noise', 'overlap', 'owner-near')
 SEED = 23841
 
 
-def prepare(quick):
+def prepare(quick, selected=None):
     assert sys.byteorder == 'little', 'PCM16 fixtures require little-endian host'
     enroll = BENCH / 'enroll'
     enroll.mkdir(parents=True, exist_ok=True)
@@ -53,6 +53,8 @@ def prepare(quick):
     assert len(list(enroll.glob('*.wav'))) == len(groups) * 12, 'Unexpected enrollment files; remove bench/enroll and rerun'
     sessions = []
     for split, pool in enumerate(pools):
+        if selected and selected != ('tuning', 'held-out')[split]:
+            continue
         for i in range(35):
             if quick and i not in ((0,) if split == 0 else (3, 8)):
                 continue

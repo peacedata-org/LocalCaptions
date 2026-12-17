@@ -42,13 +42,25 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
             val pcm = readPcm(File(dir, "$key.wav"))
             val first = turns.map { mutableMapOf<String, Long>() }
             val evidence = linkedSetOf<SpeakerActivity>()
+            val shown = mutableMapOf<String, Pair<Caption, Long>>()
+            val corrections = mutableListOf<String>()
             var now = 0L
             fun label(c: Caption) = if (hasCaptionSpeaker(c.speakerId, c.uncertain, c.overlap)) c.contactId ?: c.speakerId!! else "-"
             session.onChanged = {
                 session.latestActivity()?.let(evidence::add)
-                for (c in session.visibleCaptions()) if (label(c) != "-") turns.forEachIndexed { i, t ->
-                    if (c.startMs <= t.last && c.endMs > t.first && c.endMs > c.startMs)
-                        first[i].putIfAbsent(label(c), now - t.first)
+                for (c in session.visibleCaptions()) {
+                    val previous = shown[c.id]
+                    if (previous != null && previous.first.contactId != c.contactId) {
+                        val (old, start) = previous
+                        corrections += listOf("correction", old.startMs, old.endMs, old.contactId, start, now).joinToString("\t")
+                        shown.remove(c.id)
+                    }
+                    if (label(c) == "-") continue
+                    if (c.contactId != null) shown.putIfAbsent(c.id, c to now)
+                    turns.forEachIndexed { i, t ->
+                        if (c.startMs <= t.last && c.endMs > t.first && c.endMs > c.startMs)
+                            first[i].putIfAbsent(label(c), now - t.first)
+                    }
                 }
             }
             asr.start("bench")
@@ -67,7 +79,10 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
                 val owner = known.first().id
                 val palette = captions.filter { it.speakerId != null }.associateBy { it.speakerId }
                     .filterValues { it.contactId != owner }.keys
+                corrections.forEach(out::println)
                 for (c in captions) {
+                    if (c.speakerId != null && !c.speakerId.orEmpty().startsWith("pending:"))
+                        out.println(listOf("slot", c.startMs, c.endMs, c.speakerId).joinToString("\t"))
                     val tinted = c.contactId != owner && (c.contactId != null && !c.uncertain || c.speakerId in palette)
                     out.println("caption\t${c.startMs}\t${c.endMs}\t${label(c)}\t${if (tinted) 1 else 0}\t${c.text}")
                 }

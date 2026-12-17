@@ -12,10 +12,17 @@ class AttributionTest(unittest.TestCase):
         r = score(s, turns, caps, {(0,'me'):850, (1,'B'):220, (5,'p'):1200}, [(7200,7800,'p')])
         c = r['counts']; self.assertEqual(c['correct'], 3000)
         self.assertEqual([c[e] for e in ERRORS], [1000]*4)
+        self.assertEqual((c['collision_ms'], c['fragment_ms']), (1000, 0))
         self.assertEqual((c['unassigned'],c['single_partial'],c['no_evidence']), (2000,1000,1000))
         self.assertEqual((c['background'],c['identified_segments'],c['tinted_segments']), (6000,7,6))
         self.assertEqual(r['latency'], [850,1200]); self.assertEqual(summarize([r])['p50s'], 1.02)
         self.assertEqual((c['owner_hit'], c['owner_ms'], c['ids'], c['edits']), (1000,3000,3,0))
+
+    def test_fragment_is_not_a_collision(self):
+        s = dict(key='toy', known=['me'], split='tuning', condition='clean', reference=None)
+        caps = [(0,700,'p',1,'a'), (700,1000,'q',1,'b')]
+        c = score(s, [(0,1000,'x')], caps, {}, [])['counts']
+        self.assertEqual((c['collision_ms'], c['fragment_ms']), (0, 300))
 
     def test_reference_coverage_counts_overlapping_caption_edges_once(self):
         s = dict(key='toy', known=['me'], split='tuning', condition='clean', reference=None)
