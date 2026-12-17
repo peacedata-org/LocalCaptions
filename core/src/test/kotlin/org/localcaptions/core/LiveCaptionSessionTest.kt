@@ -14,8 +14,16 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
         return store.allCaptions().single()
     }
 
-    @Test fun delayedFinalKeepsNamedEvidenceAfterSlotDeactivation() {
+    @Test fun delayedFinalAtUnverifiedEdgeStaysVisible() {
         val caption = lateCaption(1000)
+        assertTrue(caption.uncertain)
+        assertNull(caption.contactId)
+    }
+
+    @Test fun delayedFinalWithSurroundingEvidenceRestoresName() {
+        lateCaption(6000)
+        acceptResult(AsrResult("s", 2500, 3500, "Привет", isFinal = true))
+        val caption = store.allCaptions().single()
         assertEquals("owner", caption.contactId)
         assertFalse(caption.uncertain)
     }
@@ -27,12 +35,12 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
     }
 
     private fun timedCaption(): List<Caption> {
-        val span = SpeechSpan(500, 4500)
-        activities.add(SpeakerActivity("a", 500, 4500))
+        val span = SpeechSpan(250, 6750)
+        activities.add(SpeakerActivity("a", 250, 6750))
         liteVoiceEvidence["a"] = mutableListOf(span)
         liteAutoEvidence["a"] = mutableListOf(NamedEvidence("owner", span))
-        acceptResult(AsrResult("s", 0, 5000, "Да или нет", listOf(WordTiming("Да", 0, 1000),
-            WordTiming("или", 2000, 3000), WordTiming("нет", 4000, 5000)),
+        acceptResult(AsrResult("s", 0, 7000, "Да или нет", listOf(WordTiming("Да", 0, 2000),
+            WordTiming("или", 3000, 4000), WordTiming("нет", 5000, 7000)),
             isFinal = true, emissionWordTimings = true))
         return store.allCaptions()
     }
@@ -42,8 +50,8 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
         assertEquals(listOf(null, "owner", null), captions.map { it.contactId })
         assertEquals(listOf(true, false, true), captions.map { it.uncertain })
         assertEquals("Да или нет", captions.joinToString(" ") { it.text })
-        assertEquals(listOf(0L, 1500L, 3500L), captions.map { it.startMs })
-        assertEquals(listOf(1500L, 3500L, 5000L), captions.map { it.endMs })
+        assertEquals(listOf(0L, 2500L, 4500L), captions.map { it.startMs })
+        assertEquals(listOf(2500L, 4500L, 7000L), captions.map { it.endMs })
     }
 
     @Test fun competingVoiceInGuardIntervalBlocksRecovery() {

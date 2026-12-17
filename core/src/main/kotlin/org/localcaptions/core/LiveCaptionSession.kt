@@ -139,8 +139,9 @@ open class LiveCaptionSession(
         val binding = store.binding(id)
         if (binding?.source == BindingSource.MANUAL || liteAutoEvidence[id].isNullOrEmpty())
             return caption.copy(uncertain = caption.uncertain || !coveredBy(voice, caption.startMs, caption.endMs))
-        val contact = namedInside(id, caption.startMs, caption.endMs)
         val expected = caption.contactId ?: binding?.contactId
+        val margin = if (expected == null) recoveryMarginMs else 0L
+        val contact = namedInside(id, caption.startMs - margin, caption.endMs + margin)
         val confident = !caption.uncertain && contact != null && (expected == null || expected == contact)
         return caption.copy(contactId = if (confident) contact else caption.contactId, uncertain = !confident)
     }
@@ -149,8 +150,10 @@ open class LiveCaptionSession(
         .singleOrNull { it.span.startMs < end && it.span.endMs > start }
         ?.takeIf { it.span.startMs <= start && it.span.endMs >= end }?.contactId
 
-    // Emission times are approximate. Keep boundary words visible and require an extra
-    // second of continuous, uncontested named speech on both sides of any recovered words.
+    // Require a full LITE window on either side before restoring a name without a live
+    // binding or trusting approximate word boundaries. Leave the edge words visible.
+    private val recoveryMarginMs = 2250L
+
     private fun recoverInterior(result: AsrResult, aligned: List<Caption>): List<Caption> {
         val words = result.words
         if (!result.isFinal || !result.emissionWordTimings || liteAutoEvidence.isEmpty() ||
@@ -158,8 +161,8 @@ open class LiveCaptionSession(
             !result.validWordTimes() || words.joinToString(" ") { it.text } != result.text) return aligned
         val edges = listOf(result.startMs) + words.zipWithNext().map { (a, b) -> (a.endMs + b.startMs) / 2 } + result.endMs
         val labels = words.indices.map { i ->
-            val start = edges[i] - 1000
-            val end = edges[i + 1] + 1000
+            val start = edges[i] - recoveryMarginMs
+            val end = edges[i + 1] + recoveryMarginMs
             val active = activities.filter { it.endMs > start && it.startMs < end }
             if (active.any { it.overlap }) return@map null
             val id = active.map { it.sessionSpeakerId }.distinct().singleOrNull() ?: return@map null
