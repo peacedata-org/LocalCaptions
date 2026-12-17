@@ -31,7 +31,8 @@ open class LiveCaptionSession(
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
     private val captionVoices = CaptionVoices()
-    protected fun clearLiteAudio() { liteWindow.clear(); captionVoices.clear() }
+    private val promotion = SlotPromotion()
+    protected fun clearLiteAudio() { liteWindow.clear(); captionVoices.clear(); promotion.clear() }
 
     /** ASR and the speaker worker may finish in either order. Keep the unassigned card until PCM is ready. */
     protected fun finishLite(extract: (FloatArray) -> FloatArray?) {
@@ -40,22 +41,33 @@ open class LiveCaptionSession(
             val model = "campplus"
             val version = "zh-en-16k-advanced-2023"
             val matcher = ContactMatcher(MatchThresholds(minimumSpeechMs = 700))
-            val cards = captionVoices.attribute(r, extract, { v ->
+            val observations = mutableMapOf<Long, LiteWindow.Decision.Evidence>()
+            val identify = { v: FloatArray ->
                 matcher.identify(v, model, version, contacts, profiles, r.endMs - r.startMs, r.endMs,
                     automaticRecognition = preferences.automaticRecognition)
-            }) { evidence ->
+            }
+            val candidates = mutableMapOf<Long, String>()
+            val cards = captionVoices.attribute(r, extract, identify, { start, id -> candidates[start] = id }) { evidence ->
                 val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
                     val sample = VoiceProfile(contactId = "lite", modelId = model, modelVersion = version,
                         embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))
                     checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
                 }
+                if (id != null) observations[evidence.span.startMs] = evidence
                 if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, model, version)
                 id ?: evidence.verifiedContact?.let { registry.resolve("named:$it") }
             }
             synchronized(lock) {
                 if (results[r.segmentId] === r) {
                     results.remove(r.segmentId)
-                    if (cards != null) store.replaceSegment(r.segmentId, cards)
+                    if (cards != null) synchronized(store) {
+                        store.replaceSegment(r.segmentId, cards)
+                        for (card in cards) {
+                            val observation = observations[card.startMs] ?: continue
+                            if (preferences.automaticRecognition)
+                                promotion.observe(card, observation.vector, candidates[card.startMs], store, identify)
+                        }
+                    }
                 }
             }
             if (cards != null) onChanged()
