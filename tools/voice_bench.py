@@ -18,13 +18,20 @@ from voice_corpus import BENCH, prepare
 ERRORS = ('C>C', 'S>C', 'C>S', 'S>S')  # C: enrolled contact; S: stranger/pseudonym
 
 
+def union_ms(intervals):
+    total = end = 0
+    for a, b in sorted(intervals):
+        total += max(0, b - max(end, a)); end = max(end, b)
+    return total
+
+
 def score(session, turns, captions, first, activities):
     known = session['known']
-    spans = [(i, s, label, min(b, end) - max(a, start), start, end) for i, (a, b, s) in enumerate(turns)
-             for start, end, label, _ in captions if min(b, end) > max(a, start)]
+    spans = [(i, s, label, min(b, end) - max(a, start), start, end, tinted) for i, (a, b, s) in enumerate(turns)
+             for start, end, label, tinted, _ in captions if min(b, end) > max(a, start)]
     strangers = sorted({s for _, _, s in turns} - set(known))
     weights = {s: Counter() for s in strangers}
-    for _, s, label, ms, _, _ in spans:
+    for _, s, label, ms, _, _, _ in spans:
         if s in weights and label != '-' and label not in known:
             weights[s][label] += ms
     # At most two strangers. Max-weight injective match; never permute a real contact's identity.
@@ -33,14 +40,24 @@ def score(session, turns, captions, first, activities):
                key=lambda ids: sum(weights[s][i] for s, i in zip(strangers, ids)))
     expected = dict(zip(strangers, best)) | {s: s for s in known}
     counts = Counter(turns=len(turns), strangers=len(strangers), ids=sum(map(len, weights.values())),
-                     reference_ms=sum(b-a for a,b,_ in turns))
-    for _, s, label, ms, start, end in spans:
-        bucket = ('uncoloured' if label == '-' else 'correct' if label == expected[s] else
+                     reference_ms=sum(b-a for a,b,_ in turns), segments=len(captions),
+                     identified_segments=sum(label != '-' for _,_,label,_,_ in captions),
+                     tinted_segments=sum(tinted for _,_,_,tinted,_ in captions),
+                     covered_ms=sum(union_ms((max(a,x),min(b,y)) for x,y,*_ in captions if a<y and b>x)
+                                    for a,b,_ in turns))
+    for _, s, label, ms, start, end, tinted in spans:
+        if tinted:
+            counts['background'] += ms
+        bucket = ('unassigned' if label == '-' else 'correct' if label == expected[s] else
                   ('C' if s in known else 'S') + '>' + ('C' if label in known else 'S'))
         counts[bucket] += ms; counts['caption_ms'] += ms
-        if bucket == 'uncoloured':
-            tracks = {track for a,b,track in activities if a < end and b > start}
-            reason = 'no_evidence' if not tracks else 'competing' if len(tracks) > 1 else 'single_track_abstention'
+        if bucket == 'unassigned':
+            hits = [(max(a,start), min(b,end), track) for a,b,track in activities if a < end and b > start]
+            tracks = {track for _,_,track in hits}
+            covered = union_ms((a,b) for a,b,_ in hits)
+            reason = ('no_evidence' if not tracks else 'competing' if len(tracks) > 1 else
+                      'single_below_half' if covered * 2 < end-start else
+                      'single_partial' if covered < end-start else 'single_full')
             counts[reason] += ms
         if s == known[0]:
             counts['owner_ms'] += ms
@@ -50,23 +67,26 @@ def score(session, turns, captions, first, activities):
     if session['reference'] is not None:
         ref = normalize(session['reference'])
         counts['words'] = len(ref)
-        counts['edits'] = edits(ref, normalize(' '.join(text for _, _, _, text in captions)))
+        counts['edits'] = edits(ref, normalize(' '.join(text for _, _, _, _, text in captions)))
     return dict(counts=counts, latency=latency, **{k: session[k] for k in ('key', 'condition', 'split')})
 
 
 def read_result(s):
-    turns, captions, first, activities = [], [], {}, []
+    turns, captions, first, activities, funnel = [], [], {}, [], {}
     for line in (BENCH / (s['key']+'.tsv')).read_text().splitlines():
         a, b, speaker, _ = line.split('\t'); turns.append((int(a), int(b), speaker))
     for line in (BENCH / (s['key']+'.out')).read_text().splitlines():
-        kind, a, b, c, *text = line.split('\t')
+        fields = line.split('\t')
+        if fields[0] == 'funnel':
+            funnel[fields[1]] = int(fields[2]); continue
+        kind, a, b, c, *text = fields
         if kind == 'first':
             first[int(a), b] = int(c)
         elif kind == 'activity':
             activities.append((int(a), int(b), c))
         else:
-            assert kind == 'caption'; captions.append((int(a), int(b), c, ' '.join(text)))
-    return score(s, turns, captions, first, activities)
+            assert kind == 'caption'; captions.append((int(a), int(b), c, int(text[0]), ' '.join(text[1:])))
+    return dict(score(s, turns, captions, first, activities), funnel=funnel)
 
 
 def summarize(rows):
@@ -74,10 +94,10 @@ def summarize(rows):
     lat = [ms for r in rows for ms in r['latency']]
     def ratio(a, b, factor=100):
         return round(factor*c[a]/c[b], 2) if c[b] else None
-    return {**{k: ratio(k, 'caption_ms') for k in ('correct', *ERRORS, 'uncoloured')},
+    return {**{k: ratio(k, 'caption_ms') for k in ('correct', *ERRORS, 'unassigned', 'background')},
             'owner': ratio('owner_hit', 'owner_ms'), 'IDs/S': ratio('ids', 'strangers', 1),
             'p50s': round(median(lat)/1000, 2) if lat else None, 'hit%': round(100*len(lat)/c['turns'], 2),
-            'WER': ratio('edits', 'words'), 'coverage': ratio('caption_ms', 'reference_ms')}
+            'WER': ratio('edits', 'words'), 'coverage': ratio('covered_ms', 'reference_ms')}
 
 
 def report(sessions, label, mode, sha, start):
@@ -95,7 +115,7 @@ def report(sessions, label, mode, sha, start):
     wrong = ' / '.join(f'{sum(stats[s][k] or 0 for k in ERRORS):.2f}' for s in ('tuning', 'held-out'))
     with (ROOT / 'docs/bench-progress.md').open('a') as log:
         log.write(f"| {now.date()} | `{sha}` | {mode} | {label} | {pair('correct')} | {wrong} | "
-                  f"{pair('uncoloured')} | {pair('owner')} | {pair('WER')} | {elapsed} |\n")
+                  f"{pair('unassigned')} | {pair('background')} | {pair('owner')} | {pair('WER')} | {elapsed} |\n")
     print(f'{elapsed}s; raw: {raw.relative_to(ROOT)}; appended docs/bench-progress.md')
 
 

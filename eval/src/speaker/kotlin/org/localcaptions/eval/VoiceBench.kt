@@ -5,12 +5,16 @@ import org.localcaptions.core.*
 import org.localcaptions.ml.GigaAMV4Asr
 
 /** Same store and streaming transitions as the phone, without worker scheduling or dropped PCM. */
-private class Replay(known: List<Contact>, saved: List<VoiceProfile>) : LiveCaptionSession() {
+private class Replay(known: List<Contact>, saved: List<VoiceProfile>, val funnel: MutableMap<String, Int>) :
+    LiveCaptionSession(slotTrace = { reason, _, _, _ -> funnel.merge(reason, 1, Int::plus); Unit }) {
     init { contacts = known; profiles = saved; registry = SpeakerIdRegistry("bench"); registry.newEpoch() }
     fun step(chunk: AudioChunk, asr: GigaAMV4Asr, vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray) {
         latestMs = chunk.endMs
         asr.acceptAudio(chunk).forEach(::acceptResult)
-        advanceLite(chunk, "campplus", "zh-en-16k-advanced-2023", vad, extract)
+        var tested = false; var embedded = false
+        advanceLite(chunk, "campplus", "zh-en-16k-advanced-2023", { tested = true; vad(it) }, { embedded = true; extract(it) })
+        if (tested) funnel.merge("tested", 1, Int::plus)
+        if (embedded) funnel.merge("embedded", 1, Int::plus)
     }
     fun latestActivity() = activities.lastOrNull()
     fun finish(asr: GigaAMV4Asr) = asr.flush().forEach(::acceptResult)
@@ -29,7 +33,8 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
                 val retained = retainedProfiles(profiles, p, if (c.isSelf) 16 else 8)
                 profiles = profiles.filterNot { it.contactId == c.id } + retained
             }
-            val session = Replay(known, profiles)
+            val funnel = mutableMapOf<String, Int>()
+            val session = Replay(known, profiles, funnel)
             val turns = File(dir, "$key.tsv").readLines().map { r -> r.split('\t').let { it[0].toLong() until it[1].toLong() } }
             val pcm = readPcm(File(dir, "$key.wav"))
             val first = turns.map { mutableMapOf<String, Long>() }
@@ -52,7 +57,17 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
             File(dir, "$key.out").printWriter().use { out ->
                 for (a in evidence) out.println("activity\t${a.startMs}\t${a.endMs}\t${a.sessionSpeakerId}")
                 first.forEachIndexed { i, labels -> labels.forEach { (id, ms) -> out.println("first\t$i\t$id\t$ms") } }
-                for (c in session.visibleCaptions()) out.println("caption\t${c.startMs}\t${c.endMs}\t${label(c)}\t${c.text}")
+                funnel.forEach { (k, n) -> out.println("funnel\t$k\t$n") }
+                // Reader's default «all» highlight is independent of LITE recognition. Its
+                // anonymous palette includes uncertain tracks; owner text is grey/italic, not tinted.
+                val captions = session.visibleCaptions()
+                val owner = known.first().id
+                val palette = captions.filter { it.speakerId != null }.associateBy { it.speakerId }
+                    .filterValues { it.contactId != owner }.keys
+                for (c in captions) {
+                    val tinted = c.contactId != owner && (c.contactId != null && !c.uncertain || c.speakerId in palette)
+                    out.println("caption\t${c.startMs}\t${c.endMs}\t${label(c)}\t${if (tinted) 1 else 0}\t${c.text}")
+                }
             }
             println("BENCH $key")
         }
