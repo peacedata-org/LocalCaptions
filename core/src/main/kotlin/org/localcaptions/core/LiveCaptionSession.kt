@@ -6,6 +6,7 @@ open class LiveCaptionSession(
     private val liteTrace: ((MatchDecision) -> Unit)? = null,
     private val vetoTrace: ((MatchDecision) -> Unit)? = null,
     private val slotTrace: (String, Long?, String?, String?) -> Unit = { _, _, _, _ -> },
+    private val scoring: CaptionScoring = CaptionScoring(),
 ) {
     protected var registry = SpeakerIdRegistry("")
     val store = SessionCaptionStore()
@@ -30,7 +31,7 @@ open class LiveCaptionSession(
     @Volatile protected var latestMs = 0L
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
-    private val captionVoices = CaptionVoices()
+    private val captionVoices = CaptionVoices(scoring)
     private val promotion = SlotPromotion()
     protected fun clearLiteAudio() { liteWindow.clear(); captionVoices.clear(); promotion.clear() }
 
@@ -44,7 +45,9 @@ open class LiveCaptionSession(
             val observations = mutableMapOf<Long, LiteWindow.Decision.Evidence>()
             val identify = { v: FloatArray ->
                 matcher.identify(v, model, version, contacts, profiles, r.endMs - r.startMs, r.endMs,
-                    automaticRecognition = preferences.automaticRecognition)
+                    automaticRecognition = preferences.automaticRecognition)?.let { m ->
+                    if (scoring.top == 0) m else m.copy(acceptanceScore = scoring.score(v, m, profiles))
+                }
             }
             val candidates = mutableMapOf<Long, String>()
             val cards = captionVoices.attribute(r, extract, identify, { start, id -> candidates[start] = id }) { evidence ->

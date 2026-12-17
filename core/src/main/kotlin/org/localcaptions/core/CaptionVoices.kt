@@ -1,7 +1,7 @@
 package org.localcaptions.core
 
 /** Speaker-worker state. Never join PCM across a queue gap or a speaker-mode change. */
-internal class CaptionVoices {
+internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScoring()) {
     private val audio = PcmRingBuffer()
     private var previous: Pair<FloatArray, Caption>? = null
     var endMs = 0L
@@ -58,14 +58,15 @@ internal class CaptionVoices {
                 }?.second?.speakerId
                 return@zipWithNext caption.copy(speakerId = id)
             }
+            val threshold = scoring.threshold(b - a)
             val name = if (b - a < 1500) null else match(v)?.takeIf { whole ->
                 val mid = (a + b) / 2
-                if (whole.cosineSimilarity < .84f || whole.margin < .16f) return@takeIf false
+                if (whole.acceptanceScore < threshold || whole.margin < .16f) return@takeIf false
                 val weakest = listOf(vector(a, mid), vector(mid, b)).minOf { half ->
-                    half?.let(match)?.takeIf { it.contactId == whole.contactId }?.cosineSimilarity ?: -1f
+                    half?.let(match)?.takeIf { it.contactId == whole.contactId }?.acceptanceScore ?: -1f
                 }
-                if (whole.cosineSimilarity >= .86f && weakest >= .74f) candidate(a, whole.contactId)
-                weakest >= .84f - .08f
+                if (whole.acceptanceScore >= threshold + .02f && weakest >= threshold - .10f) candidate(a, whole.contactId)
+                weakest >= threshold - .08f
             }?.contactId
             val id = resolve(LiteWindow.Decision.Evidence(SpeechSpan(a, b), v, b - a, name, true, true))
             caption.copy(speakerId = id, contactId = name).also { previous = v to it }
