@@ -190,8 +190,10 @@ class CaptionPipelineTest {
     @Suppress("UNCHECKED_CAST")
     private fun activity() = field("activities") as MutableList<SpeakerActivity>
     private fun accept(result: AsrResult) { call("acceptResult", result) }
-    private fun field(name: String): Any? = CaptionPipeline::class.java.getDeclaredField(name).let { it.isAccessible = true; it.get(pipeline) }
-    private fun set(name: String, value: Any) { CaptionPipeline::class.java.getDeclaredField(name).let { it.isAccessible = true; it.set(pipeline, value) } }
-    private fun call(name: String, vararg args: Any): Any? = CaptionPipeline::class.java.declaredMethods
+    private val implementation = listOf(CaptionPipeline::class.java, LiveCaptionSession::class.java)
+    private fun member(name: String) = implementation.flatMap { it.declaredFields.toList() }.single { it.name == name }.apply { isAccessible = true }
+    private fun field(name: String): Any? = member(name).get(pipeline)
+    private fun set(name: String, value: Any) = member(name).set(pipeline, value)
+    private fun call(name: String, vararg args: Any): Any? = implementation.flatMap { it.declaredMethods.toList() }
         .single { it.name == name && it.parameterCount == args.size }.let { it.isAccessible = true; it.invoke(pipeline, *args) }
 }

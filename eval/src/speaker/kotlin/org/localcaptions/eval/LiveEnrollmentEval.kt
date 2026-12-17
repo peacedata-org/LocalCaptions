@@ -6,29 +6,35 @@ import java.nio.ByteOrder
 import javax.sound.sampled.AudioSystem
 import org.localcaptions.core.*
 
+internal fun readPcm(file: File, seconds: Int? = null): FloatArray {
+    val b = AudioSystem.getAudioInputStream(file).use { if (seconds == null) it.readAllBytes() else it.readNBytes(32000 * seconds) }
+    val shorts = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    return FloatArray(shorts.remaining()) { shorts.get() / 32768f }
+}
+
+internal fun publicViews(id: String, files: List<File>, extract: (FloatArray) -> FloatArray,
+    trim: (FloatArray) -> FloatArray): List<VoiceProfile> {
+    val takes = files.take(12).map { trim(readPcm(it, 8)) }.filter { it.size >= 24000 }.onEach(::normalizeTake)
+    val ps = takes.map { VoiceProfile(contactId = id, embedding = extract(it), modelId = "campplus",
+        modelVersion = "zh-en-16k-advanced-2023", quality = ProfileQuality(it.size / 16L)) }
+    val keep = consistentTakes(ps)
+    val ms = keep.sumOf { ps[it].quality.cleanSpeechMs }; println("LIVE enrollment kept=${keep.size}/${takes.size} ms=$ms")
+    if (ms < 20000) return emptyList()
+    return enrollmentViews(ps, takes, keep, extract)
+}
+
 /** Disjoint public utterances, independent enrollment, no transcript or embedding output. */
 internal fun evaluateLive(dir: File, extract: (FloatArray) -> FloatArray, vad: (FloatArray) -> Float,
     trim: (FloatArray) -> FloatArray) {
-    fun read(file: File, seconds: Int): FloatArray {
-        val b = AudioSystem.getAudioInputStream(file).use { it.readNBytes(32000 * seconds) }
-        val shorts = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        return FloatArray(shorts.remaining()) { shorts.get() / 32768f }
-    }
     val groups = dir.listFiles()!!.sortedBy { it.name }.groupBy { it.name.substringBefore('-') }
     val contacts = groups.keys.map { Contact(id = it, name = it, isSelf = true) }
     val profiles = groups.flatMap { (id, files) ->
-        val takes = files.take(12).map { trim(read(it, 8)) }.filter { it.size >= 24000 }.onEach(::normalizeTake)
-        val ps = takes.map { VoiceProfile(contactId = id, embedding = extract(it), modelId = "campplus",
-            modelVersion = "zh-en-16k-advanced-2023", quality = ProfileQuality(it.size / 16L)) }
-        val keep = consistentTakes(ps)
-        val ms = keep.sumOf { ps[it].quality.cleanSpeechMs }; println("LIVE enrollment kept=${keep.size}/${takes.size} ms=$ms")
-        if (ms < 20000) return@flatMap emptyList()
-        enrollmentViews(ps, takes, keep, extract).fold(emptyList<VoiceProfile>()) { a, p -> retainedProfiles(a, p, 16) }
+        publicViews(id, files, extract, trim).fold(emptyList<VoiceProfile>()) { a, p -> retainedProfiles(a, p, 16) }
     }
     val positive = mutableListOf<Float>(); val impostor = mutableListOf<Float>()
     var trials = 0; var correct = 0; var wrong = 0; var openFalse = 0; var eligible = 0
     for ((id, files) in groups.filterKeys { k -> profiles.any { it.contactId == k } }) for (file in files.slice(18..37)) {
-        val pcm = read(file, 5); trials++
+        val pcm = readPcm(file, 5); trials++
         for (open in listOf(false, true)) {
             val known = contacts.filterNot { open && it.id == id }; val window = LiteWindow(); val memory = LiteVoiceMemory()
             val directory = LiteContacts("campplus", "zh-en-16k-advanced-2023", known, profiles)

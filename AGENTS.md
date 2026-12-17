@@ -44,6 +44,8 @@ python3 tools/asr_eval.py run --set golos-quick --serial <serial>
 
 Results go to `eval-data/results/` and the printed Δ compares with the previous run. For ASR changes, report WER/CER plus latency, stability and RTF in the PR. Details: `docs/evaluation.md`.
 
+Every recognition change must report before/after tuning and held-out rows from `python3 tools/voice_bench.py --label "what changed"` in `docs/bench-progress.md`. Use `--quick` only for iteration, not acceptance. Speaker and ASR accuracy are host tests; phones are for performance and UX. See `docs/evaluation.md#voice-bench`.
+
 ## Git workflow (mandatory)
 
 - The root checkout stays on `main`, clean and up to date (`git pull --ff-only`). Never develop there.
@@ -53,7 +55,7 @@ Results go to `eval-data/results/` and the printed Δ compares with the previous
 
 ## Rules
 
-- Privacy: never commit user audio, transcripts, voice profiles or device diagnostics. `eval-data/` and `artifacts/` are gitignored; only public corpora (Golos) go in `eval-data/`.
+- Privacy: never commit user audio, transcripts, voice profiles or device diagnostics. `eval-data/` and `artifacts/` are gitignored; only public corpora (Golos, RuLS) go in `eval-data/`.
 - Keep it simple: small single-purpose classes, plain functions over frameworks.
 - Do not add the INTERNET permission or any cloud dependency.
 - Credit third-party data and models (licenses in `third_party/`, Golos in `docs/evaluation.md`).
