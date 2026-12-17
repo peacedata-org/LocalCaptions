@@ -24,10 +24,22 @@ private class Replay(known: List<Contact>, saved: List<VoiceProfile>, val funnel
 }
 
 internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatArray, vad: (FloatArray) -> Float,
-    trim: (FloatArray) -> FloatArray) {
+    trim: (FloatArray) -> FloatArray, experiment: String? = null) {
+    val base = experiment == "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+    if (experiment != null) {
+        require(File(dir, "sessions.tsv").readLines().all { it.startsWith("tuning-") })
+        measure(dir, extract)
+    }
     val views = File(dir, "enroll").listFiles()!!.sortedBy { it.name }.groupBy { it.name.split('_')[1] }
-        .mapValues { (id, files) -> publicViews(id, files, extract, trim).also { require(it.isNotEmpty()) } }
-    val options = if (dir.name == "sweep") sweepOptions(dir, extract) else if (File(dir, "switch-costs").exists()) {
+        .mapValues { (id, files) -> publicViews(id, files, extract, trim, if (base) .25 else .55).also { require(it.isNotEmpty()) } }
+    val options = if (experiment != null) {
+        buildMap {
+            for (cut in 36..84 step 4) for (gap in listOf(8, 12, 16)) {
+                put("-$experiment-$cut-${cut - gap}", CaptionScoring(cut, edge = cut - gap, edgeMs = 1200,
+                    matchFloor = if (base) .20f else .60f))
+            }
+        }
+    } else if (dir.name == "sweep") sweepOptions(dir, extract) else if (File(dir, "switch-costs").exists()) {
         require(File(dir, "sessions.tsv").readLines().all { it.startsWith("tuning-") })
         listOf(2, 4, 6).associate { "-$it" to CaptionScoring(cutoff = 72, edge = 60, edgeMs = 1200, switchCost = it) }
     } else mapOf("" to CaptionScoring.production)
@@ -72,6 +84,39 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
 private fun <T> cached(run: (FloatArray) -> T): (FloatArray) -> T {
     val cache = mutableMapOf<java.nio.FloatBuffer, T>()
     return { pcm -> cache.getOrPut(java.nio.FloatBuffer.wrap(pcm.copyOf())) { run(pcm) } }
+}
+
+// Verification diagnostic, not used to select the naming threshold.
+private fun measure(dir: File, extract: (FloatArray) -> FloatArray) {
+    val clips = File(dir, "enroll").listFiles()!!.sortedBy { it.name }
+        .map { it.name.split('_')[1] to readPcm(it) }.filter { it.second.size >= 48000 }
+    require(clips.map { it.first }.distinct().size > 1 && clips.size > clips.distinctBy { it.first }.size)
+    val cpu = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+    val sample = readPcm(File(dir, "tuning-00.wav")).copyOf(48000)
+    repeat(5) { extract(sample) }
+    val startCpu = cpu.processCpuTime
+    repeat(40) { extract(sample) }
+    println("CPU ms/3s=${(cpu.processCpuTime - startCpu) / 40e6}")
+    val times = mutableListOf<Long>()
+    val vectors = clips.map { (_, pcm) ->
+        val input = pcm.copyOf(48000)
+        val start = System.nanoTime()
+        extract(input).also { times += System.nanoTime() - start }
+    }
+    val pairs = vectors.indices.flatMap { i -> (0 until i).map { j ->
+        vectors[i].indices.sumOf { vectors[i][it].toDouble() * vectors[j][it] } to (clips[i].first == clips[j].first)
+    } }.sortedByDescending { it.first }
+    val positives = pairs.count { it.second }
+    var hits = 0
+    for ((i, pair) in pairs.withIndex()) {
+        if (pair.second) hits++
+        val far = (i + 1 - hits).toDouble() / (pairs.size - positives)
+        val frr = 1.0 - hits.toDouble() / positives
+        if (far >= frr) {
+            println("VERIFY clips=${clips.size} eer%=${50 * (far + frr)} medianMs=${times.sorted()[times.size / 2] / 1e6}")
+            break
+        }
+    }
 }
 
 private fun cohortVectors(dir: File, extract: (FloatArray) -> FloatArray): List<FloatArray> {

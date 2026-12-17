@@ -41,7 +41,7 @@ open class LiveCaptionSession(
         for (r in ready) {
             val model = "campplus"
             val version = "zh-en-16k-advanced-2023"
-            val matcher = ContactMatcher(MatchThresholds(minimumSpeechMs = 700))
+            val matcher = ContactMatcher(MatchThresholds(ordinarySimilarity = scoring.matchFloor, minimumSpeechMs = 700))
             val observations = mutableMapOf<Long, LiteWindow.Decision.Evidence>()
             val identify = { v: FloatArray ->
                 matcher.identify(v, model, version, contacts, profiles, r.endMs - r.startMs, r.endMs,

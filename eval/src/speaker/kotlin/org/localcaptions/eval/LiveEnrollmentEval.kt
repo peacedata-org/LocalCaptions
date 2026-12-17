@@ -13,11 +13,11 @@ internal fun readPcm(file: File, seconds: Int? = null): FloatArray {
 }
 
 internal fun publicViews(id: String, files: List<File>, extract: (FloatArray) -> FloatArray,
-    trim: (FloatArray) -> FloatArray): List<VoiceProfile> {
+    trim: (FloatArray) -> FloatArray, minimum: Double = .55): List<VoiceProfile> {
     val takes = files.take(12).map { trim(readPcm(it, 8)) }.filter { it.size >= 24000 }.onEach(::normalizeTake)
     val ps = takes.map { VoiceProfile(contactId = id, embedding = extract(it), modelId = "campplus",
         modelVersion = "zh-en-16k-advanced-2023", quality = ProfileQuality(it.size / 16L)) }
-    val keep = consistentTakes(ps)
+    val keep = consistentTakes(ps, minimum)
     val ms = keep.sumOf { ps[it].quality.cleanSpeechMs }; println("LIVE enrollment kept=${keep.size}/${takes.size} ms=$ms")
     if (ms < 20000) return emptyList()
     return enrollmentViews(ps, takes, keep, extract)
