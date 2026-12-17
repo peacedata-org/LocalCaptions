@@ -1,0 +1,227 @@
+package org.localcaptions.core
+
+/** Streaming identity, evidence and caption state shared by Android and deterministic host replay. */
+open class LiveCaptionSession(
+    protected val fullIdentityFreshnessMs: Long = 15_000,
+    private val liteTrace: ((MatchDecision) -> Unit)? = null,
+    private val vetoTrace: ((MatchDecision) -> Unit)? = null,
+    private val slotTrace: (String, Long?, String?, String?) -> Unit = { _, _, _, _ -> },
+) {
+    protected var registry = SpeakerIdRegistry("")
+    val store = SessionCaptionStore()
+    protected val aligner = CaptionAligner()
+    protected val liteAligner = CaptionAligner.lite()
+    protected val lock = Any()
+    protected val activities = mutableListOf<SpeakerActivity>()
+    protected val results = linkedMapOf<String, AsrResult>()
+    protected val liteSlots = mutableMapOf<String, LiteContacts.Slot>()
+    protected val liteWindow = LiteWindow()
+    protected val liteMemory = LiteVoiceMemory()
+    protected var lastLiteEvidenceMs = 0L
+    protected var liteNext = 0
+    protected data class NamedEvidence(val contactId: String, val span: SpeechSpan)
+    protected val liteVoiceEvidence = mutableMapOf<String, MutableList<SpeechSpan>>()
+    protected val liteAutoEvidence = mutableMapOf<String, MutableList<NamedEvidence>>()
+    protected data class FullIdentityEvidence(val contactId: String, val span: SpeechSpan, val validUntilMs: Long)
+    protected val fullAutoEvidence = mutableMapOf<String, MutableList<FullIdentityEvidence>>()
+    @Volatile protected var contacts = emptyList<Contact>()
+    @Volatile protected var profiles = emptyList<VoiceProfile>()
+    @Volatile protected var preferences = AppPreferences()
+    @Volatile protected var latestMs = 0L
+    var onChanged: () -> Unit = {}
+    protected val historySamples = HistorySamples()
+    protected fun advanceLite(chunk: AudioChunk, modelId: String?, modelVersion: String?,
+        vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray?) {
+        if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
+            liteMemory.id?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
+            liteMemory.deactivate()
+        }
+        if (modelId == null || modelVersion == null) return
+        val directory = LiteContacts(modelId, modelVersion, contacts, profiles,
+            preferences.automaticRecognition, liteTrace)
+        val decision = liteWindow.accept(chunk, vad, extract, directory::probe)
+        when (decision) {
+            LiteWindow.Decision.Wait -> return
+            LiteWindow.Decision.Reject -> {
+                slotTrace(liteWindow.rejection ?: "reject", null, liteMemory.id, null)
+                liteMemory.id?.let { id ->
+                    val automatic = store.binding(id)?.source == BindingSource.AUTOMATIC
+                    store.revokeAutomatic(id); liteSlots[id]?.interrupt()
+                    if (automatic) liteMemory.deactivate()
+                }
+                realign(); return
+            }
+            is LiteWindow.Decision.Evidence -> Unit
+        }
+        val vector = decision.vector
+        // A debug-only observation: explain high scores vetoed before naming, without updating any slot.
+        if (decision.verifiedContact == null) vetoTrace?.let { trace ->
+            ContactMatcher().identify(vector, modelId, modelVersion, contacts, profiles,
+                decision.speechMs, chunk.endMs, automaticRecognition = preferences.automaticRecognition,
+                trace = trace)
+        }
+        val previous = liteMemory.id
+        val id = liteMemory.resolve(decision, { store.binding(it) != null }, confirmedContact = { track ->
+            val bound = store.binding(track)
+            if (bound?.source == BindingSource.MANUAL) null else liteSlots[track]?.confirmed(chunk.endMs)
+                ?: bound?.contactId
+        }) {
+            val sample = VoiceProfile(contactId = "lite", modelId = modelId, modelVersion = modelVersion,
+                embedding = vector, quality = ProfileQuality(decision.speechMs))
+            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
+        }
+        if (id == null) {
+            slotTrace(liteMemory.rejection ?: "unresolved", decision.speechMs, previous, null)
+            vector.fill(0f)
+            previous?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
+            liteMemory.deactivate(); realign(); return
+        }
+        if (previous != null && previous != id) {
+            store.revokeAutomatic(previous); liteSlots[previous]?.interrupt()
+        }
+        val slot = liteSlots.getOrPut(id) { LiteContacts.Slot() }
+        val prior = slot.confirmed(chunk.endMs)
+        val contact = directory.observe(slot, decision, chunk.endMs)
+        if (contact == null || store.binding(id)?.contactId != contact) store.revokeAutomatic(id)
+        slotTrace(if (contact == null) "abstain" else if (contact == prior) "hold" else "bind", decision.speechMs, id, contact)
+        if (preferences.saveSummaries) historySamples.offerLite(id, decision, modelId, modelVersion)
+        vector.fill(0f)
+        lastLiteEvidenceMs = chunk.endMs
+        val span = decision.span
+        recordLiteVoiceEvidence(id, span)
+        synchronized(lock) { activities.add(SpeakerActivity(id, span.startMs, span.endMs)); trimActivities(chunk.endMs) }
+        if (contact != null) confirmLite(id, contact, span)
+        realign()
+    }
+
+    private fun confirmLite(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
+        if (store.binding(id)?.source == BindingSource.MANUAL) return@synchronized
+        val promote = liteAutoEvidence[id].isNullOrEmpty()
+        if (promote) {
+            liteVoiceEvidence[id].orEmpty().forEach { recordLiteAutoEvidence(id, contact, it) }
+            slotTrace("promote", span.endMs - span.startMs, id, contact)
+        }
+        recordLiteAutoEvidence(id, contact, span)
+        store.bindAutomatic(id, contact, includePast = promote)
+        Unit
+    }
+
+    private fun recordLiteVoiceEvidence(id: String, span: SpeechSpan) = synchronized(lock) {
+        val spans = liteVoiceEvidence.getOrPut(id) { mutableListOf() }
+        val previous = spans.lastOrNull()
+        if (previous != null && span.startMs <= previous.endMs)
+            spans[spans.lastIndex] = SpeechSpan(previous.startMs, maxOf(previous.endMs, span.endMs))
+        else spans.add(span)
+    }
+
+    private fun recordLiteAutoEvidence(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
+        val spans = liteAutoEvidence.getOrPut(id) { mutableListOf() }
+        val previous = spans.lastOrNull()
+        if (previous != null && previous.contactId == contact && span.startMs <= previous.span.endMs)
+            spans[spans.lastIndex] = NamedEvidence(contact, SpeechSpan(previous.span.startMs, maxOf(previous.span.endMs, span.endMs)))
+        else spans.add(NamedEvidence(contact, span))
+    }
+
+    private fun coveredBy(spans: List<SpeechSpan>, start: Long, end: Long): Boolean {
+        var cursor = start
+        for (span in spans.sortedBy { it.startMs }) {
+            if (span.endMs <= cursor) continue
+            if (span.startMs > cursor) return false
+            cursor = maxOf(cursor, span.endMs)
+            if (cursor >= end) return true
+        }
+        return false
+    }
+
+    private fun applyLiteConfidence(caption: Caption): Caption {
+        val id = caption.speakerId ?: return caption
+        val voice = liteVoiceEvidence[id] ?: return caption
+        val binding = store.binding(id)
+        val contact = binding?.contactId ?: caption.contactId
+        val automatic = binding?.source != BindingSource.MANUAL && contact != null
+        val voiceCovered = coveredBy(voice, caption.startMs, caption.endMs)
+        val contactCovered = !automatic || coveredBy(liteAutoEvidence[id].orEmpty()
+            .filter { it.contactId == contact }.map { it.span }, caption.startMs, caption.endMs)
+        return caption.copy(uncertain = caption.uncertain || !voiceCovered || !contactCovered)
+    }
+
+    protected fun recordFullAutoEvidence(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
+        fullAutoEvidence.getOrPut(id) { mutableListOf() }
+            .add(FullIdentityEvidence(contact, span, span.endMs + fullIdentityFreshnessMs))
+    }
+
+    protected fun revokeFullAutomatic(id: String, fromMs: Long) {
+        store.revokeAutomatic(id)
+        synchronized(lock) {
+            fullAutoEvidence[id]?.let { records ->
+                records.indices.forEach { index ->
+                    records[index] = records[index].copy(validUntilMs = minOf(records[index].validUntilMs, fromMs))
+                }
+            }
+        }
+    }
+
+    /** Experimental score/freshness vetoes, not calibrated probabilities of speaker identity. */
+    private fun applyFullConfidence(caption: Caption): Caption {
+        val id = caption.speakerId ?: return caption
+        val binding = store.binding(id)
+        if (binding?.source == BindingSource.MANUAL) return caption
+        val contact = caption.contactId ?: binding?.contactId ?: return caption
+        val relevant = activities.filter { it.endMs > caption.startMs && it.startMs < caption.endMs }
+        val clean = relevant.filter { it.sessionSpeakerId == id && !it.overlap && (it.score ?: 0f) >= .8f }
+            .map { SpeechSpan(it.startMs, it.endMs) }
+        val competing = relevant.any { it.sessionSpeakerId != id || it.overlap || (it.score ?: 0f) < .8f }
+        val confidentCoverage = !competing && coveredBy(clean, caption.startMs, caption.endMs)
+        val freshIdentity = fullAutoEvidence[id].orEmpty().any { evidence ->
+            evidence.contactId == contact && evidence.span.startMs <= caption.endMs &&
+                evidence.span.endMs <= caption.endMs + 3000 && caption.endMs <= evidence.validUntilMs &&
+                caption.endMs - evidence.span.endMs <= fullIdentityFreshnessMs
+        }
+        return caption.copy(uncertain = caption.uncertain || !confidentCoverage || !freshIdentity)
+    }
+    protected fun acceptResult(result: AsrResult) {
+        synchronized(lock) {
+            results[result.segmentId] = result
+            while (results.size > 120) results.remove(results.keys.first())
+            results.entries.removeAll { latestMs - it.value.endMs > 60_000 }
+        }
+        realign()
+    }
+    protected fun realign() {
+        synchronized(lock) {
+            for (result in results.values) {
+                val previous = store.segmentCaptions(result.segmentId)
+                val hasLiteEvidence = liteVoiceEvidence.values.any { spans -> spans.any { it.endMs > result.startMs && it.startMs < result.endMs } }
+                val aligned = (if (hasLiteEvidence) liteAligner else aligner).align(result, activities).map { fresh ->
+                    val prior = previous.firstOrNull { it.id == fresh.id }
+                        ?: previous.firstOrNull { it.startMs <= fresh.startMs && it.endMs >= fresh.endMs }
+                    val confirmed = prior?.speakerId?.let { store.binding(it)?.status == BindingStatus.CONFIRMED } == true
+                    val preserve = !hasLiteEvidence ||
+                        confirmed || prior?.contactId != null
+                    val emissionSplit = result.emissionWordTimings && fresh.id != result.segmentId
+                    val identity = if (!emissionSplit && preserve && prior?.isFinal == true && prior.speakerId != null && (!prior.uncertain || confirmed)) {
+                        // Keep confirmed authorship, but late overlap/conflict MUST make the text visible again.
+                        fresh.copy(speakerId = prior.speakerId, contactId = prior.contactId,
+                            overlap = prior.overlap || fresh.overlap,
+                            uncertain = fresh.uncertain || fresh.speakerId != prior.speakerId || prior.overlap)
+                    } else fresh
+                    val safe = identity.copy(speakerId = identity.speakerId?.takeUnless { it.startsWith("pending:") },
+                        detectedSpeakerIds = identity.detectedSpeakerIds.filterNot { it.startsWith("pending:") })
+                    if (hasLiteEvidence) applyLiteConfidence(safe) else applyFullConfidence(safe)
+                }
+                store.replaceSegment(result.segmentId, aligned)
+            }
+        }
+        onChanged()
+    }
+    protected fun trimActivities(now: Long) {
+        activities.removeAll { now - it.endMs > 60_000 }
+        val expired = liteVoiceEvidence.filter { (id, spans) ->
+            id != liteMemory.id && spans.all { now - it.endMs > 60_000 }
+        }.keys
+        expired.forEach { liteVoiceEvidence.remove(it); liteAutoEvidence.remove(it) }
+        fullAutoEvidence.values.forEach { records -> records.removeAll { now - it.validUntilMs > 60_000 } }
+        fullAutoEvidence.entries.removeAll { it.value.isEmpty() }
+    }
+    fun visibleCaptions(): List<Caption> = store.visibleCaptions(contacts)
+}
