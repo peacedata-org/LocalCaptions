@@ -35,10 +35,10 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
             val first = turns.map { mutableMapOf<String, Long>() }
             val evidence = linkedSetOf<SpeakerActivity>()
             var now = 0L
-            fun label(c: Caption) = c.contactId ?: c.speakerId ?: "-"
+            fun label(c: Caption) = if (hasCaptionSpeaker(c.speakerId, c.uncertain, c.overlap)) c.contactId ?: c.speakerId!! else "-"
             session.onChanged = {
                 session.latestActivity()?.let(evidence::add)
-                for (c in session.visibleCaptions()) if (c.speakerId != null) turns.forEachIndexed { i, t ->
+                for (c in session.visibleCaptions()) if (label(c) != "-") turns.forEachIndexed { i, t ->
                     if (c.startMs <= t.last && c.endMs > t.first && c.endMs > c.startMs)
                         first[i].putIfAbsent(label(c), now - t.first)
                 }

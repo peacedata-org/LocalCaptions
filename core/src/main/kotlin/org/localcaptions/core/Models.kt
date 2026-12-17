@@ -107,6 +107,9 @@ data class SpeakerBinding(
     val status: BindingStatus = BindingStatus.CONFIRMED,
 )
 
+/** The reader can identify this line, regardless of the user’s selected highlight style. */
+fun hasCaptionSpeaker(id: String?, uncertain: Boolean, overlap: Boolean) = id != null && !uncertain && !overlap
+
 data class Caption(
     val id: String,
     val startMs: Long,

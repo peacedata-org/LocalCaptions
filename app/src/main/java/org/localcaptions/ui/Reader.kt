@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactType
+import org.localcaptions.core.hasCaptionSpeaker
 import org.localcaptions.core.startsReaderParagraph
 import androidx.compose.ui.res.painterResource
 import org.localcaptions.R
@@ -48,7 +49,7 @@ private val darkMarkers = listOf(0xFF244562, 0xFF816239, 0xFF44375E, 0xFF496D58,
 
 private val UiCaption.bound get() = contactId != null && !uncertain
 private val UiCaption.label get() = if (isSelf) "Я" else speakerName
-private val UiCaption.hasSpeaker get() = speakerId != null && !uncertain && !overlap
+private val UiCaption.hasSpeaker get() = hasCaptionSpeaker(speakerId, uncertain, overlap)
 
 @Composable
 internal fun Glyph(resource: Int, description: String? = null) =
