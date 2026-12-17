@@ -133,24 +133,48 @@ open class LiveCaptionSession(
         return false
     }
 
-    private fun applyLiteConfidence(caption: Caption, emissionSplit: Boolean): Caption {
+    private fun applyLiteConfidence(caption: Caption): Caption {
         val id = caption.speakerId ?: return caption
         val voice = liteVoiceEvidence[id] ?: return caption
         val binding = store.binding(id)
-        if (binding?.source == BindingSource.MANUAL) return caption.copy(uncertain = caption.uncertain ||
-            !coveredBy(voice, caption.startMs, caption.endMs))
-        // Same-name windows are already coalesced. Never vote across a competing name.
-        val named = liteAutoEvidence[id].orEmpty().filter {
-            it.span.startMs < caption.endMs && it.span.endMs > caption.startMs
-        }
-        val contact = caption.contactId ?: binding?.contactId ?: named.firstOrNull()?.contactId
-        if (contact == null) return caption.copy(uncertain = caption.uncertain ||
-            !coveredBy(voice, caption.startMs, caption.endMs))
-        val duration = named.sumOf { minOf(it.span.endMs, caption.endMs) - maxOf(it.span.startMs, caption.startMs) }
-        val length = caption.endMs - caption.startMs
-        val confident = !caption.overlap && named.all { it.contactId == contact } &&
-            if (emissionSplit) duration == length else !caption.uncertain && duration * 3 >= length * 2
+        if (binding?.source == BindingSource.MANUAL || liteAutoEvidence[id].isNullOrEmpty())
+            return caption.copy(uncertain = caption.uncertain || !coveredBy(voice, caption.startMs, caption.endMs))
+        val contact = namedInside(id, caption.startMs, caption.endMs)
+        val expected = caption.contactId ?: binding?.contactId
+        val confident = !caption.uncertain && contact != null && (expected == null || expected == contact)
         return caption.copy(contactId = if (confident) contact else caption.contactId, uncertain = !confident)
+    }
+
+    private fun namedInside(id: String, start: Long, end: Long) = liteAutoEvidence[id].orEmpty()
+        .singleOrNull { it.span.startMs < end && it.span.endMs > start }
+        ?.takeIf { it.span.startMs <= start && it.span.endMs >= end }?.contactId
+
+    // Emission times are approximate. Keep boundary words visible and require an extra
+    // second of continuous, uncontested named speech on both sides of any recovered words.
+    private fun recoverInterior(result: AsrResult, aligned: List<Caption>): List<Caption> {
+        val words = result.words
+        if (!result.isFinal || !result.emissionWordTimings || liteAutoEvidence.isEmpty() ||
+            aligned.any { !it.uncertain || it.speakerId?.let(store::binding)?.source == BindingSource.MANUAL } ||
+            !result.validWordTimes() || words.joinToString(" ") { it.text } != result.text) return aligned
+        val edges = listOf(result.startMs) + words.zipWithNext().map { (a, b) -> (a.endMs + b.startMs) / 2 } + result.endMs
+        val labels = words.indices.map { i ->
+            val start = edges[i] - 1000
+            val end = edges[i + 1] + 1000
+            val active = activities.filter { it.endMs > start && it.startMs < end }
+            if (active.any { it.overlap }) return@map null
+            val id = active.map { it.sessionSpeakerId }.distinct().singleOrNull() ?: return@map null
+            val contact = namedInside(id, start, end) ?: return@map null
+            val binding = store.binding(id)
+            if (binding == null || binding.source == BindingSource.AUTOMATIC && binding.contactId == contact)
+                id to contact else null
+        }
+        if (labels.all { it == null }) return aligned
+        val cuts = listOf(0) + (1 until words.size).filter { labels[it] != labels[it - 1] } + words.size
+        return cuts.zipWithNext().map { (a, b) ->
+            val label = labels[a]
+            Caption("${result.segmentId}:${edges[a]}", edges[a], edges[b], words.subList(a, b).joinToString(" ") { it.text },
+                label?.first, label?.second, isFinal = true, uncertain = label == null)
+        }
     }
 
     protected fun recordFullAutoEvidence(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
@@ -215,9 +239,9 @@ open class LiveCaptionSession(
                     } else fresh
                     val safe = identity.copy(speakerId = identity.speakerId?.takeUnless { it.startsWith("pending:") },
                         detectedSpeakerIds = identity.detectedSpeakerIds.filterNot { it.startsWith("pending:") })
-                    if (hasLiteEvidence) applyLiteConfidence(safe, emissionSplit) else applyFullConfidence(safe)
+                    if (hasLiteEvidence) applyLiteConfidence(safe) else applyFullConfidence(safe)
                 }
-                store.replaceSegment(result.segmentId, aligned)
+                store.replaceSegment(result.segmentId, if (hasLiteEvidence) recoverInterior(result, aligned) else aligned)
             }
         }
         onChanged()

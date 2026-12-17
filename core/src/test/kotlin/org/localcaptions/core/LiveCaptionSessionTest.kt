@@ -20,29 +20,35 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
         assertFalse(caption.uncertain)
     }
 
-    @Test fun twoThirdsOfNamedTimeSuffices() {
-        assertFalse(lateCaption(667).uncertain)
-    }
-
-    @Test fun smallerMajorityDoesNotNameTheSpeaker() {
-        val caption = lateCaption(666)
+    @Test fun partialEvidenceDoesNotNameWholeCaption() {
+        val caption = lateCaption(900)
         assertTrue(caption.uncertain)
         assertNull(caption.contactId)
     }
 
-    @Test fun emissionSplitRequiresNamedEvidenceAcrossTheEntireGroup() {
-        activities.add(SpeakerActivity("a", 0, 500))
-        activities.add(SpeakerActivity("b", 500, 1000))
-        for (a in activities) {
-            val id = a.sessionSpeakerId
-            liteVoiceEvidence[id] = mutableListOf(SpeechSpan(a.startMs, a.endMs))
-            liteAutoEvidence[id] = mutableListOf(NamedEvidence(id, SpeechSpan(a.startMs, minOf(999, a.endMs))))
-        }
-        acceptResult(AsrResult("s", 0, 1000, "Да нет", listOf(WordTiming("Да", 0, 400),
-            WordTiming("нет", 600, 1000)), isFinal = true, emissionWordTimings = true))
-        val captions = store.allCaptions()
-        assertEquals(listOf("a", null), captions.map { it.contactId })
-        assertEquals(listOf(false, true), captions.map { it.uncertain })
+    private fun timedCaption(): List<Caption> {
+        val span = SpeechSpan(500, 4500)
+        activities.add(SpeakerActivity("a", 500, 4500))
+        liteVoiceEvidence["a"] = mutableListOf(span)
+        liteAutoEvidence["a"] = mutableListOf(NamedEvidence("owner", span))
+        acceptResult(AsrResult("s", 0, 5000, "Да или нет", listOf(WordTiming("Да", 0, 1000),
+            WordTiming("или", 2000, 3000), WordTiming("нет", 4000, 5000)),
+            isFinal = true, emissionWordTimings = true))
+        return store.allCaptions()
+    }
+
+    @Test fun recoverOnlyInteriorWordsWithoutLosingTextOrTime() {
+        val captions = timedCaption()
+        assertEquals(listOf(null, "owner", null), captions.map { it.contactId })
+        assertEquals(listOf(true, false, true), captions.map { it.uncertain })
+        assertEquals("Да или нет", captions.joinToString(" ") { it.text })
+        assertEquals(listOf(0L, 1500L, 3500L), captions.map { it.startMs })
+        assertEquals(listOf(1500L, 3500L, 5000L), captions.map { it.endMs })
+    }
+
+    @Test fun competingVoiceInGuardIntervalBlocksRecovery() {
+        activities.add(SpeakerActivity("b", 700, 800))
+        assertTrue(timedCaption().all { it.uncertain })
     }
 
     @Test fun manualUnbindingOverridesHistoricalEvidence() {
