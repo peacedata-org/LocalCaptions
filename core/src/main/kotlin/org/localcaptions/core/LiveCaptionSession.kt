@@ -137,12 +137,16 @@ open class LiveCaptionSession(
         val id = caption.speakerId ?: return caption
         val voice = liteVoiceEvidence[id] ?: return caption
         val binding = store.binding(id)
-        val contact = binding?.contactId ?: caption.contactId
+        val historical = liteAutoEvidence[id].orEmpty().singleOrNull {
+            it.span.startMs <= caption.startMs && it.span.endMs >= caption.endMs
+        }?.contactId
+        val contact = if (binding == null) historical ?: caption.contactId else binding.contactId
         val automatic = binding?.source != BindingSource.MANUAL && contact != null
         val voiceCovered = coveredBy(voice, caption.startMs, caption.endMs)
         val contactCovered = !automatic || coveredBy(liteAutoEvidence[id].orEmpty()
             .filter { it.contactId == contact }.map { it.span }, caption.startMs, caption.endMs)
-        return caption.copy(uncertain = caption.uncertain || !voiceCovered || !contactCovered)
+        return caption.copy(contactId = if (binding == null) contact else caption.contactId,
+            uncertain = caption.uncertain || !voiceCovered || !contactCovered)
     }
 
     protected fun recordFullAutoEvidence(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
