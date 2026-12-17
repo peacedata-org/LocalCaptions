@@ -24,6 +24,21 @@ class CaptionVoicesTest {
         assertNull(voices.attribute(short, { a }, ::match) { "slot" }!!.single().speakerId)
     }
 
+    @Test fun boundaryVetoPreventsBothImmediateAndPromotedNames() {
+        fun identify(left: FloatArray, right: FloatArray): Pair<String?, String?> {
+            val voices = CaptionVoices(CaptionScoring(edge = 68, edgeMs = 1000))
+            voices.append(audio())
+            val samples = listOf(a, a, a, left, right).iterator()
+            var candidate: String? = null
+            val caption = voices.attribute(final, { samples.next() }, ::match,
+                { _, name -> candidate = name }) { "slot" }!!.single()
+            return caption.contactId to candidate
+        }
+        assertEquals(null to null, identify(b, a))
+        assertEquals(null to null, identify(a, b))
+        assertEquals("a" to "a", identify(a, a))
+    }
+
     @Test fun splitOnWordBoundaryAndNeverBridgeMissingAudio() {
         val voices = CaptionVoices()
         voices.append(audio())

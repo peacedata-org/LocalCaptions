@@ -74,12 +74,13 @@ def score(session, turns, captions, first, activities):
     return dict(counts=counts, latency=latency, **{k: session[k] for k in ('key', 'condition', 'split')})
 
 
-def read_result(s):
+def read_result(s, suffix="", directory=None):
+    directory = directory or BENCH
     turns, captions, first, activities, funnel = [], [], {}, [], {}
     slots, corrections = defaultdict(Counter), []
-    for line in (BENCH / (s['key']+'.tsv')).read_text().splitlines():
+    for line in (directory / (s['key']+'.tsv')).read_text().splitlines():
         a, b, speaker, _ = line.split('\t'); turns.append((int(a), int(b), speaker))
-    for line in (BENCH / (s['key']+'.out')).read_text().splitlines():
+    for line in (directory / (s['key']+suffix+'.out')).read_text().splitlines():
         fields = line.split('\t')
         if fields[0] == 'funnel':
             funnel[fields[1]] = int(fields[2]); continue
@@ -159,7 +160,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True); parser.add_argument('--quick', action='store_true')
     parser.add_argument('--split', choices=('tuning', 'held-out'), help='replay just one partition')
+    parser.add_argument('--sweep', action='store_true', help='tuning only: cosine, AS-norm and S-norm grid')
     args = parser.parse_args()
+    if args.sweep and (args.quick or args.split == 'held-out'):
+        parser.error('sweep requires full tuning')
     BENCH.mkdir(parents=True, exist_ok=True)
     with (BENCH / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -169,10 +173,17 @@ def main():
                 for a in model['artifacts']:
                     if not valid(ASSETS / a['path'], a):
                         raise SystemExit(f"Missing/corrupt {a['path']}; restore the pinned assets (docs/models.md)")
-        sessions = prepare(args.quick, args.split)
-        subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval', '-PspeakerArgs=campplus,bench',
-                        '--max-workers=2'], cwd=ROOT, check=True)
-        report(sessions, args.label, 'quick' if args.quick else 'full', sha, start)
+        directory = BENCH.with_name('sweep') if args.sweep else BENCH
+        sessions = prepare(args.quick, 'tuning' if args.sweep else args.split, directory, args.sweep)
+        subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval',
+                        f'-PspeakerArgs=campplus,{directory.name}', '--max-workers=2'], cwd=ROOT, check=True)
+        if args.sweep:
+            print('top-cutoff-penalty correct owner S>C C>C nameGate')
+            for option in (directory / 'grid.txt').read_text().splitlines():
+                stats = summarize([read_result(dict(s, reference=None), '-' + option, directory) for s in sessions])
+                print(option, *(stats[k] for k in ('correct', 'owner', 'S>C', 'C>C', 'nameGate')))
+            return
+        report(sessions, args.label, 'v2-quick' if args.quick else 'v2-full', sha, start)
 
 
 if __name__ == '__main__':

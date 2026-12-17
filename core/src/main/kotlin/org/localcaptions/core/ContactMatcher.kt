@@ -17,7 +17,8 @@ data class MatchThresholds(
     }
 }
 
-data class ContactMatch(val contactId: String, val cosineSimilarity: Float, val margin: Float, val stable: Boolean)
+data class ContactMatch(val contactId: String, val cosineSimilarity: Float, val margin: Float, val stable: Boolean,
+    val acceptanceScore: Float = cosineSimilarity)
 
 class MatchDecision(val outcome: String, val bestId: String?, val score: Float?, val runnerUp: Float?, val threshold: Float, val speechMs: Long)
 

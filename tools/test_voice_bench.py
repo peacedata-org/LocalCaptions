@@ -3,6 +3,36 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from voice_bench import ERRORS, read_result, score, summarize
+from voice_corpus import roster
+
+
+class CorpusTest(unittest.TestCase):
+    def test_no_role_or_split_leakage(self):
+        splits = []
+        for split in range(2):
+            owners, known, strangers = set(), set(), set()
+            for i in range(35):
+                _, contacts, speakers = roster(split, i)
+                self.assertEqual(len(set(speakers)), 2 + i % 3)
+                owners.add(contacts[0]); known.update(contacts)
+                strangers.update(set(speakers) - set(contacts))
+            self.assertEqual(owners, known)
+            self.assertEqual((len(known), len(strangers)), (8, 12))
+            self.assertFalse(known & strangers)
+            splits.append(known | strangers)
+        self.assertFalse(splits[0] & splits[1])
+
+    def test_pinned_speakers_are_disjoint(self):
+        groups = {}
+        for line in Path(__file__).with_name('voxforge.tsv').read_text().splitlines():
+            speaker, filename, digest = line.split('\t')
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            login = filename.split('-20')[0].lower()
+            self.assertNotIn('anon', login)
+            self.assertEqual(groups.setdefault(login, speaker), speaker)
+        self.assertEqual(len(set(groups.values())), len(groups))
+        self.assertEqual({s for s in groups.values() if s.startswith('v')}, {f'v{i}' for i in range(40)})
+        self.assertEqual(len(groups), 40)
 
 
 class AttributionTest(unittest.TestCase):

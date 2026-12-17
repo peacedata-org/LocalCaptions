@@ -30,7 +30,7 @@ internal class SlotPromotion {
         val name = track.name
         if (name != null) {
             val segment = match(vector)
-            track.disagreements = if (segment?.contactId == name && segment.cosineSimilarity >= .60f) 0
+            track.disagreements = if (segment?.contactId == name && segment.acceptanceScore >= .60f) 0
                 else track.disagreements + 1
             if (track.disagreements >= 2) {
                 store.relabel(slot, track.candidates.filterValues { it == name }.keys, name, null)
@@ -43,7 +43,7 @@ internal class SlotPromotion {
             if (track.candidates.size > 600) track.candidates.remove(track.candidates.keys.first())
         }
         if (track.count < 3) return
-        val promoted = name ?: match(track.sum)?.takeIf { it.cosineSimilarity >= .88f && it.margin >= .16f }
+        val promoted = name ?: match(track.sum)?.takeIf { it.acceptanceScore >= .88f && it.margin >= .16f }
             ?.contactId ?: return
         track.name = promoted
         if (name == null) store.relabel(slot, track.candidates.filterValues { it == promoted }.keys, null, promoted)
