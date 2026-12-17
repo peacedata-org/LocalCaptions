@@ -4,6 +4,11 @@ package org.localcaptions.core
 internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScoring()) {
     private val audio = PcmRingBuffer()
     private var previous: Pair<FloatArray, Caption>? = null
+    // Online Viterbi: only the last strictly confirmed contact can compete with
+    // stranger. Keep the path-score lead, not a growing history of embeddings.
+    private var anchor: String? = null
+    private var lead = 0f
+    private var anchorEnd = 0L
     var endMs = 0L
         private set
 
@@ -11,6 +16,7 @@ internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScorin
         audio.clear()
         previous?.first?.fill(0f)
         previous = null
+        anchor = null
         endMs = 0
     }
 
@@ -61,7 +67,10 @@ internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScorin
             val threshold = scoring.threshold(b - a)
             val name = if (b - a < 1500) null else match(v)?.takeIf { whole ->
                 val mid = (a + b) / 2
-                if (whole.acceptanceScore < threshold || whole.margin < .16f) return@takeIf false
+                val continuing = anchor == whole.contactId && a - anchorEnd in 0..800
+                val cost = scoring.switchCost / 100f
+                val allowance = if (continuing) minOf(lead, cost) else 0f
+                if (whole.acceptanceScore < threshold - allowance || whole.margin < .16f) return@takeIf false
                 val weakest = listOf(vector(a, mid), vector(mid, b)).minOf { half ->
                     half?.let(match)?.takeIf { it.contactId == whole.contactId }?.acceptanceScore ?: -1f
                 }
@@ -74,8 +83,16 @@ internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScorin
                     if (!consistent(a) || !consistent(b - width)) return@takeIf false
                 }
                 if (whole.acceptanceScore >= threshold + .02f && weakest >= threshold - .10f) candidate(a, whole.contactId)
-                weakest >= threshold - .08f
+                val emission = minOf(whole.acceptanceScore - threshold, weakest - (threshold - .08f))
+                // Difference of the two max-plus recurrences, stranger emission = 0.
+                lead = if (continuing) lead.coerceIn(-cost, cost) + emission else cost + emission
+                emission >= 0f || continuing && lead >= 0f
             }?.contactId
+            if (scoring.switchCost > 0) {
+                anchor = name
+                if (name == null) lead = 0f
+                anchorEnd = b
+            }
             val id = resolve(LiteWindow.Decision.Evidence(SpeechSpan(a, b), v, b - a, name, true, true))
             caption.copy(speakerId = id, contactId = name).also { previous = v to it }
         }

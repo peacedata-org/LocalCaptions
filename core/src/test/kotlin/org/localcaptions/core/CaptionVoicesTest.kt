@@ -39,6 +39,23 @@ class CaptionVoicesTest {
         assertEquals("a" to "a", identify(a, a))
     }
 
+    @Test fun smoothingSpendsOnlyTheConfirmedContactsSwitchBudget() {
+        val voices = CaptionVoices(CaptionScoring(cutoff = 72, edge = 60, edgeMs = 1200, switchCost = 2))
+        fun identify(start: Long, v: FloatArray, score: Float): String? {
+            voices.append(audio(start))
+            val r = final.copy(startMs = start, endMs = start + 3000)
+            return voices.attribute(r, { v }, { match(it).copy(acceptanceScore = score) }) { "slot" }!!.single().contactId
+        }
+        assertNull(identify(0, a, .71f))
+        assertEquals("a", identify(3000, a, .79f))
+        assertEquals("a", identify(6000, a, .705f))
+        assertNull(identify(9000, a, .705f))
+        assertEquals("a", identify(12000, a, .79f))
+        assertNull(identify(15000, b, .71f))
+        assertEquals("b", identify(18000, b, .79f))
+        assertNull(identify(21100, b, .71f)) // PCM gap
+    }
+
     @Test fun splitOnWordBoundaryAndNeverBridgeMissingAudio() {
         val voices = CaptionVoices()
         voices.append(audio())

@@ -27,7 +27,10 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
     trim: (FloatArray) -> FloatArray) {
     val views = File(dir, "enroll").listFiles()!!.sortedBy { it.name }.groupBy { it.name.split('_')[1] }
         .mapValues { (id, files) -> publicViews(id, files, extract, trim).also { require(it.isNotEmpty()) } }
-    val options = if (dir.name == "sweep") sweepOptions(dir, extract) else mapOf("" to CaptionScoring.production)
+    val options = if (dir.name == "sweep") sweepOptions(dir, extract) else if (File(dir, "switch-costs").exists()) {
+        require(File(dir, "sessions.tsv").readLines().all { it.startsWith("tuning-") })
+        listOf(2, 4, 6).associate { "-$it" to CaptionScoring(cutoff = 72, edge = 60, edgeMs = 1200, switchCost = it) }
+    } else mapOf("" to CaptionScoring.production)
     GigaAMV4Asr(model).use { asr ->
         for (row in File(dir, "sessions.tsv").readLines()) {
             val (key, speakers) = row.split('\t')
@@ -44,6 +47,19 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
             val end = asr.flush()
             val embed = if (options.size == 1) extract else cached(extract)
             val fraction = if (options.size == 1) vad else cached(vad)
+            if (File(dir, "switch-costs").exists()) {
+                val matcher = ContactMatcher()
+                val seen = mutableSetOf<String>()
+                File(dir, "$key.early").printWriter().use { out ->
+                    for ((i, batch) in results.withIndex()) for (r in batch) {
+                        if (r.isFinal || r.endMs - r.startMs < 1800 || !seen.add(r.segmentId)) continue
+                        val v = embed(pcm.copyOfRange((r.startMs * 16).toInt(), (r.endMs * 16).toInt()))
+                        val m = matcher.identify(v, "campplus", "zh-en-16k-advanced-2023", known, profiles,
+                            r.endMs - r.startMs, r.endMs) ?: continue
+                        if (m.margin >= .16f) out.println("${r.startMs}\t${r.endMs}\t${m.contactId}\t${m.cosineSimilarity}\t${chunks[i].endMs}")
+                    }
+                }
+            }
             for ((suffix, scoring) in options) {
                 replay(dir, key, known, profiles, scoring, suffix, chunks, results, end, fraction, embed)
             }
