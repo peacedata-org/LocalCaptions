@@ -58,7 +58,7 @@ private fun <T> cached(run: (FloatArray) -> T): (FloatArray) -> T {
     return { pcm -> cache.getOrPut(java.nio.FloatBuffer.wrap(pcm.copyOf())) { run(pcm) } }
 }
 
-internal fun cohortVectors(dir: File, extract: (FloatArray) -> FloatArray): List<FloatArray> {
+private fun cohortVectors(dir: File, extract: (FloatArray) -> FloatArray): List<FloatArray> {
     val cohort = List(288) { index ->
         val file = File(dir, "cohort/${index.toString().padStart(3, '0')}.wav")
         normalizeEmbedding(extract(readPcm(file)))
@@ -70,6 +70,9 @@ internal fun cohortVectors(dir: File, extract: (FloatArray) -> FloatArray): List
 private fun sweepOptions(dir: File, extract: (FloatArray) -> FloatArray): Map<String, CaptionScoring> {
     val cohort = cohortVectors(dir, extract)
     val options = buildMap {
+        for (width in listOf(800L, 1000L, 1200L)) for (cutoff in 72..84 step 2) for (edge in 60..80 step 4) {
+            put("-edge$width-$cutoff-$edge", CaptionScoring(cutoff, edge = edge, edgeMs = width))
+        }
         for (top in listOf(0, 60, cohort.size)) {
             val range = when (top) {
                 0 -> 68..90

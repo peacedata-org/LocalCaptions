@@ -4,7 +4,7 @@ import kotlin.math.sqrt
 
 /** Thresholds in hundredths. A nonzero top selects symmetric impostor normalization. */
 class CaptionScoring(val cutoff: Int = 84, val shortPenalty: Int = 0, val top: Int = 0,
-    private val cohort: List<FloatArray> = emptyList()) {
+    private val cohort: List<FloatArray> = emptyList(), val edge: Int = 0, val edgeMs: Long = 1000) {
     init { require(top == 0 || top in 2..cohort.size) }
 
     internal fun threshold(ms: Long) = cutoff / 100f + if (ms < 2500) shortPenalty / 100f else 0f

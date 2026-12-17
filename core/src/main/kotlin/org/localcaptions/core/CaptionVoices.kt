@@ -65,6 +65,14 @@ internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScorin
                 val weakest = listOf(vector(a, mid), vector(mid, b)).minOf { half ->
                     half?.let(match)?.takeIf { it.contactId == whole.contactId }?.acceptanceScore ?: -1f
                 }
+                if (scoring.edge > 0) {
+                    val width = minOf(scoring.edgeMs, (b - a) / 2)
+                    fun consistent(start: Long): Boolean {
+                        val m = vector(start, start + width)?.let(match) ?: return false
+                        return m.contactId == whole.contactId && m.cosineSimilarity >= scoring.edge / 100f
+                    }
+                    if (!consistent(a) || !consistent(b - width)) return@takeIf false
+                }
                 if (whole.acceptanceScore >= threshold + .02f && weakest >= threshold - .10f) candidate(a, whole.contactId)
                 weakest >= threshold - .08f
             }?.contactId

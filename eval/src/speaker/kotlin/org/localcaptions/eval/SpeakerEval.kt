@@ -42,7 +42,7 @@ fun main(args: Array<String>) {
         else -> error("Unknown model: $model")
     }
     val dataset = args[1]
-    require(dataset in setOf("tuning", "held-out", "enroll", "live", "bench", "sweep", "cohort"))
+    require(dataset in setOf("tuning", "held-out", "enroll", "live", "bench", "sweep"))
     val thresholds = args.drop(2).map(String::toDouble)
     require(thresholds.isEmpty() || thresholds.size == 8)
     val extractor = if (model == "campplus") SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
@@ -86,14 +86,6 @@ fun main(args: Array<String>) {
         return FloatArray(v.size) { (v[it] / norm).toFloat() }
     }
     try {
-        if (dataset == "cohort") {
-            val cohort = cohortVectors(File(data, "sweep"), ::embedding)
-            File(data, "campplus-v2.tsv").printWriter().use { out ->
-                cohort.forEach { vector -> out.println(vector.joinToString("\t")) }
-            }
-            println("cohort: ${cohort.size} x ${cohort.first().size}")
-            return
-        }
         if (dataset in setOf("live", "bench", "sweep")) {
             val trim: (FloatArray) -> FloatArray = { pcm ->
                 vad.reset()
