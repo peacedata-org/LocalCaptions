@@ -20,6 +20,16 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
         assertFalse(caption.uncertain)
     }
 
+    @Test fun twoThirdsOfNamedTimeSuffices() {
+        assertFalse(lateCaption(667).uncertain)
+    }
+
+    @Test fun smallerMajorityDoesNotNameTheSpeaker() {
+        val caption = lateCaption(666)
+        assertTrue(caption.uncertain)
+        assertNull(caption.contactId)
+    }
+
     @Test fun manualUnbindingOverridesHistoricalEvidence() {
         store.bindManual("slot", null)
         assertNull(lateCaption(1000).contactId)

@@ -137,16 +137,19 @@ open class LiveCaptionSession(
         val id = caption.speakerId ?: return caption
         val voice = liteVoiceEvidence[id] ?: return caption
         val binding = store.binding(id)
-        val historical = liteAutoEvidence[id].orEmpty().singleOrNull {
-            it.span.startMs <= caption.startMs && it.span.endMs >= caption.endMs
-        }?.contactId
-        val contact = if (binding == null) historical ?: caption.contactId else binding.contactId
-        val automatic = binding?.source != BindingSource.MANUAL && contact != null
-        val voiceCovered = coveredBy(voice, caption.startMs, caption.endMs)
-        val contactCovered = !automatic || coveredBy(liteAutoEvidence[id].orEmpty()
-            .filter { it.contactId == contact }.map { it.span }, caption.startMs, caption.endMs)
-        return caption.copy(contactId = if (binding == null) contact else caption.contactId,
-            uncertain = caption.uncertain || !voiceCovered || !contactCovered)
+        if (binding?.source == BindingSource.MANUAL) return caption.copy(uncertain = caption.uncertain ||
+            !coveredBy(voice, caption.startMs, caption.endMs))
+        // Same-name windows are already coalesced. Never vote across a competing name.
+        val named = liteAutoEvidence[id].orEmpty().filter {
+            it.span.startMs < caption.endMs && it.span.endMs > caption.startMs
+        }
+        val contact = caption.contactId ?: binding?.contactId ?: named.firstOrNull()?.contactId
+        if (contact == null) return caption.copy(uncertain = caption.uncertain ||
+            !coveredBy(voice, caption.startMs, caption.endMs))
+        val duration = named.sumOf { minOf(it.span.endMs, caption.endMs) - maxOf(it.span.startMs, caption.startMs) }
+        val confident = !caption.uncertain && named.all { it.contactId == contact } &&
+            duration * 3 >= (caption.endMs - caption.startMs) * 2
+        return caption.copy(contactId = if (confident) contact else caption.contactId, uncertain = !confident)
     }
 
     protected fun recordFullAutoEvidence(id: String, contact: String, span: SpeechSpan) = synchronized(lock) {
