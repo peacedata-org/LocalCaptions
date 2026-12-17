@@ -45,6 +45,7 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation(project(":core"))
     implementation(project(":asr"))
+    implementation("org.java-websocket:Java-WebSocket:1.6.0")
     implementation(files("../third_party/sherpa/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation("com.google.ai.edge.litert:litert:2.4.1")

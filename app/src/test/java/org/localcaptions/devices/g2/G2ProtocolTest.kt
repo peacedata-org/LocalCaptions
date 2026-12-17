@@ -1,0 +1,73 @@
+package org.localcaptions.devices.g2
+
+import org.java_websocket.client.WebSocketClient
+import org.java_websocket.handshake.ServerHandshake
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.localcaptions.core.*
+import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+class G2ProtocolTest {
+    private fun frame(): ByteBuffer = ByteBuffer.allocate(1620).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put(1); put(1); put(1); put(0); putInt(7); putLong(800); putShort((-49).toShort()); putShort(800)
+        repeat(800) { putShort(it.toShort()) }; flip()
+    }
+    @Test fun audioAndControlAreValidated() {
+        val parsed = checkNotNull(parseAudio(frame()))
+        assertEquals(7, parsed.sequence)
+        assertEquals(800, parsed.frame.startSample)
+        assertEquals(-49, parsed.frame.direction)
+        assertEquals(SpeakerRole.SELF, parsed.frame.role)
+        assertEquals(799, parsed.frame.pcm.last().toInt())
+        assertNull(parseAudio(frame().apply { put(0, 2) }))
+        assertNull(parseAudio(frame().apply { put(2, 3) }))
+        assertNull(parseAudio(frame().apply { limit(1619) }))
+        assertEquals(G2Control.Start(G2Mode.DICTATION), parseControl("{\"type\":\"start\",\"mode\":\"dictation\"}"))
+        assertNull(parseControl("{\"type\":\"start\",\"mode\":\"bad\"}"))
+    }
+    @Test fun snapshotHasOnlyAllowedFieldsAndLimits() {
+        val row = ExternalCaption("a".repeat(90), ExternalSpeaker("s1", ExternalSpeakerKind.VOICE, 21),
+            "b".repeat(600), true, false, false, false, true, -49)
+        val json = JSONObject(snapshotJson(CaptionSnapshot(List(4) { row })))
+        assertEquals(1, json.getInt("version"))
+        assertEquals(3, json.getJSONArray("captions").length())
+        val caption = json.getJSONArray("captions").getJSONObject(0)
+        assertEquals(80, caption.getString("speakerName").length)
+        assertEquals(512, caption.getString("text").length)
+        assertTrue(caption.getBoolean("muted"))
+        assertEquals(21, caption.getJSONObject("speaker").getInt("icon"))
+    }
+    @Test fun bindsOnlyLoopbackAndReplacesClient() {
+        val bridge = G2Bridge(0)
+        val opened = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        fun client() = object : WebSocketClient(URI("ws://127.0.0.1:${bridge.port}")) {
+            override fun onOpen(handshake: ServerHandshake) { opened.countDown() }
+            override fun onClose(code: Int, reason: String, remote: Boolean) { closed.countDown() }
+            override fun onMessage(message: String) {}
+            override fun onError(ex: Exception) {}
+        }
+        bridge.start()
+        try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (bridge.port == 0 && System.nanoTime() < deadline) Thread.yield()
+            assertEquals("127.0.0.1", bridge.address.address.hostAddress)
+            val first = client()
+            assertTrue(first.connectBlocking(5, TimeUnit.SECONDS))
+            assertTrue(opened.await(5, TimeUnit.SECONDS))
+            val second = client()
+            try {
+                assertTrue(second.connectBlocking(5, TimeUnit.SECONDS))
+                assertTrue(closed.await(5, TimeUnit.SECONDS))
+            } finally { second.closeBlocking() }
+        } finally { bridge.close() }
+    }
+}
