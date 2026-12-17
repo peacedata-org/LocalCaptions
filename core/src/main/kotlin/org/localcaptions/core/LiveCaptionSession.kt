@@ -133,7 +133,7 @@ open class LiveCaptionSession(
         return false
     }
 
-    private fun applyLiteConfidence(caption: Caption): Caption {
+    private fun applyLiteConfidence(caption: Caption, emissionSplit: Boolean): Caption {
         val id = caption.speakerId ?: return caption
         val voice = liteVoiceEvidence[id] ?: return caption
         val binding = store.binding(id)
@@ -147,8 +147,9 @@ open class LiveCaptionSession(
         if (contact == null) return caption.copy(uncertain = caption.uncertain ||
             !coveredBy(voice, caption.startMs, caption.endMs))
         val duration = named.sumOf { minOf(it.span.endMs, caption.endMs) - maxOf(it.span.startMs, caption.startMs) }
-        val confident = !caption.uncertain && named.all { it.contactId == contact } &&
-            duration * 3 >= (caption.endMs - caption.startMs) * 2
+        val length = caption.endMs - caption.startMs
+        val confident = !caption.overlap && named.all { it.contactId == contact } &&
+            if (emissionSplit) duration == length else !caption.uncertain && duration * 3 >= length * 2
         return caption.copy(contactId = if (confident) contact else caption.contactId, uncertain = !confident)
     }
 
@@ -214,7 +215,7 @@ open class LiveCaptionSession(
                     } else fresh
                     val safe = identity.copy(speakerId = identity.speakerId?.takeUnless { it.startsWith("pending:") },
                         detectedSpeakerIds = identity.detectedSpeakerIds.filterNot { it.startsWith("pending:") })
-                    if (hasLiteEvidence) applyLiteConfidence(safe) else applyFullConfidence(safe)
+                    if (hasLiteEvidence) applyLiteConfidence(safe, emissionSplit) else applyFullConfidence(safe)
                 }
                 store.replaceSegment(result.segmentId, aligned)
             }
