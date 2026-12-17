@@ -52,7 +52,9 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
 
     private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
         val start = System.nanoTime()
-        return try { embedding?.extract(pcm) } finally { embeddingNs += System.nanoTime() - start }
+        return try {
+            if (currentMode == SpeakerMode.LITE) embedding?.captionVector(pcm) else embedding?.extract(pcm)
+        } finally { embeddingNs += System.nanoTime() - start }
     }
 
     private fun measuredVad(pcm: FloatArray): Float {
@@ -70,7 +72,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         if (contacts.map { it.id } != value.map { it.id } || profiles.size != vectors.size || profiles.indices.any { i ->
                 profiles[i].id != vectors[i].id || profiles[i].contactId != vectors[i].contactId }) {
             (matchers.keys + liteSlots.keys).forEach(store::revokeAutomatic)
-            matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); liteWindow.clear()
+            matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); clearLiteAudio()
         }
         contacts = value; profiles = vectors
         onChanged()
@@ -235,7 +237,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     suspend fun resetSpeakerEpoch() = withContext(speakerWorker) {
         while (speakerQueue?.tryReceive()?.isSuccess == true) { /* discard pre-route pending speaker audio */ }
         registry.newEpoch()
-        liteWindow.clear(); liteMemory.clear()
+        clearLiteAudio(); liteMemory.clear()
         lastLiteEvidenceMs = 0; expectedSpeakerSample = null
         matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         try { full?.start(sessionId, latestMs) }
@@ -252,7 +254,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         releaseSpeakerEngines()
         fullBudget.reset()
         currentMode = SpeakerMode.TEXT_ONLY
-        liteWindow.clear(); liteMemory.clear()
+        clearLiteAudio(); liteMemory.clear()
         lastLiteEvidenceMs = 0
         expectedSpeakerSample = null; matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); currentFullSpeakers.clear()
         registry.newEpoch()
@@ -283,7 +285,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         val expected = expectedSpeakerSample
         if (expected != null && expected != chunk.startSample) {
             // Never compare engine-local slots across missing audio.
-            registry.newEpoch(); liteWindow.clear(); liteMemory.clear(); matchers.clear(); liteSlots.clear()
+            registry.newEpoch(); clearLiteAudio(); liteMemory.clear(); matchers.clear(); liteSlots.clear()
             lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
                 full?.start(sessionId, chunk.startMs)
         }
@@ -511,10 +513,14 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin()
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { asr?.close(); asr = null }
-        withContext(speakerWorker) { releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY }
+        withContext(speakerWorker) {
+            if (currentMode == SpeakerMode.LITE) runCatching { finishLite(::measuredEmbedding) }
+                .onFailure { logFailure("Pipeline.finishLite", it) }
+            releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY
+        }
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
         synchronized(lock) { results.clear(); activities.clear() }
-        liteWindow.clear()
+        clearLiteAudio()
         liteMemory.clear()
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
         beforeClear()

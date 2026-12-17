@@ -24,9 +24,18 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual(m['coverage'], 100)
         self.assertEqual(m['background'], 42.31)
 
+    def test_each_false_name_limit_uses_unrounded_time(self):
+        s = dict(key='toy', known=['me','B'], split='tuning', condition='clean', reference=None)
+        for stranger, wrong in [(100,100), (101,100), (100,101)]:
+            turns = [(0,stranger,'x'), (stranger,stranger+wrong,'B'), (stranger+wrong,100000,'me')]
+            m = summarize([score(s, turns, [(0,100000,'me',0,'a')], {}, [])])
+            self.assertEqual((m['S>C'], m['C>C']), (0.10, 0.10))
+            self.assertEqual(m['nameGate'], 'pass' if stranger == wrong == 100 else 'fail')
+
     def test_no_caption_is_not_a_correct_negative_or_zero_wer(self):
         s = dict(key='toy', known=['me'], split='held-out', condition='overlap', reference=None)
         m = summarize([score(s, [(0,1000,'x')], [], {}, [])]); self.assertIsNone(m['correct'])
+        self.assertIsNone(m['nameGate'])
         self.assertEqual(m['coverage'], 0); self.assertIsNone(m['WER']); self.assertIsNone(m['p50s'])
 
 

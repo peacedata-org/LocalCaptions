@@ -97,7 +97,10 @@ def summarize(rows):
     return {**{k: ratio(k, 'caption_ms') for k in ('correct', *ERRORS, 'unassigned', 'background')},
             'owner': ratio('owner_hit', 'owner_ms'), 'IDs/S': ratio('ids', 'strangers', 1),
             'p50s': round(median(lat)/1000, 2) if lat else None, 'hit%': round(100*len(lat)/c['turns'], 2),
-            'WER': ratio('edits', 'words'), 'coverage': ratio('covered_ms', 'reference_ms')}
+            'WER': ratio('edits', 'words'), 'coverage': ratio('covered_ms', 'reference_ms'),
+            # Both false-name rates must be <= 0.10% before display rounding.
+            'nameGate': ('pass' if 1000 * max(c['S>C'], c['C>C']) <= c['caption_ms'] else 'fail')
+                        if c['caption_ms'] else None}
 
 
 def report(sessions, label, mode, sha, start):
