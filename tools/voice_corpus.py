@@ -1,6 +1,7 @@
-"""Deterministic RuLS replay fixtures (all generated files stay under eval-data)."""
+"""VoxForge Russian replay v2; all audio stays under eval-data."""
 import array
-import csv
+import concurrent.futures
+import urllib.request
 import hashlib
 import io
 import json
@@ -10,11 +11,43 @@ import tarfile
 import wave
 from pathlib import Path
 
-from speaker_eval import DATA, RELEASE, SOURCES, download
+from speaker_eval import DATA, RELEASE, download
 
 BENCH = DATA / 'bench'
 CONDITIONS = ('clean', 'far', 'noise', 'overlap', 'owner-near')
 SEED = 23841
+
+
+def archive(row):
+    speaker, filename, digest = row
+    path = DATA.parent / 'vf' / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        url = 'https://repository.voxforge1.org/downloads/ru/Trunk/Audio/Main/16kHz_16bit/'
+        with urllib.request.urlopen(url + filename, timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(filename)
+        path.write_bytes(data)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError(f'Bad checksum: {path}')
+    items = []
+    with tarfile.open(path) as tar:
+        members = tar.getmembers()
+        prompts = next(m for m in members if m.name.endswith('/etc/PROMPTS'))
+        refs = {Path(r.split()[0]).name: r.split(maxsplit=1)[1] for r in
+                tar.extractfile(prompts).read().decode().splitlines() if len(r.split()) > 1}
+        for m in members:
+            stem = Path(m.name).stem
+            if not m.name.endswith('.wav') or stem not in refs:
+                continue
+            data = tar.extractfile(m).read()
+            with wave.open(io.BytesIO(data)) as w:
+                if w.getparams()[:3] != (1, 2, 16000) or not 48000 <= w.getnframes() <= 128000:
+                    continue
+                pcm = array.array('h', w.readframes(w.getnframes()))
+            items.append((f'd_{speaker}_{filename}_{stem}.wav', pcm, data, refs[stem]))
+    return speaker, items
 
 
 def prepare(quick, selected=None):
@@ -23,34 +56,28 @@ def prepare(quick, selected=None):
     enroll.mkdir(parents=True, exist_ok=True)
     for suffix, jar in [('jvm', 'jvm'), ('native-lib-linux-x64', 'native')]:
         download(RELEASE + f'sherpa-onnx-{suffix}-2.0.3.jar', f'sherpa-{jar}.jar')
-    clips, groups = {}, {}
-    with tarfile.open(download(SOURCES, 'sources.tar.gz')) as tar:
-        refs = {r['file_name']: r['text'] for r in csv.DictReader(io.TextIOWrapper(
-            tar.extractfile('test_single_sources/metadata.csv'), encoding='utf8'))}
-        for member in tar:
-            name = Path(member.name).name
-            if not (name.startswith('d_') and name.endswith('.wav')):
-                continue
-            data = tar.extractfile(member).read()
-            with wave.open(io.BytesIO(data)) as w:
-                assert w.getparams()[:3] == (1, 2, 16000)
-                pcm = array.array('h', w.readframes(w.getnframes()))
-            clips[name] = (pcm, data)
-            groups.setdefault(name.split('_')[1], []).append(name)
-    assert len(clips) == 400
-    # Same 12 independent enrollment takes as the existing live eval. Remaining utterances,
-    # including the two untranscribed voices, belong to exactly one evaluation split.
+    for old in enroll.glob('d_*.wav'):
+        old.unlink()
+    clips, refs = {}, {}
     pools = [{}, {}]
-    for speaker, names in sorted(groups.items()):
-        order = sorted(names, key=lambda n: hashlib.sha256(n.encode()).digest())
-        takes = [n for n in order if len(clips[n][0]) >= 48000][:12]
-        for n in takes:
-            (enroll / n).write_bytes(clips[n][1])
-        remaining = [n for n in order if n not in takes]
-        for split in range(2):
-            pools[split][speaker] = remaining[split::2]
+    rows = [r.split('\t') for r in Path(__file__).with_name('voxforge.tsv').read_text().splitlines()]
+    rows = [r for r in rows if r[0].startswith('v') and (not selected or int(r[0][1:]) % 2 == int(selected == 'held-out'))]
+    with concurrent.futures.ThreadPoolExecutor(6) as workers:
+        for speaker, items in workers.map(archive, rows):
+            pool = pools[int(speaker[1:]) % 2].setdefault(speaker, [])
+            for name, pcm, data, ref in items:
+                pool.append(name)
+                clips[name] = (pcm, data)
+                refs[name] = ref
+    for pool in pools:
+        for speaker, names in pool.items():
+            names.sort(key=lambda n: hashlib.sha256(n.encode()).digest())
+            if int(speaker[1:]) < 16:
+                for name in names[:12]:
+                    (enroll / name).write_bytes(clips[name][1])
+                del names[:12]
+            assert names, speaker
 
-    assert len(list(enroll.glob('*.wav'))) == len(groups) * 12, 'Unexpected enrollment files; remove bench/enroll and rerun'
     sessions = []
     for split, pool in enumerate(pools):
         if selected and selected != ('tuning', 'held-out')[split]:
@@ -63,10 +90,15 @@ def prepare(quick, selected=None):
             condition = CONDITIONS[i % len(CONDITIONS)]
             # Whole annotated utterances only for WER. Other sessions can crop for interjections.
             wer = i // len(CONDITIONS) % 3 == 0
-            eligible = {s: [n for n in ns if not wer or n in refs and 11200 <= len(clips[n][0]) <= 128000]
-                        for s, ns in pool.items()}
-            speakers = rng.sample(sorted(s for s in eligible if eligible[s]), 2 + i % 3)
-            known = speakers[:1 if len(speakers) == 2 else 2]
+            eligible = pool
+            contacts = sorted(s for s in pool if int(s[1:]) < 16)
+            guests = sorted(set(pool) - set(contacts))
+            owner = contacts[i % len(contacts)]
+            known = [owner] if i % 3 == 0 else [owner, rng.choice([s for s in contacts if s != owner])]
+            guest = guests[i % len(guests)]
+            speakers = known + [guest]
+            if i % 3 == 2:
+                speakers.append(rng.choice([s for s in guests if s != guest]))
             turns, audio = [], array.array('h')
             target = rng.randint(60, 84) * 16000
             opening = [speakers[0], speakers[1], speakers[0], *speakers[2:]]

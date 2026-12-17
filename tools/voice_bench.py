@@ -172,7 +172,7 @@ def main():
         sessions = prepare(args.quick, args.split)
         subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval', '-PspeakerArgs=campplus,bench',
                         '--max-workers=2'], cwd=ROOT, check=True)
-        report(sessions, args.label, 'quick' if args.quick else 'full', sha, start)
+        report(sessions, args.label, 'v2-quick' if args.quick else 'v2-full', sha, start)
 
 
 if __name__ == '__main__':
