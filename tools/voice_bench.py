@@ -188,13 +188,32 @@ def provisional(sessions, cutoff):
           median(gains) if gains else None)
 
 
+def embedding_grid(sessions, model):
+    print('cut edge correct owner S>C C>C gate')
+    for cut in range(36, 85, 4):
+        for gap in (8, 12, 16):
+            rows = [read_result(dict(s, reference=None), f'-{model}-{cut}-{cut-gap}') for s in sessions]
+            c = sum((r['counts'] for r in rows), Counter())
+            stats = summarize(rows)
+            print(cut, cut-gap, stats['correct'], stats['owner'],
+                  *(round(100*c[k]/c['caption_ms'], 4) for k in ('S>C', 'C>C')), stats['nameGate'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True); parser.add_argument('--quick', action='store_true')
     parser.add_argument('--split', choices=('tuning', 'held-out'), help='replay just one partition')
     parser.add_argument('--sweep', action='store_true', help='tuning only: cosine, AS-norm and S-norm grid')
     parser.add_argument('--continuity', action='store_true', help='tuning only: switch penalties and provisional names')
+    parser.add_argument('--embedding', help='tuning grid: campplus or basename of ONNX in eval-data/models')
     args = parser.parse_args()
+    if args.embedding is not None:
+        if args.quick or args.continuity or args.sweep or args.split == 'held-out':
+            parser.error('embedding grid requires full tuning')
+        if args.embedding != 'campplus' and (not args.embedding.endswith('.onnx') or
+                any(c in args.embedding for c in '/,\\')):
+            parser.error('expected an ONNX basename')
+        args.split = 'tuning'
     if args.continuity and (args.quick or args.split == 'held-out' or args.sweep):
         parser.error('continuity requires full tuning')
     if args.sweep and (args.quick or args.split == 'held-out'):
@@ -215,11 +234,15 @@ def main():
         try:
             if args.continuity:
                 marker.touch()
+            params = f'{args.embedding},bench,grid' if args.embedding else f'campplus,{directory.name}'
             subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval',
-                            f'-PspeakerArgs=campplus,{directory.name}', '--max-workers=2'], cwd=ROOT, check=True)
+                            f'-PspeakerArgs={params}', '--max-workers=2'], cwd=ROOT, check=True)
         finally:
             if args.continuity:
                 marker.unlink(missing_ok=True)
+        if args.embedding:
+            embedding_grid(sessions, args.embedding)
+            return
         if args.continuity:
             for cost in (2, 4, 6):
                 print(cost, summarize([read_result(s, f'-{cost}') for s in sessions]))

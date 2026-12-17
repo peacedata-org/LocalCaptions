@@ -5,7 +5,7 @@ import kotlin.math.sqrt
 /** Thresholds in hundredths. A nonzero top selects symmetric impostor normalization. */
 class CaptionScoring(val cutoff: Int = 84, val shortPenalty: Int = 0, val top: Int = 0,
     private val cohort: List<FloatArray> = emptyList(), val edge: Int = 0, val edgeMs: Long = 1000,
-    val switchCost: Int = 0) {
+    val switchCost: Int = 0, val matchFloor: Float = .60f) {
     companion object {
         // VoxForge v2: corroborate both edges before naming a caption.
         val production = CaptionScoring(cutoff = 72, edge = 60, edgeMs = 1200)

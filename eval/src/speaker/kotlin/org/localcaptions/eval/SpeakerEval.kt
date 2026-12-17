@@ -39,13 +39,15 @@ fun main(args: Array<String>) {
         "campplus" -> File(models, "campplus.onnx")
         "redimnet" -> File(data, "redimnet2-plus.onnx")
         "full" -> File(models, "nemotron/nemotron3_diar_encoder_low_latency_fp16.tflite")
-        else -> error("Unknown model: $model")
+        else -> File("eval-data/models", model).also { require(model == it.name && model.endsWith(".onnx")) }
     }
     val dataset = args[1]
+    val grid = dataset == "bench" && args.getOrNull(2) == "grid"
+    if (model.endsWith(".onnx")) require(grid)
     require(dataset in setOf("tuning", "held-out", "enroll", "live", "bench", "sweep"))
-    val thresholds = args.drop(2).map(String::toDouble)
+    val thresholds = args.drop(if (grid) 3 else 2).map(String::toDouble)
     require(thresholds.isEmpty() || thresholds.size == 8)
-    val extractor = if (model == "campplus") SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
+    val extractor = if (model == "campplus" || model.endsWith(".onnx")) SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
         .setModel(modelFile.path).setNumThreads(2).setDebug(false).setProvider("cpu").build()) else null
     val env = OrtEnvironment.getEnvironment()
     val ort = if (model == "redimnet") OrtSession.SessionOptions().use { options ->
@@ -97,7 +99,8 @@ fun main(args: Array<String>) {
                 vad.reset(); speech.toFloatArray()
             }
             if (dataset == "live") evaluateLive(File(data, "enrollment"), ::embedding, ::fraction, trim)
-            else voiceBench(File(data, dataset), File(models, "gigaam-v4"), ::embedding, ::fraction, trim)
+            else voiceBench(File(data, dataset), File(models, "gigaam-v4"), ::embedding, ::fraction, trim,
+                model.takeIf { grid })
             return
         }
         if (dataset == "enroll") { evaluateEnrollment(File(data, "enrollment"), ::embedding); return }
