@@ -150,9 +150,9 @@ open class LiveCaptionSession(
         .singleOrNull { it.span.startMs < end && it.span.endMs > start }
         ?.takeIf { it.span.startMs <= start && it.span.endMs >= end }?.contactId
 
-    // Require a full LITE window on either side before restoring a name without a live
-    // binding or trusting approximate word boundaries. Leave the edge words visible.
+    // Guard a full LITE window against competing voices and stale bindings.
     private val recoveryMarginMs = 2250L
+    private val interiorNameMarginMs = 1800L
 
     private fun recoverInterior(result: AsrResult, aligned: List<Caption>): List<Caption> {
         val words = result.words
@@ -166,7 +166,9 @@ open class LiveCaptionSession(
             val active = activities.filter { it.endMs > start && it.startMs < end }
             if (active.any { it.overlap }) return@map null
             val id = active.map { it.sessionSpeakerId }.distinct().singleOrNull() ?: return@map null
-            val contact = namedInside(id, start, end) ?: return@map null
+            // Keep the full competing-track veto, but allow a short gap in named
+            // evidence at the outer edges of the guard, never inside the word.
+            val contact = namedInside(id, edges[i] - interiorNameMarginMs, edges[i + 1] + interiorNameMarginMs) ?: return@map null
             val binding = store.binding(id)
             if (binding == null || binding.source == BindingSource.AUTOMATIC && binding.contactId == contact)
                 id to contact else null

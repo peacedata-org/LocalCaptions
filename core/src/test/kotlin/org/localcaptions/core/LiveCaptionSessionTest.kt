@@ -34,8 +34,8 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
         assertNull(caption.contactId)
     }
 
-    private fun timedCaption(): List<Caption> {
-        val span = SpeechSpan(250, 6750)
+    private fun timedCaption(start: Long = 250): List<Caption> {
+        val span = SpeechSpan(start, 6750)
         activities.add(SpeakerActivity("a", 250, 6750))
         liteVoiceEvidence["a"] = mutableListOf(span)
         liteAutoEvidence["a"] = mutableListOf(NamedEvidence("owner", span))
@@ -54,8 +54,16 @@ class LiveCaptionSessionTest : LiveCaptionSession() {
         assertEquals(listOf(2500L, 4500L, 7000L), captions.map { it.endMs })
     }
 
+    @Test fun missingOuterEvidenceOnlyAllowedOutsideNameMargin() {
+        assertEquals("owner", timedCaption(700)[1].contactId)
+    }
+
+    @Test fun missingInnerEvidenceBlocksRecovery() {
+        assertTrue(timedCaption(701).all { it.uncertain })
+    }
+
     @Test fun competingVoiceInGuardIntervalBlocksRecovery() {
-        activities.add(SpeakerActivity("b", 700, 800))
+        activities.add(SpeakerActivity("b", 300, 400))
         assertTrue(timedCaption().all { it.uncertain })
     }
 
