@@ -51,6 +51,11 @@ def score(session, turns, captions, first, activities):
         bucket = ('unassigned' if label == '-' else 'correct' if label == expected[s] else
                   ('C' if s in known else 'S') + '>' + ('C' if label in known else 'S'))
         counts[bucket] += ms; counts['caption_ms'] += ms
+        if bucket == 'C>S':
+            mixed = len({who for a, b, who in turns if a < end and b > start}) > 1
+            length = next((f'<{n}' for n in (1500, 2500, 5000) if end-start < n), '5000+')
+            for group in ('all', session['condition'], length, 'owner' if s == known[0] else 'other'):
+                counts[f"pseudo:{group}:{'mixed' if mixed else 'single'}"] += ms
         if bucket == 'S>S':
             # Split: an extra anonymous ID. Collision: the other stranger won this ID.
             counts['collision_ms' if label in best else 'fragment_ms'] += ms
