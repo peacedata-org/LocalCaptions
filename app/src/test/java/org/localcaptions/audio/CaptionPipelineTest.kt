@@ -95,7 +95,10 @@ class CaptionPipelineTest {
         call("recordLiteVoiceEvidence", "lite-id", SpeechSpan(0, 2000))
         call("recordLiteAutoEvidence", "lite-id", excluded.id, SpeechSpan(0, 2000))
         accept(AsrResult("excluded", 0, 2000, "Скрытая собственная речь", isFinal = true))
+        // A historical span alone cannot hide an edge. Live confirmation realigns after binding.
+        assertTrue(pipeline.visibleCaptions().single().uncertain)
         pipeline.store.bindAutomatic("lite-id", excluded.id)
+        call("realign")
         assertEquals(excluded.id, pipeline.visibleCaptions().single().contactId)
 
         accept(AsrResult("unknown", 2000, 4000, "Важный ответ другого человека", isFinal = true))
