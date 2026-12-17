@@ -14,6 +14,8 @@ data class ExternalFrame(
     val pcm: ShortArray,
     val direction: Int?,
     val role: SpeakerRole?,
+    /** A transport discontinuity immediately before this frame, even when timestamps are contiguous. */
+    val gapBefore: Boolean = false,
 )
 
 interface CaptionSink {

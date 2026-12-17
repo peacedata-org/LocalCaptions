@@ -19,8 +19,9 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val asrWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-asr") }.asCoroutineDispatcher()
     private val speakerWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-speakers") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var asrQueue: Channel<AudioChunk>? = null
-    private var speakerQueue: Channel<AudioChunk>? = null
+    private data class Input(val chunk: AudioChunk, val gap: Boolean = false)
+    private var asrQueue: Channel<Input>? = null
+    private var speakerQueue: Channel<Input>? = null
     private var asrJob: Job? = null
     private var speakerJob: Job? = null
     private var refreshJob: Job? = null
@@ -109,13 +110,13 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         try { withContext(speakerWorker) { configureSpeaker(mode) } }
         catch (e: Exception) { withContext(asrWorker) { asr?.close(); asr = null }; throw e }
         active = true
-        val aq = Channel<AudioChunk>(12).also { asrQueue = it }
-        val sq = Channel<AudioChunk>(12).also { speakerQueue = it }
+        val aq = Channel<Input>(12).also { asrQueue = it }
+        val sq = Channel<Input>(12).also { speakerQueue = it }
         asrJob = scope.launch(asrWorker) {
             var expected: Long? = null
             try {
-                for (chunk in aq) {
-                    if (expected != null && expected != chunk.startSample) {
+                for ((chunk, gap) in aq) {
+                    if (gap || (expected != null && expected != chunk.startSample)) {
                         // A gap cannot be fed into a stateful stream as contiguous audio.
                         asr?.flush()?.forEach(::acceptResult)
                         asr?.reset()
@@ -140,10 +141,10 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         }
         speakerJob = scope.launch(speakerWorker) {
             try {
-                for (chunk in sq) {
+                for ((chunk, gap) in sq) {
                     val t = System.nanoTime()
                     try {
-                        processSpeaker(chunk)
+                        processSpeaker(chunk, gap)
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
@@ -185,7 +186,15 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
 
     /** Called on the recording thread: never waits for ML or UI. */
-    fun accept(chunk: AudioChunk) {
+    fun accept(chunk: AudioChunk) = accept(chunk, false)
+
+    /** Called by one external source, never alongside microphone capture. */
+    fun acceptExternal(frame: ExternalFrame) {
+        val pcm = FloatArray(frame.pcm.size) { frame.pcm[it] / 32768f }
+        accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore)
+    }
+
+    private fun accept(chunk: AudioChunk, gap: Boolean) {
         if (!active) return
         latestMs = chunk.endMs
         capturedSamples += chunk.pcm.size
@@ -193,8 +202,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             recentAudio.addLast(chunk)
             while (recentAudio.isNotEmpty() && chunk.endMs - recentAudio.first().startMs > 30_000) recentAudio.removeFirst()
         }
-        if (asrQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
-        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
+        if (asrQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
+        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
     }
     private fun reportDrop() = synchronized(audioLock) {
         if (!active) return@synchronized
@@ -279,9 +288,9 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
         runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
     }
-    private fun processSpeaker(chunk: AudioChunk) {
+    private fun processSpeaker(chunk: AudioChunk, gap: Boolean = false) {
         val expected = expectedSpeakerSample
-        if (expected != null && expected != chunk.startSample) {
+        if (gap || (expected != null && expected != chunk.startSample)) {
             // Never compare engine-local slots across missing audio.
             registry.newEpoch(); liteWindow.clear(); liteMemory.clear(); matchers.clear(); liteSlots.clear()
             lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
