@@ -6,7 +6,7 @@ open class LiveCaptionSession(
     private val liteTrace: ((MatchDecision) -> Unit)? = null,
     private val vetoTrace: ((MatchDecision) -> Unit)? = null,
     private val slotTrace: (String, Long?, String?, String?) -> Unit = { _, _, _, _ -> },
-    private val scoring: CaptionScoring = CaptionScoring(),
+    private val scoring: CaptionScoring = CaptionScoring.production,
 ) {
     protected var registry = SpeakerIdRegistry("")
     val store = SessionCaptionStore()
