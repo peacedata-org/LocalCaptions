@@ -1,5 +1,8 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from voice_bench import ERRORS, score, summarize
+from unittest.mock import patch
+from voice_bench import ERRORS, read_result, score, summarize
 
 
 class AttributionTest(unittest.TestCase):
@@ -17,6 +20,19 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual((c['background'],c['identified_segments'],c['tinted_segments']), (6000,7,6))
         self.assertEqual(r['latency'], [850,1200]); self.assertEqual(summarize([r])['p50s'], 1.02)
         self.assertEqual((c['owner_hit'], c['owner_ms'], c['ids'], c['edits']), (1000,3000,3,0))
+
+    def test_slot_purity_and_wall_time_of_corrected_names(self):
+        s = dict(key='toy', known=['me'], split='tuning', condition='clean', reference=None)
+        with TemporaryDirectory() as tmp, patch('voice_bench.BENCH', Path(tmp)):
+            Path(tmp, 'toy.tsv').write_text('0\t300\tme\ta\n300\t1000\tx\tb\n')
+            Path(tmp, 'toy.out').write_text(
+                'slot\t0\t1000\tp\ncaption\t0\t1000\tp\t1\tab\n'
+                'correction\t0\t300\tme\t1000\t4000\n'  # correct while shown
+                'correction\t300\t600\tme\t5000\t6500\n'
+                'correction\t600\t1000\tme\t4500\t6000\n')
+            result = summarize([read_result(s)])
+        self.assertEqual((result['purity'], result['tempSec']), (70, 2))
+        self.assertEqual(result['S>C'], 0)
 
     def test_fragment_is_not_a_collision(self):
         s = dict(key='toy', known=['me'], split='tuning', condition='clean', reference=None)
