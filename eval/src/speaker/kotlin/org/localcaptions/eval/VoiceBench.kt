@@ -27,7 +27,9 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
     trim: (FloatArray) -> FloatArray) {
     val views = File(dir, "enroll").listFiles()!!.sortedBy { it.name }.groupBy { it.name.split('_')[1] }
         .mapValues { (id, files) -> publicViews(id, files, extract, trim).also { require(it.isNotEmpty()) } }
-    val options = if (dir.name == "sweep") sweepOptions(dir, extract) else mapOf("" to CaptionScoring.production)
+    val options = if (dir.name == "sweep") sweepOptions(dir, extract) else if (File(dir, "splits").exists()) {
+        listOf(42, 52, 62).associate { "-$it" to CaptionScoring(cutoff = 72, edge = 60, edgeMs = 1200, splitBelow = it) }
+    } else mapOf("" to CaptionScoring.production)
     GigaAMV4Asr(model).use { asr ->
         for (row in File(dir, "sessions.tsv").readLines()) {
             val (key, speakers) = row.split('\t')

@@ -39,6 +39,16 @@ class CaptionVoicesTest {
         assertEquals("a" to "a", identify(a, a))
     }
 
+    @Test fun slidingProbeSeparatesAChangeMissedByCoarseGroups() {
+        val voices = CaptionVoices(CaptionScoring(splitBelow = 42))
+        voices.append(audio())
+        val words = listOf(WordTiming("один", 0, 1500), WordTiming("два", 1500, 3000))
+        val vectors = listOf(a, a, a, b, a, a, a, b, b, b).iterator()
+        val cards = voices.attribute(final.copy(words = words), { vectors.next() }, ::match) { "slot" }!!
+        assertEquals(listOf("a", "b"), cards.map { it.contactId })
+        assertEquals(1500L, cards.last().startMs)
+    }
+
     @Test fun splitOnWordBoundaryAndNeverBridgeMissingAudio() {
         val voices = CaptionVoices()
         voices.append(audio())

@@ -44,6 +44,24 @@ internal class CaptionVoices(private val scoring: CaptionScoring = CaptionScorin
             prior = v
             group = i
         }
+        // Probe both sides of word boundaries; take the deepest local valleys first.
+        if (scoring.splitBelow > 0) {
+            val valleys = mutableListOf<Pair<Int, Double>>()
+            var last = result.startMs - 400
+            for (i in 1 until words.size) {
+                val t = boundary(i)
+                if (t - last < 400 || t - result.startMs < 1500 || result.endMs - t < 1500) continue
+                last = t
+                val left = vector(t - 1200, t) ?: continue
+                val right = vector(t, t + 1200) ?: continue
+                val similarity = cosine(left, right).toDouble()
+                if (similarity < scoring.splitBelow / 100.0) valleys.add(i to similarity)
+            }
+            for ((i, _) in valleys.sortedBy { it.second }) {
+                if (cuts.all { kotlin.math.abs(boundary(it) - boundary(i)) >= 1500 }) cuts.add(i)
+            }
+            cuts.sort()
+        }
         cuts.add(words.size)
         return cuts.zipWithNext { i, j ->
             val a = boundary(i)
