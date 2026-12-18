@@ -156,7 +156,29 @@ def gemini(folder, offline, own, utterances, owner_labels=None):
     return [k if x is not None else None for k, x in zip(ref, offline)]
 
 
-def reviewed(wav, cards, app):
+def turn_score(rows, emitted, n):
+    labels = [None] * n
+    for a, b, speaker in emitted:
+        labels[a:b] = [speaker] * (b - a)
+    ref, hyp = [], []
+    for r in rows:
+        if r['speaker'] == 3:
+            continue
+        votes = Counter(labels[r['a']:r['b']])
+        votes.pop(None, None)
+        ref.append(r['speaker'])
+        hyp.append(max(votes, key=votes.get, default=None))
+    match = mapping(ref, hyp, fixed=True)
+    ok = [match.get(h) == k for k, h in zip(ref, hyp)]
+    owner = [hit for k, hit in zip(ref, ok) if not k]
+    guests = [hit for k, hit in zip(ref, ok) if k]
+    ids = {h for k, h in zip(ref, hyp) if k and h not in (0, None, '-')}
+    accuracy = f'{sum(ok)/len(ok):.1%}' if ok else 'n/a'
+    return (f'{accuracy} ({sum(ok)}/{len(ok)}) owner {sum(owner)}/{len(owner)} '
+            f'guests {sum(guests)}/{len(guests)} guest IDs shown/ref {len(ids)}/{len(set(ref) - {0})}')
+
+
+def reviewed(wav, cards, n_frames, outputs):
     path = DATA / 'review/corrections.json'
     if not path.exists():
         return
@@ -171,29 +193,25 @@ def reviewed(wav, cards, app):
         tokens = normalize(c['text'])
         for i, word in enumerate(tokens):
             timed.append((20 * (c['start'] + (i + .5) * (c['end'] - c['start']) / len(tokens)), word))
-    ref, hyp, spans = [], [], []
+    spans = []
     for r in rows:
         a, b, k = r['a'], r['b'], r['speaker']
-        if not (0 <= a < b <= len(app) and k in range(4)) or (spans and spans[-1][1] > a):
+        if not (0 <= a < b <= n_frames and k in range(4)) or (spans and spans[-1][1] > a):
             raise ValueError('Invalid review intervals or speaker')
-        if k != 3:
-            ref.append(k)
-            hyp.append(Counter(app[a:b]).most_common(1)[0][0])
         if not spans or spans[-1][1] != a:
             spans.append([a, b, []])
         spans[-1][1] = b
         spans[-1][2].extend(normalize(r['text']))
     n = sum(len(words) for _, _, words in spans)
     errors = sum(edits(words, [w for t, w in timed if a <= t < b]) for a, b, words in spans)
-    match = mapping(ref, hyp)
-    correct = sum(match.get(h) == r for r, h in zip(ref, hyp))
-    wer = f'{100*errors/n:.1f}%' if n else 'n/a'
-    accuracy = f'{100*correct/len(ref):.1f}%' if ref else 'n/a'
-    print(f'Human review LITE: WER {wer} ({errors}/{n}), attribution {accuracy} ({correct}/{len(ref)} turns, optimal ID mapping)')
+    print('Human review (targets: attribution >=90% of turns, WER <=15%)')
+    for name, emitted in outputs.items():
+        print(name, turn_score(rows, emitted, n_frames))
+    wer = f'{errors/n:.1%}' if n else 'n/a'
+    print(f'Reviewed WER {wer} ({errors}/{n})')
 
 
 def evaluate(wav, transcript, chunks, owner_labels=None):
-    print("Targets: attribution >=90% of speech; word accuracy >=85% (WER <=15%). Silver only.")
     offline, own, prior, direction = silver(wav)
     n = len(own)
     app = [None] * n
@@ -207,7 +225,14 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
         app[a:b] = [speaker] * (b - a)
         words.extend(normalize(" ".join(text)))
         cards.append(dict(start=a / 20, end=b / 20, text=" ".join(text)))
-    reviewed(wav, cards, app)
+    outputs = {}
+    for name, suffix in [('final', '.roles'), ('first-shown', '.first')]:
+        emitted = outputs[name] = []
+        for line in wav.with_suffix(suffix).read_text().splitlines():
+            start, end, speaker, *_ = line.split()
+            emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == 'g2:self' else speaker))
+    reviewed(wav, cards, n, outputs)
+    print('Silver diagnostics:')
     ref = offline
     if transcript:
         utterances = json.loads(transcript.read_text())["utterances"]
@@ -239,12 +264,8 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
     print("Reference turns/median s", len(lengths), median(lengths), "app cards", len(cards))
     report("LITE", ref, app, own)
     voiced = [x is not None for x in offline]
-    for suffix in ("roles", "first"):
-        emitted = []
-        for line in wav.with_suffix("." + suffix).read_text().splitlines():
-            start, end, speaker, *_ = line.split()
-            emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
-        print("G2 app merge500+VAD", suffix, role_scores(ref, voiced, emitted))
+    for name, emitted in outputs.items():
+        print("G2 app merge500+VAD", name, role_scores(ref, voiced, emitted))
     total, changed, events, stable, *first = map(int, wav.with_suffix(".stats").read_text().split())
     if total and len(first) >= 3:
         print(f"Changes/card mean {events / total:.3f} max {first[1]} changed twice or more {first[2] / total:.2%}")
