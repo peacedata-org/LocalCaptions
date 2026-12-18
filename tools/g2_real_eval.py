@@ -1,0 +1,219 @@
+"""Run from repo with restored models and voice_bench jars; fetch origin g2-bridge first."""
+
+import argparse
+from bisect import bisect_right
+from difflib import SequenceMatcher
+from asr_eval import edits, normalize
+from g2_metrics import bridge, prototype, report, runs, silver
+import json
+import os
+from pathlib import Path
+import shutil
+from statistics import median
+import subprocess
+import tempfile
+import wave
+
+ROOT = Path(os.environ.get("G2_ROOT", Path(__file__).resolve().parents[1])).resolve()
+DATA = ROOT / "eval-data/g2/real"
+BRIDGE = "82394935f029c209aacfd622112fa8b6e8ef48b2"
+
+
+def replay(files):
+    for wav in files:
+        rows = list(map(json.loads, wav.with_suffix(".jsonl").read_text().splitlines()))
+        with wave.open(str(wav)) as w:
+            if w.getparams()[:4] != (1, 2, 16000, len(rows) * 800) or len(rows) < 30:
+                raise ValueError("Expected aligned mono S16LE 16kHz, >=1.5s")
+        with wav.with_suffix(".frames").open("w") as f:
+            for i, r in enumerate(rows):
+                if r["at"] != i * 800 or r["role"] not in ("self", "other"):
+                    raise ValueError("Missing or invalid frame")
+                print(r["dir"], r["role"].upper(), file=f)
+    (DATA / "inputs").write_text("".join(f.stem + "\n" for f in files))
+    # main lacks ExternalFrame. Instrument the pinned bridge without changing any checkout.
+    with tempfile.TemporaryDirectory(dir=DATA) as tmp:
+        src = Path(tmp)
+        with subprocess.Popen(["git", "archive", BRIDGE], cwd=ROOT, stdout=subprocess.PIPE) as archive:
+            subprocess.run(["tar", "xf", "-"], cwd=src, stdin=archive.stdout, check=True)
+            if archive.wait():
+                raise RuntimeError("Fetch origin g2-bridge")
+        pkg = src / "eval/src/speaker/kotlin/org/localcaptions/eval"
+        shutil.copy(Path(__file__).with_name("G2Replay.kt"), pkg)
+        shutil.copy(src / "app/src/main/java/org/localcaptions/devices/g2/G2Features.kt", pkg)
+
+        def patch(path, old, new):
+            text = path.read_text()
+            if text.count(old) != 1:
+                raise ValueError(old)
+            path.write_text(text.replace(old, new))
+
+        patch(pkg / "VoiceBench.kt", "private class Replay", "internal class Replay")
+        patch(
+            pkg / "SpeakerEval.kt",
+            'if (dataset in setOf("live",',
+            'if (dataset == "bench") return real(File("/eval-data/g2/real"), models, vad, ::fraction, ::embedding)\n        if (dataset in setOf("live",',
+        )
+        for jar in (ROOT / "eval-data/speaker").glob("sherpa-*.jar"):
+            dest = src / "eval-data/speaker" / jar.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(jar, dest)
+        patch(pkg / "SpeakerEval.kt", 'File("app/src/main/assets/models")', 'File("/eval-models")')
+        subprocess.run(
+            ["scripts/docker-gradle.sh", "--quiet", ":eval:speakerEval", "-PspeakerArgs=campplus,bench"],
+            cwd=src,
+            check=True,
+            env=dict(
+                os.environ,
+                ASR_EVAL_DATA=str(ROOT / "eval-data"),
+                ASR_EVAL_MODELS=str(ROOT / "app/src/main/assets/models"),
+            ),
+        )
+
+
+def align(rows, utterances, start, end):
+    # Chunk timecodes can overshoot by tens of seconds. Warp by matching words in
+    # the independent transcript, interpolated uniformly within each utterance.
+    source = []
+    boundaries = [0]
+    for row in rows:
+        source.extend(normalize(row["text"]))
+        boundaries.append(len(source))
+    target, times = [], []
+    for u in utterances:
+        words = normalize(u["text"])
+        for i, word in enumerate(words):
+            t = u["start"] + (u["end"] - u["start"]) * (i + 0.5) / len(words)
+            if start <= t < end:
+                target.append(word)
+                times.append(t)
+    anchors = [(0, start)]
+    for a, b, n in SequenceMatcher(None, source, target, autojunk=False).get_matching_blocks():
+        if n >= 3:
+            anchors.extend((a + i + 0.5, times[b + i]) for i in range(n))
+    anchors.append((len(source), end))
+    if len(anchors) < 3:
+        raise ValueError("No matching word anchors")
+    print(
+        "Gemini end/actual s, matched words %",
+        rows[-1]["end"],
+        round(end - start, 2),
+        round(100 * (len(anchors) - 2) / len(source)),
+    )
+
+    def interpolate(i):
+        j = min(len(anchors) - 1, bisect_right(anchors, i, key=lambda a: a[0]))
+        (a, t), (b, u) = anchors[j - 1 : j + 1]
+        return round(20 * (t + (u - t) * (i - a) / (b - a)))
+
+    return list(map(interpolate, boundaries))
+
+
+def gemini(folder, offline, own, utterances):
+    """Keep A as designated owner. Align B/C by maximum joint voiced overlap per chunk."""
+    ref = [None] * len(offline)
+    offsets = set()
+    for path in sorted(folder.glob("chunk*.json")):
+        data = json.loads(path.read_text())
+        offset = data["offset"]
+        if offset in offsets:
+            raise ValueError("Duplicate Gemini chunk")
+        offsets.add(offset)
+        rows = json.loads(data["raw"].strip("` \n").removeprefix("json"))
+        local = [None] * len(ref)
+        bounds = align(rows, utterances, offset, min(offset + 300, len(ref) / 20))
+        for row, a, b in zip(rows, bounds, bounds[1:]):
+            if not (0 <= a <= b <= len(ref)) or row["speaker"] not in ("A", "B", "C"):
+                raise ValueError("Invalid Gemini interval or speaker")
+            local[a:b] = ["ABC".index(row["speaker"])] * (b - a)
+        same = sum(x == y for x, y in zip(local, offline) if x in (1, 2))
+        swap = sum(x != y for x, y in zip(local, offline) if x in (1, 2) and y in (1, 2))
+        for i, k in enumerate(local):
+            if k is not None:
+                ref[i] = 3 - k if k and swap > same else k
+        print(
+            "chunk",
+            offset,
+            "B/C support direct/swapped s",
+            same / 20,
+            swap / 20,
+            "A role=self %",
+            round(100 * sum(x and k == 0 for x, k in zip(own, local)) / max(1, local.count(0))),
+        )
+    if offsets != {i // 20 for i in range(0, len(ref), 6000)}:
+        raise ValueError("Expected consecutive 300s Gemini chunks")
+    # Remove non-speech after interpolation so silence is not scored as a label.
+    return [k if x is not None else None for k, x in zip(ref, offline)]
+
+
+def evaluate(wav, transcript, chunks):
+    offline, own, prior, direction = silver(wav)
+    n = len(own)
+    app = [None] * n
+    words = []
+    cards = 0
+    for line in wav.with_suffix(".app").read_text().splitlines():
+        start, end, speaker, *text = line.split()
+        a, b = round(int(start) / 50), round(int(end) / 50)
+        app[a:b] = [speaker] * (b - a)
+        words.extend(normalize(" ".join(text)))
+        cards += 1
+    ref = offline
+    if transcript:
+        utterances = json.loads(transcript.read_text())["utterances"]
+        expected = normalize(" ".join(u["text"] for u in utterances))
+        wer = 100 * edits(expected, words) / len(expected)
+        print(
+            f"Kwispr silver: word accuracy {100 - wer:.1f}% / 85%, WER {wer:.1f}% / 15%, gap {wer - 15:+.1f} pp; N={len(expected)}"
+        )
+        print("Kwispr speaker count", len({k for u in utterances for k in u["speakers"]}), "(text only)")
+    else:
+        print("WER unavailable (target <=15%): supply --transcript")
+    if chunks:
+        ref = gemini(chunks, offline, own, utterances)
+        report("Offline vs Gemini", ref, offline, own, True)
+        report("LITE vs offline", offline, app, own)
+    lengths = [(b - a) / 20 for a, b, _ in runs(ref)]
+    print("Reference turns/median s", len(lengths), median(lengths), "app cards", cards)
+    report("LITE", ref, app, own)
+    # Host ablations: keep the original caption support. Never route these hints to contacts.
+    role = [None if h is None else 0 if p else h for h, p in zip(app, prior)]
+    side = [None if h is None else 0 if p else d for h, p, d in zip(app, prior, direction)]
+    report("Role", ref, role, own, True)
+    report("Role+side", ref, side, own, True)
+    voiced = [x is not None for x in offline]
+    for acoustic in (False, True):
+        for hold in (1, 2, 3, 4):
+            hyp = prototype(wav, app, own, direction, voiced, hold, acoustic)
+            tag = f"CAM={acoustic} hold={hold * 250}ms"
+            report(tag, ref, hyp, own, True)
+            merged = [k if v else None for k, v in zip(bridge(hyp, 10), voiced)]
+            report(tag + " merge500+VAD", ref, merged, own, True)
+            if acoustic and hold == 2:
+                if chunks:
+                    report("Frozen vs offline", offline, merged, own, True)
+                with wav.with_suffix(".prototype.rttm").open("w") as f:
+                    for a, b, k in runs(merged):
+                        print(
+                            f"SPEAKER audio 1 {a / 20:.2f} {(b - a) / 20:.2f} <NA> <NA> spk{k} <NA> <NA>",
+                            file=f,
+                        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Silver targets: speaker attribution >=90%, word accuracy >=85% (WER <=15%)"
+    )
+    parser.add_argument("wav", help="WAV basename inside eval-data/g2/real")
+    parser.add_argument("--transcript", type=Path, help="Kwispr transcript.json")
+    parser.add_argument("--gemini", type=Path, help="Directory with 300 s chunk*.json files")
+    parser.add_argument("--score-only", action="store_true", help="Reuse local outputs for unchanged input")
+    args = parser.parse_args()
+    if args.gemini and not args.transcript:
+        parser.error("--gemini requires --transcript for timing")
+    wav = DATA / args.wav
+    if wav.name != args.wav or wav.suffix != ".wav" or wav.is_symlink():
+        parser.error("Expected a local WAV basename")
+    if not args.score_only:
+        replay([wav])
+    evaluate(wav, args.transcript, args.gemini)
