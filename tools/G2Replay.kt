@@ -39,8 +39,10 @@ internal fun real(dir: File, models: File, detector: Vad, vad: (FloatArray) -> F
             session.finish(asr.flush(), extract)
             observe(pcm.size / 16)
             val histories = session.visibleCaptions().map { changes.getValue(it.id) }
+            fun firstGuest(events: List<Pair<Int, String>>) = events.filter { ":g2:" in it.second }.minOfOrNull { it.first } ?: -1
             File(dir, "$key.stats").writeText(listOf(histories.size, histories.count { it.size > 1 },
-                histories.sumOf { it.size - 1 }, histories.map { it.last() }.filter { ":g2:" in it.second }.minOfOrNull { it.first } ?: -1).joinToString(" "))
+                histories.sumOf { it.size - 1 }, firstGuest(histories.map { it.last() }),
+                firstGuest(changes.values.flatten())).joinToString(" "))
             fun save(suffix: String) = File(dir, "$key.$suffix").printWriter().use { out ->
                 for (c in session.visibleCaptions()) {
                     val id = if (suffix == "first") changes.getValue(c.id).first().second else label(c)

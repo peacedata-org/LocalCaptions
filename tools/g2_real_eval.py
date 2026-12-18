@@ -245,8 +245,9 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
             start, end, speaker, *_ = line.split()
             emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
         print("G2 app merge500+VAD", suffix, role_scores(ref, voiced, emitted))
-    total, changed, events, stable = map(int, wav.with_suffix(".stats").read_text().split())
-    print("Changed cards", changed, "/", total, "events", events, "first stable guest ms", stable)
+    total, changed, events, stable, *first = map(int, wav.with_suffix(".stats").read_text().split())
+    print("Changed cards", changed, "/", total, "events", events, "first stable guest ms", stable,
+          "first guest ms", first[0] if first else "unavailable")
     print(
         "Reference speech share %, owner then other IDs:",
         [round(100 * ref.count(k) / sum(voiced), 1) for k in range(3)],
