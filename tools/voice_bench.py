@@ -88,6 +88,8 @@ def read_result(s, suffix="", directory=None):
         a, b, speaker, _ = line.split('\t'); turns.append((int(a), int(b), speaker))
     for line in (directory / (s['key']+suffix+'.out')).read_text().splitlines():
         fields = line.split('\t')
+        if fields[0] == 'event':
+            continue  # Scored by targets().
         if fields[0] == 'funnel':
             funnel[fields[1]] = int(fields[2]); continue
         kind, a, b, c, *text = fields
