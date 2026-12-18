@@ -72,7 +72,8 @@ internal fun snapshotJson(snapshot: CaptionSnapshot): String {
     val rows = captions.map { caption ->
         val speaker = JSONObject().put("id", caption.speaker.id).put("kind", caption.speaker.kind.name.lowercase())
         if (caption.speaker.kind == ExternalSpeakerKind.VOICE && caption.speaker.icon in 0..29) speaker.put("icon", caption.speaker.icon)
-        val obj = JSONObject().put("speakerName", caption.speakerName.take(80)).put("speaker", speaker)
+        val obj = JSONObject().put("turnId", caption.turnId)
+            .put("speakerName", caption.speakerName.take(80)).put("speaker", speaker)
             .put("text", caption.text.take(512)).put("isFinal", caption.isFinal).put("overlap", caption.overlap)
             .put("uncertain", caption.uncertain).put("speakerChange", caption.speakerChange).put("muted", caption.muted)
         caption.direction?.takeIf { it in -90..90 }?.let { obj.put("direction", it) }
