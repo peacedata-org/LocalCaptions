@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SharedRuntimeTest {
+    @Test fun previousActivityStoppingCannotDisableStartOnTheNewScreen() {
+        val foreground = ForegroundOwner()
+        val previous = Any(); val current = Any()
+        foreground.resume(previous)
+        foreground.resume(current)
+        assertFalse(foreground.stop(previous))
+        assertTrue(foreground.visible)
+        assertTrue(foreground.stop(current))
+        assertFalse(foreground.visible)
+    }
+
     @Test fun clearingViewModelKeepsServiceAndReusesModels() {
         var closed = 0
         val shared = SharedRuntime<Any> { closed++ }

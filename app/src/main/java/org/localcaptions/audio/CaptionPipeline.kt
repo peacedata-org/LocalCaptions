@@ -57,7 +57,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
         val start = System.nanoTime()
         return try {
-            if (currentMode == SpeakerMode.LITE) embedding?.captionVector(pcm) else embedding?.extract(pcm)
+            // FULL promotes anonymous slots from 750 ms. Enrollment's 1.5 s gate is not for captions.
+            embedding?.captionVector(pcm)
         } finally { embeddingNs += System.nanoTime() - start }
     }
 
