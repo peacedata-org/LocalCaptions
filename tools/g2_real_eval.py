@@ -4,7 +4,7 @@ import argparse
 from bisect import bisect_right
 from difflib import SequenceMatcher
 from asr_eval import edits, normalize
-from g2_metrics import bridge, prototype, report, runs, silver
+from g2_metrics import bridge, dot, prototype, report, runs, silver, unit
 import json
 import os
 from pathlib import Path
@@ -109,17 +109,20 @@ def align(rows, utterances, start, end):
     return list(map(interpolate, boundaries))
 
 
+def read_chunks(folder):
+    for path in sorted(folder.glob("chunk*.json")):
+        data = json.loads(path.read_text())
+        yield data["offset"], json.loads(data["raw"].strip("` \n").removeprefix("json"))
+
+
 def gemini(folder, offline, own, utterances):
     """Keep A as designated owner. Align B/C by maximum joint voiced overlap per chunk."""
     ref = [None] * len(offline)
     offsets = set()
-    for path in sorted(folder.glob("chunk*.json")):
-        data = json.loads(path.read_text())
-        offset = data["offset"]
+    for offset, rows in read_chunks(folder):
         if offset in offsets:
             raise ValueError("Duplicate Gemini chunk")
         offsets.add(offset)
-        rows = json.loads(data["raw"].strip("` \n").removeprefix("json"))
         local = [None] * len(ref)
         bounds = align(rows, utterances, offset, min(offset + 300, len(ref) / 20))
         for row, a, b in zip(rows, bounds, bounds[1:]):
@@ -152,7 +155,7 @@ def evaluate(wav, transcript, chunks):
     n = len(own)
     app = [None] * n
     words = []
-    cards = 0
+    cards = []
     for line in wav.with_suffix(".app").read_text().splitlines():
         start, end, speaker, *text = line.split()
         a, b = round(int(start) / 50), round(int(end) / 50)
@@ -160,24 +163,36 @@ def evaluate(wav, transcript, chunks):
             raise ValueError("Caption outside recording")
         app[a:b] = [speaker] * (b - a)
         words.extend(normalize(" ".join(text)))
-        cards += 1
+        cards.append(dict(start=a / 20, end=b / 20, text=" ".join(text)))
     ref = offline
     if transcript:
         utterances = json.loads(transcript.read_text())["utterances"]
-        expected = normalize(" ".join(u["text"] for u in utterances))
+        reference = utterances
+        print("Kwispr speaker count", len({k for u in utterances for k in u["speakers"]}), "(text only)")
+    elif chunks:
+        print("No Kwispr: Gemini boundaries anchored to app words, not independent timing")
+        utterances = cards
+        reference = [u for _, rows in sorted(read_chunks(chunks), key=lambda x: x[0]) for u in rows]
+    if transcript or chunks:
+        expected = normalize(" ".join(u["text"] for u in reference))
+        source = "Kwispr" if transcript else "Gemini"
         wer = 100 * edits(expected, words) / len(expected)
         print(
-            f"Kwispr silver: word accuracy {100 - wer:.1f}% / 85%, WER {wer:.1f}% / 15%, gap {wer - 15:+.1f} pp; N={len(expected)}"
+            f"{source} silver: word accuracy {100 - wer:.1f}% / 85%, WER {wer:.1f}% / 15%, gap {wer - 15:+.1f} pp; N={len(expected)}"
         )
-        print("Kwispr speaker count", len({k for u in utterances for k in u["speakers"]}), "(text only)")
     else:
         print("WER unavailable (target <=15%): supply --transcript")
     if chunks:
         ref = gemini(chunks, offline, own, utterances)
+        vectors = [list(map(float, s.split())) for s in wav.with_suffix(".vec").read_text().splitlines()]
+        guests = [[v for i, v in enumerate(vectors) if ref[i * 5] == k] for k in (1, 2)]
+        if all(guests):
+            centers = [unit([sum(col) for col in zip(*group)]) for group in guests]
+            print("Gemini CAM++ B/C centroid cosine distance", round(1 - dot(*centers), 4))
         report("Offline vs Gemini", ref, offline, own, True)
         report("LITE vs offline", offline, app, own)
     lengths = [(b - a) / 20 for a, b, _ in runs(ref)]
-    print("Reference turns/median s", len(lengths), median(lengths), "app cards", cards)
+    print("Reference turns/median s", len(lengths), median(lengths), "app cards", len(cards))
     report("LITE", ref, app, own)
     voiced = [x is not None for x in offline]
     print(
@@ -221,8 +236,6 @@ if __name__ == "__main__":
     parser.add_argument("--gemini", type=Path, help="Directory with 300 s chunk*.json files")
     parser.add_argument("--score-only", action="store_true", help="Reuse local outputs for unchanged input")
     args = parser.parse_args()
-    if args.gemini and not args.transcript:
-        parser.error("--gemini requires --transcript for timing")
     wav = DATA / args.wav
     if wav.name != args.wav or wav.suffix != ".wav" or wav.is_symlink():
         parser.error("Expected a local WAV basename")

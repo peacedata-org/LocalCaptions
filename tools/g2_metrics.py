@@ -64,6 +64,8 @@ def silver(wav):
         if new == ids:
             break
         ids = new
+    guests = [mean([j for j in ids if ids[j] == k]) for k in (1, 2)]
+    print("Offline CAM++ B/C centroid cosine distance", round(1 - dot(*guests), 4))
     labels = smooth([ids.get(i // 5, 0 if prior[i] else direction[i]) for i in range(len(own))], 6)
     ref = [k if s else None for s, k in zip(speech, labels)]
     for k in range(3):
@@ -186,6 +188,8 @@ def report(name, ref, hyp, own, fixed=False):
         "turns/median s",
         len(turns),
         median([(b - a) / 20 for a, b, _ in turns] or [0]),
+        "guest swaps s",
+        sum(r in (1, 2) and match.get(h) in (1, 2) and match[h] != r for r, h in zip(ref, hyp)) / 20,
         "merged/IDs",
         merged,
         split,
