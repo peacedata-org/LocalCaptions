@@ -43,10 +43,14 @@ internal class CaptionRuntime(private val app: Application) {
                 app.startService(android.content.Intent(service).setAction("stop"))
                 return@withLock
             }
-            if (!screenVisible || state.value.let { it.busy || it.listening || it.paused || it.enrollment != null }) {
+            val current = state.value
+            if (!screenVisible) return@withLock // A later onForeground retries the saved preference.
+            if (current.busy) { showError("Дождитесь окончания подготовки приложения"); return@withLock }
+            if (current.listening || current.paused || current.enrollment != null) {
                 showError("Завершите запись перед подключением очков")
                 return@withLock
             }
+            update { it.copy(error = null) }
             manuallyPaused = true
             starting = true
             try { app.startForegroundService(service) }
@@ -95,7 +99,9 @@ internal class CaptionRuntime(private val app: Application) {
                         endExternal()
                         if (control !is G2Control.Start) return@session
                         try {
-                            pipeline.startExternal(features::vad)
+                            val ready = state.value
+                            val mode = ready.preferences.g2StartMode(ready.fullModeAvailable, control.mode == G2Mode.DICTATION)
+                            pipeline.startExternal(mode, features::vad)
                             if (device.generation != epoch) return@session
                             tracks = G2Snapshots()
                             output = device.sink(epoch)
@@ -155,7 +161,8 @@ internal class CaptionRuntime(private val app: Application) {
             .joinToString(":") { "${it.id}/${it.version}" }
     @Volatile private var lastCapturedSample = 0L
     private var pauseAtMs = 0L
-    @Volatile private var screenVisible = false
+    private val foreground = ForegroundOwner()
+    private val screenVisible get() = foreground.visible
     private var manuallyPaused = false
     private val power = app.getSystemService(PowerManager::class.java)
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
@@ -215,11 +222,11 @@ internal class CaptionRuntime(private val app: Application) {
         pipeline.onError = { message -> update { it.copy(error = message) } }
         pipeline.onModeChanged = { mode ->
             update { it.copy(activeMode = mode) }
-            preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
+            if (session == null) preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
         }
         pipeline.onFullRealtime = { healthy ->
             val key = realtimeModelKey
-            preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
+            if (session == null) preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
         }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
         pipeline.onMetrics = { metrics -> update { it.copy(diagnosticSummary = metrics + " · thermal: ${power.currentThermalStatus}") } }
@@ -427,7 +434,10 @@ internal class CaptionRuntime(private val app: Application) {
     }
     fun autoStart() { if (state.value.preferences.g2Enabled) setG2(true) else if (!manuallyPaused) start(automatic = true) }
     private fun start(automatic: Boolean = false) { scope.launch { operations.withLock {
-        if (glassesActive) return@withLock
+        if (glassesActive) {
+            if (!automatic) showError("Начните разговор в плагине «Пара слов» в Even")
+            return@withLock
+        }
         if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
         update { it.copy(busy = true, error = null, loading = LoadStage.CAPTURE, status = "Запуск моделей…") }
         try {
@@ -547,19 +557,22 @@ internal class CaptionRuntime(private val app: Application) {
         } }
     }
     private fun mode(mode: SpeakerMode) { scope.launch { operations.withLock {
-        if (glassesActive) return@withLock
+        if (glassesActive && state.value.dictation && mode == SpeakerMode.TEXT_ONLY) {
+            showError("Для диктовки нужно определение голоса. Сначала выберите «Разговор».")
+            return@withLock
+        }
         if (state.value.enrollment != null) { showError("Сначала завершите запись голосового образца"); return@withLock }
         val old = if (state.value.listening || state.value.paused) pipeline.effectiveMode else state.value.preferences.speakerMode
-        if (old == mode) return@withLock
-        update { it.copy(busy = true, status = "Переключение режима…") }
+        if (old == mode && state.value.preferences.speakerMode == mode && !state.value.preferences.autoFull) return@withLock
+        update { it.copy(busy = true, error = null, status = "Переключение режима…") }
         try {
-            if (state.value.listening || state.value.paused) pipeline.switchMode(mode)
-            settings.update { it.copy(speakerMode = mode) }
+            if (old != mode && (state.value.listening || state.value.paused)) pipeline.switchMode(mode)
+            settings.update { it.copy(speakerMode = mode, autoFull = false) }
             update { it.copy(status = if (it.listening) "Идёт разговор · обработка на телефоне" else "Готово к разговору") }
         } catch (failure: Exception) { logFailure("VM.mode", failure)
             update { it.copy(error = failure.message ?: "Не удалось переключить режим",
                 status = if (pipeline.effectiveMode == SpeakerMode.TEXT_ONLY) "Текст работает · определение голосов недоступно" else "Предыдущий режим восстановлен") }
-            settings.update { it.copy(speakerMode = pipeline.effectiveMode) }
+            if (!glassesActive) settings.update { it.copy(speakerMode = pipeline.effectiveMode) }
         } finally { update { it.copy(busy = false) } }
     } } }
     private fun selectInput(id: Int?) { scope.launch { operations.withLock {
@@ -715,8 +728,8 @@ internal class CaptionRuntime(private val app: Application) {
             status = "Разговор на паузе · микрофон освобождён", error = message ?: it.error) }
     }
     /** Foreground-only capture; a paused conversation remains volatile until ended or process death. */
-    fun onForeground() {
-        screenVisible = true
+    fun onForeground(owner: Any) {
+        foreground.resume(owner)
         scope.launch {
             val ready = state.first { it.preferencesLoaded && !it.busy }
             if (screenVisible && ready.preferences.g2Enabled && !glassesActive &&
@@ -724,8 +737,8 @@ internal class CaptionRuntime(private val app: Application) {
             ) setG2(true)
         }
     }
-    fun onBackground() {
-        screenVisible = false
+    fun onBackground(owner: Any) {
+        if (!foreground.stop(owner)) return
         if (glassesActive) return
         // AudioRecord must stop now, even when operations is occupied compiling a GPU graph.
         // Serialized cleanup below can finish later; it cannot start another capture in the background.

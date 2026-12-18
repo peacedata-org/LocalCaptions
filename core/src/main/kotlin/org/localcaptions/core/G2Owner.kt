@@ -2,7 +2,10 @@ package org.localcaptions.core
 
 /** Session-local 50 ms hints, consumed in 250 ms hops with 500 ms lookahead. */
 class G2Owner(session: String? = null) {
-    private val guests = session?.let { G2Guests(it) }
+    private val liteGuests = session?.let { G2Guests(it) }
+    // FULL supplies its own speaker IDs. Keep the glasses' wearer timeline across live mode switches.
+    @Volatile var clusterGuests = true
+    private val guests get() = if (clusterGuests) liteGuests else null
 
     fun speech(endSample: Long, fraction: Float, pcm: FloatArray, extract: (FloatArray) -> FloatArray?) {
         val end = endSample / 16
@@ -65,6 +68,7 @@ class G2Owner(session: String? = null) {
     }
 
     @Synchronized fun split(c: Caption, selfContact: String?): List<Caption> {
+        val guests = this.guests
         fun owner(ms: Long) = turns.floorEntry(ms)?.value == true
         fun label(part: Caption, self: Boolean): Caption {
             val id = guests?.label(part, self)
