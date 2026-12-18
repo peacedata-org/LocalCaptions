@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.localcaptions.audio.*
+import org.localcaptions.devices.g2.*
 import org.localcaptions.core.*
 import org.localcaptions.data.*
 import org.localcaptions.ml.*
@@ -29,7 +30,75 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private val capture = AudioCapture(app)
     var debugInputWav: String? = null
     private val pipeline = CaptionPipeline(models)
+    private var bridge: G2Bridge? = null
+    private var receiver: Job? = null
+    private var output: CaptionSink? = null
+    private var tracks = G2Snapshots()
+    private val features = G2Features()
     private val operations = Mutex()
+
+    private suspend fun endExternal() {
+        output = null
+        receiver?.cancelAndJoin()
+        receiver = null
+        pipeline.stop()
+        pipeline.store.clear()
+        summaryBuffer.clear()
+        features.clear()
+        update { it.copy(listening = false, captions = emptyList(), mutedVoices = emptySet(),
+            status = "Ожидание звука с очков") }
+    }
+
+    private fun setG2(enabled: Boolean) {
+        if (enabled && bridge == null && (state.value.listening || state.value.paused)) stop()
+        viewModelScope.launch { operations.withLock {
+            if (enabled == (bridge != null)) return@withLock
+            if (!enabled) {
+                val old = bridge
+                bridge = null
+                withContext(Dispatchers.IO) { old?.close() }
+                endExternal()
+                update { it.copy(g2Enabled = false, g2Connected = false, status = "Очки отключены") }
+                return@withLock
+            }
+            if (!screenVisible || state.value.let { it.busy || it.listening || it.paused || it.enrollment != null }) {
+                showError("Завершите запись перед подключением очков")
+                return@withLock
+            }
+            manuallyPaused = true
+            val device = G2Bridge()
+            bridge = device
+            device.onConnection = { connected -> viewModelScope.launch {
+                if (bridge === device) update { it.copy(g2Connected = connected) }
+            } }
+            device.onControl = { control ->
+                val epoch = device.generation
+                if (control != G2Control.Gap) viewModelScope.launch { operations.withLock session@{
+                    if (bridge !== device || device.generation != epoch) return@session
+                    endExternal()
+                    if (control !is G2Control.Start) return@session
+                    try {
+                        pipeline.start(SpeakerMode.LITE)
+                        if (device.generation != epoch) return@session
+                        tracks = G2Snapshots()
+                        output = device.sink(epoch)
+                        update { it.copy(listening = true, activeMode = pipeline.effectiveMode,
+                            dictation = control.mode == G2Mode.DICTATION, status = "Звук с очков Even G2") }
+                        val source: ExternalAudioSource = device
+                        val frames = source.frames
+                        receiver = viewModelScope.launch(Dispatchers.Default) {
+                            frames.collect { frame -> features.add(frame); pipeline.acceptExternal(frame) }
+                        }
+                    } catch (failure: Exception) {
+                        endExternal()
+                        showError("Не удалось запустить распознавание для очков")
+                    }
+                } }
+            }
+            update { it.copy(g2Enabled = true, status = "Ожидание подключения очков") }
+            device.start()
+        } }
+    }
     private val contactRefresh = Mutex()
     private val mutable = MutableStateFlow(AppUiState(busy = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
     val state: StateFlow<AppUiState> = mutable.asStateFlow()
@@ -176,6 +245,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading?.takeUnless { stage -> stage == LoadStage.STARTING }) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
+        onG2 = { enabled -> if (enabled) requestMicrophone { setG2(true) } else setG2(false) },
+        onDictation = { enabled -> update { it.copy(dictation = enabled) }; refreshCaptions() },
         onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },
         onPause = { manuallyPaused = true; pause(null) },
         onMode = ::mode,
@@ -290,6 +361,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
         }
+        output?.publish(tracks.build(captions, state.value.mutedVoices) { features.direction(it.startMs, it.endMs) })
         update { it.copy(captions = captions, canUndoBinding = pipeline.store.canUndo) }
     }
     private fun recordSummaryCaptions() = synchronized(summaryBuffer) {
@@ -301,6 +373,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun autoStart() { if (!manuallyPaused) start(automatic = true) }
     private fun start(automatic: Boolean = false) { viewModelScope.launch { operations.withLock {
+        if (bridge != null) return@withLock
         if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
         update { it.copy(busy = true, error = null, loading = LoadStage.CAPTURE, status = "Запуск моделей…") }
         try {
@@ -369,7 +442,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             checkNotNull(capture.builtInId()) { "Встроенный микрофон недоступен. Выберите аудиовход явно." }
         } else id
     }
-    fun stop() { if (stopping) return; stopping = true
+    fun stop() {
+        if (bridge != null) { setG2(false); return }
+        if (stopping) return; stopping = true
         val endedAt = System.currentTimeMillis()
         capture.requestStop()
         viewModelScope.launch { operations.withLock {
@@ -418,6 +493,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } }
     }
     private fun mode(mode: SpeakerMode) { viewModelScope.launch { operations.withLock {
+        if (bridge != null) return@withLock
         if (state.value.enrollment != null) { showError("Сначала завершите запись голосового образца"); return@withLock }
         val old = if (state.value.listening || state.value.paused) pipeline.effectiveMode else state.value.preferences.speakerMode
         if (old == mode) return@withLock
@@ -433,6 +509,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         } finally { update { it.copy(busy = false) } }
     } } }
     private fun selectInput(id: Int?) { viewModelScope.launch { operations.withLock {
+        if (bridge != null) return@withLock
         if (state.value.enrollment?.recording == true) { showError("Сначала завершите запись образца"); return@withLock }
         if (id != null && capture.inputs().none { it.id == id }) { showError("Микрофон недоступен"); return@withLock }
         val bluetooth = capture.inputs().any { it.id == id && it.bluetooth }
@@ -451,6 +528,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         // Engine epoch resets on the next verified route if needed.
     } } }
     private fun startEnrollment(id: String) { viewModelScope.launch { operations.withLock {
+        if (bridge != null) return@withLock
         if (state.value.busy) return@withLock
         if (state.value.enrollment?.recording == true) { showError("Сначала остановите текущую запись"); return@withLock }
         update { it.copy(busy = true, error = null) }
@@ -523,6 +601,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         if (resumeAfterEnrollment) { resumeAfterEnrollment = false; if (screenVisible && state.value.paused) start() }
     }
     private fun testVoice(id: String) { viewModelScope.launch { operations.withLock {
+        if (bridge != null) return@withLock
         if (state.value.listening || state.value.paused || state.value.busy || state.value.enrollment?.recording == true) {
             showError("Сначала остановите запись или разговор"); return@withLock
         }
@@ -571,6 +650,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
     } } }
     private fun pause(message: String?) {
+        if (bridge != null) { setG2(false); return }
         capture.requestStop()
         viewModelScope.launch { operations.withLock { if (state.value.listening) pauseLocked(message) } }
     }
@@ -591,6 +671,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         if (state.value.listening) pause(null)
     }
     override fun onCleared() {
+        val oldBridge = bridge
+        bridge = null
         power.removeThermalStatusListener(thermalListener)
         capture.requestStop()
         summaryBuffer.clear(); conversationStartedAt = null
@@ -598,7 +680,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         val oldEnrollment = enrollment; enrollment = null
         // Complete native cleanup on the owning workers, even when another engine reports an error.
         CoroutineScope(Dispatchers.Default).launch {
-            try { capture.close() }
+            try { oldBridge?.close(); capture.close() }
             finally { try { pipeline.stop() }
                 finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() } }
         }

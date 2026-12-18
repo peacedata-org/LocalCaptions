@@ -67,6 +67,9 @@ data class UiEnrollment(
 )
 
 data class AppUiState(
+    val g2Enabled: Boolean = false,
+    val g2Connected: Boolean = false,
+    val dictation: Boolean = false,
     val preferencesLoaded: Boolean = false,
     val loading: org.localcaptions.audio.LoadStage? = null,
     val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
@@ -97,6 +100,8 @@ data class AppUiState(
 
 /** All persistent changes and audio work belong to the host, never to composables. */
 data class AppActions(
+    val onG2: (Boolean) -> Unit = {},
+    val onDictation: (Boolean) -> Unit = {},
     val onFinishOnboarding: () -> Unit = {},
     val onStart: () -> Unit = {},
     val onStop: () -> Unit = {},

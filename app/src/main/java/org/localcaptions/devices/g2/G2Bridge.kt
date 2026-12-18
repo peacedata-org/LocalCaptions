@@ -18,8 +18,10 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     val ready = java.util.concurrent.CountDownLatch(1)
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val audio = Channel<ExternalFrame>(10)
-    override val frames: Flow<ExternalFrame> = audio.receiveAsFlow()
+    @Volatile private var audio = Channel<ExternalFrame>(10)
+    override val frames: Flow<ExternalFrame> get() = audio.receiveAsFlow()
+    @Volatile var generation = 0L
+        private set
     @Volatile var onControl: (G2Control) -> Unit = {}
     @Volatile var onConnection: (Boolean) -> Unit = {}
     private var client: WebSocket? = null
@@ -27,10 +29,21 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private var sequence: Long? = null
     private var streaming = false
     private var pendingGap = false
-    private fun discardAudio() { while (audio.tryReceive().isSuccess) Unit }
+    private fun discardAudio() {
+        generation++
+        audio.cancel()
+        audio = Channel(10)
+        snapshot = snapshotJson(CaptionSnapshot(emptyList()))
+    }
+    fun sink(epoch: Long) = object : CaptionSink {
+        override fun publish(snapshot: CaptionSnapshot) = synchronized(lock) {
+            if (streaming && epoch == generation) this@G2Bridge.publish(snapshot)
+        }
+    }
     private val server = object : WebSocketServer(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)) {
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             synchronized(lock) {
+                if (client != null) onControl(G2Control.Stop)
                 client?.close(1000, "replaced")
                 client = conn
                 sequence = null; streaming = false; pendingGap = false; discardAudio()
@@ -47,20 +60,24 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                     true
                 }
             }
-            if (current) { onControl(G2Control.Stop); onConnection(false) }
+            if (current) synchronized(lock) { if (client == null) { onControl(G2Control.Stop); onConnection(false) } }
         }
         override fun onMessage(conn: WebSocket, message: String) {
             if (synchronized(lock) { client !== conn }) return
             val control = parseControl(message) ?: return conn.close(1003, "invalid control")
             synchronized(lock) {
+                if (client !== conn) return
                 when (control) {
-                    is G2Control.Start -> { discardAudio(); sequence = null; pendingGap = false; streaming = true }
+                    is G2Control.Start -> { discardAudio(); sequence = null; pendingGap = true; streaming = true }
                     G2Control.Stop -> { discardAudio(); sequence = null; streaming = false; pendingGap = false }
                     G2Control.Gap -> { sequence = null; pendingGap = true }
                 }
             }
-            if (control is G2Control.Stop) clear()
-            onControl(control)
+            synchronized(lock) {
+                if (client !== conn) return
+                if (control != G2Control.Gap) clear()
+                onControl(control)
+            }
         }
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {
             if (synchronized(lock) { client !== conn }) return
