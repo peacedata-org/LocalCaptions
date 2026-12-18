@@ -42,7 +42,8 @@ internal fun real(dir: File, models: File, detector: Vad, vad: (FloatArray) -> F
             fun firstGuest(events: List<Pair<Int, String>>) = events.filter { ":g2:" in it.second }.minOfOrNull { it.first } ?: -1
             File(dir, "$key.stats").writeText(listOf(histories.size, histories.count { it.size > 1 },
                 histories.sumOf { it.size - 1 }, firstGuest(histories.map { it.last() }),
-                firstGuest(changes.values.flatten())).joinToString(" "))
+                firstGuest(changes.values.flatten()), histories.maxOfOrNull { it.size - 1 } ?: 0,
+                histories.count { it.size > 2 }).joinToString(" "))
             fun save(suffix: String) = File(dir, "$key.$suffix").printWriter().use { out ->
                 for (c in session.visibleCaptions()) {
                     val id = if (suffix == "first") changes.getValue(c.id).first().second else label(c)
