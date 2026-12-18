@@ -1,7 +1,19 @@
 package org.localcaptions.core
 
 /** Session-local 50 ms hints, consumed in 250 ms hops with 500 ms lookahead. */
-class G2Owner {
+class G2Owner(session: String? = null) {
+    private val guests = session?.let { G2Guests(it) }
+
+    fun speech(endSample: Long, fraction: Float, pcm: FloatArray, extract: (FloatArray) -> FloatArray?) {
+        val end = endSample / 16
+        val clean = synchronized(this) {
+            val batch = frames.subMap(end - 500, end).values
+            fraction >= .5f && batch.size == 10 && batch.none { it.first }
+        }
+        vad(endSample, fraction)
+        if (clean) guests?.accept(end, pcm, extract)
+    }
+
     companion object { const val SELF = "g2:self" }
     private val frames = sortedMapOf<Long, Pair<Boolean, Boolean>>()
     private val turns = java.util.TreeMap<Long, Boolean>()
@@ -52,6 +64,12 @@ class G2Owner {
         fun label(part: Caption, self: Boolean) = when {
             self -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
                 uncertain = false, overlap = false)
+            guests != null -> {
+                val id = guests.speaker((part.startMs + part.endMs) / 2)
+                val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
+                part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,
+                    uncertain = id == null && contact == null, overlap = false)
+            }
             part.uncertain || part.overlap || part.speakerId == null || (selfContact != null && part.contactId == selfContact) ->
                 part.copy(speakerId = null, contactId = null, uncertain = true)
             else -> part
