@@ -3,7 +3,10 @@ package org.localcaptions.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.localcaptions.data.PreferenceRepository
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +18,19 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class G2ControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun hideOwnSpeechIsAvailableWithoutGlassesAndPersistsAcrossReads() {
+        val settings = PreferenceRepository(compose.activity)
+        val initial = runBlocking { settings.preferences.first() }
+        compose.setContent {
+            SettingsScreen(AppUiState(preferences = initial), AppActions(onHideOwnSpeech = { hide ->
+                runBlocking { settings.update { it.copy(hideOwnSpeech = hide) } }
+            })) {}
+        }
+        compose.onNodeWithContentDescription("Скрывать мою речь").performScrollTo().assertIsOff().performClick()
+        val saved = runBlocking { PreferenceRepository(compose.activity).preferences.first() }
+        assertEquals(true, saved.hideOwnSpeech)
+    }
 
     @Test fun canSelectFullWhileReceivingGlassesAudio() {
         var selected: SpeakerMode? = null

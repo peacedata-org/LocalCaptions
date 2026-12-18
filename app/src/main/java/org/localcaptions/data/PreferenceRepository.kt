@@ -41,6 +41,7 @@ class PreferenceRepository(context: Context) {
             values[SCREEN] = next.keepScreenOn
             values[BUILT_IN] = next.preferBuiltInInput
             values[G2] = next.g2Enabled
+            values[HIDE_OWN] = next.hideOwnSpeech
             values[SUMMARIES] = next.saveSummaries
             values[TEXT_RETENTION] = next.textRetention.name
             values[VOICE_RETENTION] = next.voiceRetention.name
@@ -62,6 +63,7 @@ class PreferenceRepository(context: Context) {
         asrModel = p[ASR] ?: AppPreferences().asrModel,
         preferBuiltInInput = p[BUILT_IN] ?: true,
         g2Enabled = p[G2] ?: false,
+        hideOwnSpeech = p[HIDE_OWN] ?: false,
         saveSummaries = p[SUMMARIES] ?: true,
         textRetention = Retention.entries.find { it.name == p[TEXT_RETENTION] } ?: Retention.WEEK,
         voiceRetention = Retention.entries.find { it.name == p[VOICE_RETENTION] } ?: Retention.WEEK,
@@ -85,6 +87,7 @@ class PreferenceRepository(context: Context) {
         val TEXT_RETENTION = stringPreferencesKey("text_retention")
         val VOICE_RETENTION = stringPreferencesKey("voice_retention")
         val G2 = booleanPreferencesKey("even_g2")
+        val HIDE_OWN = booleanPreferencesKey("hide_own_speech")
         val SUMMARIES = booleanPreferencesKey("save_summaries")
         val BLUETOOTH = booleanPreferencesKey("bluetooth_input_accepted")
     }

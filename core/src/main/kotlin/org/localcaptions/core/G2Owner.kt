@@ -74,7 +74,7 @@ class G2Owner(session: String? = null) {
             val id = guests?.label(part, self)
             return when {
                 id == SELF || (guests == null && self) -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
-                    uncertain = false, overlap = false)
+                    uncertain = false)
                 guests != null -> {
                     val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
                     part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,

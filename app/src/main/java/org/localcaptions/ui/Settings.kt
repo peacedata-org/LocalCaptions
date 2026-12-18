@@ -76,6 +76,8 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
                         !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
             }
         }
+        ToggleRow("Скрывать мою речь", state.preferences.hideOwnSpeech, actions.onHideOwnSpeech,
+            "На телефоне и очках скрываются только реплики с меткой «Я». В режиме «Диктовка» видна только ваша речь.")
         if (!state.g2Enabled) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
             "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         HorizontalDivider()

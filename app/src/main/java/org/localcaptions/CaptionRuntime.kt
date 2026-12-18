@@ -246,8 +246,10 @@ internal class CaptionRuntime(private val app: Application) {
                 setSummaryEnabled(prefs.saveSummaries)
                 // Persisted Android device IDs may change after reconnect/reboot. Revalidate each launch.
                 val actualPrefs = if (prefs.preferBuiltInInput) prefs.copy(preferredInputId = capture.builtInId()) else prefs
+                val visibilityChanged = state.value.preferences.hideOwnSpeech != actualPrefs.hideOwnSpeech
                 update { it.copy(preferences = actualPrefs, preferencesLoaded = true) }
                 pipeline.updatePreferences(actualPrefs)
+                if (visibilityChanged) refreshCaptions()
             }
         }
         scope.launch {
@@ -296,6 +298,7 @@ internal class CaptionRuntime(private val app: Application) {
         onPause = { manuallyPaused = true; pause(null) },
         onMode = ::mode,
         onAutoFull = { enabled -> preference { it.copy(autoFull = enabled) } },
+        onHideOwnSpeech = { enabled -> preference { it.copy(hideOwnSpeech = enabled) } },
         onTextSize = { size -> preference { it.copy(textSizeSp = size) } },
         onTheme = { theme -> preference { it.copy(theme = theme) } },
         onMuteVoice = { id -> update { it.copy(mutedVoices = if (id in it.mutedVoices) it.mutedVoices - id else it.mutedVoices + id) } },
@@ -396,24 +399,25 @@ internal class CaptionRuntime(private val app: Application) {
     private fun bindSpeaker(speaker: String, contact: String?) {
         summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact)
     }
-    private fun refreshCaptions() {
+    @Synchronized private fun refreshCaptions() {
         recordSummaryCaptions()
         val byId = contacts.associateBy { it.id }
-        val captions = pipeline.visibleCaptions().map { caption ->
+        val glasses = session
+        val current = state.value
+        val dictation = glasses != null && current.dictation
+        val visible = pipeline.visibleCaptions().mapNotNull { caption ->
             val contact = byId[caption.contactId]
-            val owner = caption.speakerId == org.localcaptions.core.G2Owner.SELF
+            if (!current.preferences.showCaption(caption, contact, dictation)) return@mapNotNull null
+            if (glasses != null && dictation &&
+                (caption.speakerId?.let(pipeline.store::binding)?.source == BindingSource.MANUAL ||
+                    !glasses.features.voiced(caption.startMs, caption.endMs))) return@mapNotNull null
+            val owner = caption.speakerId == G2Owner.SELF
             val name = if (owner) "Я" else contact?.name ?: caption.speakerId?.let(pipeline::speakerName)
-                ?: if (session != null) "Собеседник" else "Речь"
+                ?: if (glasses != null) "Собеседник" else "Речь"
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
-                startMs = caption.startMs, endMs = caption.endMs, isSelf = owner || contact?.isSelf == true)
+                startMs = caption.startMs, endMs = caption.endMs, isSelf = caption.isSelf(contact))
         }
-        val glasses = session
-        val visible = if (glasses != null && state.value.dictation) captions.filter {
-            it.isSelf && !it.uncertain && !it.overlap &&
-                it.speakerId?.let(pipeline.store::binding)?.source != BindingSource.MANUAL &&
-                glasses.features.voiced(it.startMs, it.endMs)
-        } else captions
         glasses?.output?.let { sink ->
             val muted = visible.mapNotNull { caption ->
                 val contact = byId[caption.contactId]

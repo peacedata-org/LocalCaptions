@@ -38,6 +38,14 @@ class G2SnapshotsTest {
         assertEquals("t1", G2Snapshots().build(listOf(second), emptySet()).captions.single().turnId)
     }
 
+    @Test fun emptyDisplayClearsTheGlassesWithoutLosingTurnIds() {
+        val mapper = G2Snapshots()
+        val rows = listOf(UiCaption("me", G2Owner.SELF, "Я", "да", isSelf = true))
+        val before = mapper.build(rows, emptySet())
+        assertTrue(mapper.build(emptyList(), emptySet()).captions.isEmpty())
+        assertEquals(before, mapper.build(rows, emptySet()))
+    }
+
     @Test fun unknownAndOverlappingNeverExposeAName() {
         val row = UiCaption("c", "private:1:1", "Имя", "текст", overlap = true)
         val result = G2Snapshots().build(listOf(row), emptySet()).captions.single()

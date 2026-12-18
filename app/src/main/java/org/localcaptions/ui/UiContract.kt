@@ -103,6 +103,7 @@ data class AppActions(
     val g2FrameAgeMs: () -> Long? = { null },
     val onG2: (Boolean) -> Unit = {},
     val onDictation: (Boolean) -> Unit = {},
+    val onHideOwnSpeech: (Boolean) -> Unit = {},
     val onFinishOnboarding: () -> Unit = {},
     val onStart: () -> Unit = {},
     val onStop: () -> Unit = {},
