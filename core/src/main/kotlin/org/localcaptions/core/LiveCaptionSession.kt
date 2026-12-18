@@ -31,8 +31,9 @@ open class LiveCaptionSession(
     @Volatile protected var latestMs = 0L
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
+    private val namingConfig = naming
     private val captionVoices = CaptionVoices()
-    private val voiceTrack = VoiceTrack(naming)
+    private val voiceTrack: VoiceTracker = if (naming.useHybrid) HybridVoiceTracker(naming) else VoiceTrack(naming)
     private var tracking = false
     protected fun clearLiteAudio() {
         liteWindow.clear(); captionVoices.clear()
@@ -54,11 +55,10 @@ open class LiveCaptionSession(
         }
         synchronized(lock) { tracking = true }
         val people = known.keys.sorted()
-        val changed = voiceTrack.accept(chunk, people) { pcm ->
-            extract(pcm)?.let { v -> FloatArray(people.size) { i -> known.getValue(people[i]).maxOf { cosine(it, v) }.toFloat() } }
-        }
+        val ownerId = contacts.firstOrNull { it.isSelf }?.id
+        val changed = voiceTrack.accept(chunk, people, known, ownerId, extract)
         if (changed) showNames()
-        settle(chunk.endMs - VoiceTrack.SETTLE_MS, extract)
+        settle(chunk.endMs - voiceTrack.settleMs, extract)
     }
 
     private class Group(val words: IntRange, val start: Long, val end: Long, val name: String?)
@@ -362,12 +362,18 @@ open class LiveCaptionSession(
     @Volatile var g2Owner: G2Owner? = null
     fun visibleCaptions(): List<Caption> {
         val cards = store.visibleCaptions(contacts)
-        val roles = g2Owner ?: return cards
+        val roles = g2Owner
         val self = contacts.firstOrNull { it.isSelf }?.id
-        return cards.flatMap { roles.split(it, self) }.map { card ->
+        val out = if (roles == null) cards else cards.flatMap { roles.split(it, self) }.map { card ->
             val manual = card.speakerId?.let(store::binding)?.takeIf { it.source == BindingSource.MANUAL }
             if (manual != null && contacts.any { it.id == manual.contactId && !it.isSelf })
                 card.copy(contactId = manual.contactId) else card
+        }
+        if (!namingConfig.hideWearer) return out
+        return out.filterNot { card ->
+            card.speakerId == G2Owner.SELF ||
+                (self != null && card.contactId == self && !card.uncertain && !card.overlap) ||
+                voiceTrack.isWearer(card.startMs, card.endMs)
         }
     }
 
