@@ -108,7 +108,11 @@ internal class G2Guests(private val session: String) {
             if (candidate.indices.any { c -> groups.count { it == c } < (if (k == 2) 3 else training.size / 8) }) break
             chosen = candidate
             if (k == 2) {
-                val third = training.indices.filter { cosine(training[it].x, candidate[groups[it]]) < .35 }
+                // Split a coherent residual group, never promote a lone outlier.
+                val seed = training.indices.minBy { cosine(training[it].x, candidate[groups[it]]) }
+                val third = training.indices.filter {
+                    cosine(training[it].x, training[seed].x) > cosine(training[it].x, candidate[groups[it]])
+                }
                 if (third.size < training.size / 8) break
                 for (i in third) groups[i] = 2
             }
