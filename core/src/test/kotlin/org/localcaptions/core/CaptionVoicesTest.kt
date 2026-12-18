@@ -41,6 +41,7 @@ class CaptionVoicesTest {
             }
         }
         fun hear(result: AsrResult) = acceptResult(result)
+        fun samples() = historySamples.take()
         fun finish() = finishLite { floatArrayOf(0f, 1f) }
     }
 
@@ -53,6 +54,26 @@ class CaptionVoicesTest {
         assertEquals("owner", session.visibleCaptions().single().contactId)
         assertFalse(session.visibleCaptions().single().isFinal)
         assertEquals(5, session.readings) // Twice a second once the first second is in.
+    }
+
+    @Test fun namedSpeechKeepsOneVoiceSample() {
+        val session = Session({ a })
+        session.hear(AsrResult("s", 500, 3500, "Привет", isFinal = true))
+        session.listen(7000)
+        val caption = session.visibleCaptions().single()
+        assertEquals("owner", caption.contactId)
+        assertEquals(3000L, session.samples().getValue(caption.speakerId!!).quality.cleanSpeechMs)
+    }
+
+    @Test fun unsureSpeechGetsAnUncertainVoiceWithASample() {
+        // Likelier the owner than a stranger, but never sure enough for a name.
+        val session = Session({ floatArrayOf(.451f, .8925f) })
+        session.hear(AsrResult("s", 500, 3500, "Привет", isFinal = true))
+        session.listen(7000)
+        val caption = session.visibleCaptions().single()
+        assertNull(caption.contactId)
+        assertTrue(caption.uncertain)
+        assertTrue(caption.speakerId!! in session.samples())
     }
 
     @Test fun wordsNearASpeakerChangeStayUnnamedAndTextIsKept() {

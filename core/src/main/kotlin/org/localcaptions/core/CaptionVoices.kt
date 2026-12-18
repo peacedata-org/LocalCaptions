@@ -20,15 +20,17 @@ internal class CaptionVoices {
         endMs = chunk.endMs
     }
 
+    private fun slice(start: Long, end: Long): FloatArray? {
+        val pcm = audio.latest(endMs - start + 1) ?: return null
+        if (pcm.startSample > start * 16 || end > endMs) return null
+        return pcm.pcm.copyOfRange((start * 16 - pcm.startSample).toInt(), (end * 16 - pcm.startSample).toInt())
+    }
+
+    fun vector(start: Long, end: Long, extract: (FloatArray) -> FloatArray?) = slice(start, end)?.let(extract)
+
     fun attribute(result: AsrResult, extract: (FloatArray) -> FloatArray?,
         resolve: (LiteWindow.Decision.Evidence) -> String?): List<Caption>? {
-        val pcm = audio.latest(endMs - result.startMs + 1) ?: return null
-        if (pcm.startSample > result.startMs * 16 || result.endMs > endMs) return null
-        fun vector(a: Long, b: Long): FloatArray? {
-            val start = (a * 16 - pcm.startSample).toInt()
-            val end = (b * 16 - pcm.startSample).toInt()
-            return extract(pcm.pcm.copyOfRange(start, end))
-        }
+        slice(result.startMs, result.endMs) ?: return null
         val words = result.words
         fun boundary(i: Int) = if (i == 0) result.startMs else words[i].startMs
         val cuts = mutableListOf(0)
@@ -38,7 +40,7 @@ internal class CaptionVoices {
             val end = words.getOrNull(i)?.startMs ?: result.endMs
             if (end - boundary(group) < 1200 || i < words.size && result.endMs - end < 1200) continue
             if (group == 0 && i == words.size) break
-            val v = vector(boundary(group), end) ?: return null
+            val v = vector(boundary(group), end, extract) ?: return null
             if (prior != null && cosine(prior, v) < .42) cuts.add(group)
             prior = v
             group = i
@@ -50,7 +52,7 @@ internal class CaptionVoices {
             val text = if (cuts.size == 2) result.text else words.subList(i, j).joinToString(" ") { it.text }
             val caption = Caption("${result.segmentId}:$i", a, b, text, isFinal = true)
             if (b - a < 700) return@zipWithNext caption
-            val v = vector(a, b) ?: return@zipWithNext caption
+            val v = vector(a, b, extract) ?: return@zipWithNext caption
             if (b - a < 1200) {
                 val id = previous?.takeIf { (u, p) ->
                     a - p.endMs in 0..400 && cosine(u, v) >= .65
