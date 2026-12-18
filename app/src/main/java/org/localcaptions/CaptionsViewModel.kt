@@ -24,6 +24,18 @@ internal class SharedRuntime<T : Any>(private val close: (T) -> Unit) {
     }
 }
 
+// A replacement Activity can resume before the previous one's onStop reaches the shared runtime.
+internal class ForegroundOwner {
+    @Volatile private var current: Any? = null
+    val visible get() = current != null
+    fun resume(owner: Any) { current = owner }
+    fun stop(owner: Any): Boolean {
+        if (owner !== current) return false
+        current = null
+        return true
+    }
+}
+
 internal val captions = SharedRuntime(CaptionRuntime::close)
 
 class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
@@ -33,7 +45,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun actions(requestMicrophone: (() -> Unit) -> Unit) = runtime.actions(requestMicrophone)
     fun showError(message: String) = runtime.showError(message)
     fun autoStart() = runtime.autoStart()
-    fun onForeground() = runtime.onForeground()
-    fun onBackground() = runtime.onBackground()
+    private val owner = Any()
+    fun onForeground() = runtime.onForeground(owner)
+    fun onBackground() = runtime.onBackground(owner)
     override fun onCleared() = captions.release()
 }

@@ -48,7 +48,8 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         if (state.g2Enabled) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(!state.dictation, { actions.onDictation(false) }, { Text("Разговор") })
-                FilterChip(state.dictation, { actions.onDictation(true) }, { Text("Диктовка") })
+                FilterChip(state.dictation, { actions.onDictation(true) }, { Text("Диктовка") },
+                    enabled = !state.listening || state.activeMode != SpeakerMode.TEXT_ONLY)
             }
             if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
         }
@@ -71,10 +72,11 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
                 FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
-                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable), modifier = Modifier.heightIn(min = 48.dp))
+                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable) &&
+                        !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
             }
         }
-        ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
+        if (!state.g2Enabled) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
             "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         HorizontalDivider()
         Text("Модели на телефоне", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)

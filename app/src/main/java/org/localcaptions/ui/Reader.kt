@@ -262,7 +262,11 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                     CaptionSizeControls(state.preferences.textSizeSp, actions.onTextSize)
                 }
                 HorizontalDivider()
-                ReaderRow(onMicrophone) { Glyph(R.drawable.reader_mic); Text("Микрофон"); Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(state.actualInput) }; Glyph(R.drawable.reader_right) }
+                ReaderRow(if (state.g2Enabled) onSettings else onMicrophone) {
+                    Glyph(R.drawable.reader_mic); Text("Микрофон")
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(if (state.g2Enabled) "Очки Even G2" else state.actualInput) }
+                    Glyph(R.drawable.reader_right)
+                }
             }
             Group {
                 val theme = state.preferences.theme
@@ -283,8 +287,15 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
             }
             if (state.canUndoBinding) TextButton(onClick = actions.onUndoBinding) { Text("Отменить последнее назначение имени") }
         }
+        val context = LocalContext.current
+        if (state.g2Enabled && !state.listening) Detail("Начните разговор в плагине «Пара слов» в Even.")
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val button = Modifier.weight(1f).heightIn(min = 50.dp)
+            if (state.g2Enabled) {
+                FilledTonalButton({ context.openEven() }, button) { Text("Открыть Even") }
+                Button({ actions.onStop(); onClose() }, button) { Text("Отключить очки") }
+                return@Row
+            }
             FilledTonalButton({ if (state.listening) actions.onPause() else actions.onStart(); onClose() }, button,
                 enabled = state.listening || !state.busy, colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(6.dp)) {

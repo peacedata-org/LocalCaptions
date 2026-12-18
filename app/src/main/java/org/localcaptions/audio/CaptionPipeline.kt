@@ -57,7 +57,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
         val start = System.nanoTime()
         return try {
-            if (currentMode == SpeakerMode.LITE) embedding?.captionVector(pcm) else embedding?.extract(pcm)
+            // FULL promotes anonymous slots from 750 ms. Enrollment's 1.5 s gate is not for captions.
+            embedding?.captionVector(pcm)
         } finally { embeddingNs += System.nanoTime() - start }
     }
 
@@ -89,14 +90,14 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
 
     suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}) = startSession(mode, null, onLoading)
-    suspend fun startExternal(vad: (Long, Float) -> Unit) = startSession(SpeakerMode.LITE, vad) {}
+    suspend fun startExternal(mode: SpeakerMode, vad: (Long, Float) -> Unit) = startSession(mode, vad) {}
 
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
-        g2Owner = if (vad != null) G2Owner(sessionId) else null
+        g2Owner = null
         registry = SpeakerIdRegistry(sessionId)
         voiceTraits = VoiceTraits()
         store.clear()
@@ -118,13 +119,22 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             } }.start(sessionId)
         }
         if (mode != SpeakerMode.TEXT_ONLY) onLoading(LoadStage.VOICES)
-        try { withContext(speakerWorker) { configureSpeaker(mode) } }
+        try { withContext(speakerWorker) {
+            try { configureSpeaker(mode) }
+            catch (e: Exception) {
+                if (e is CancellationException || vad == null || mode != SpeakerMode.FULL) throw e
+                logFailure("Pipeline.g2Full", e)
+                configureSpeaker(SpeakerMode.LITE)
+                onError("Не удалось включить «Все собеседники». Включены «Знакомые голоса».")
+            }
+        } }
         catch (e: Exception) { withContext(asrWorker) { recognizer.stop() }; throw e }
         active = true
-        fun queue() = if (externalVad == null) Channel<Input>(12) else
-            Channel<Input>(10, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
-        val aq = queue().also { asrQueue = it }
-        val sq = queue().also { speakerQueue = it }
+        // G2 sends 50 ms frames. Give the speaker worker the same 1.2 s burst budget as the phone.
+        fun queue(externalCapacity: Int) = if (externalVad == null) Channel<Input>(12) else
+            Channel<Input>(externalCapacity, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
+        val aq = queue(10).also { asrQueue = it }
+        val sq = queue(24).also { speakerQueue = it }
         asrJob = scope.launch(asrWorker) {
             var expected: Long? = null
             try {
@@ -290,6 +300,12 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             }
             if (mode == SpeakerMode.FULL) {
                 full = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon).also { it.start(sessionId, latestMs) }
+            }
+            if (externalVad != null) {
+                vadOffset = 0
+                g2Owner = if (mode == SpeakerMode.TEXT_ONLY) null else (g2Owner ?: G2Owner(sessionId)).apply {
+                    clusterGuests = mode == SpeakerMode.LITE
+                }
             }
             currentMode = mode
         } catch (failure: Exception) {
