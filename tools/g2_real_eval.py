@@ -65,7 +65,7 @@ def replay(files):
             check=True,
             env=dict(
                 os.environ,
-                ASR_EVAL_DATA=str(ROOT / "eval-data"),
+                ASR_EVAL_DATA=str(DATA.resolve().parents[1]),
                 ASR_EVAL_MODELS=str(ROOT / "app/src/main/assets/models"),
             ),
         )
