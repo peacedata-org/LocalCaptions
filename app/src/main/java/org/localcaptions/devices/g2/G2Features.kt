@@ -1,17 +1,19 @@
 package org.localcaptions.devices.g2
 
+import kotlin.math.roundToInt
 import org.localcaptions.core.ExternalFrame
 import org.localcaptions.core.SpeakerRole
 
 /** Time-aligned hints; never used as identity evidence in conversation mode. */
 internal class G2Features {
-    private data class Sample(val start: Long, val end: Long, val direction: Int?, val role: SpeakerRole?, val audible: Boolean, var speech: Float = 0f)
+    private data class Sample(val start: Long, val end: Long, val direction: Int?, val role: SpeakerRole?, val weight: Double, val audible: Boolean, var speech: Float = 0f)
     private val samples = ArrayDeque<Sample>()
     @Synchronized fun clear() = samples.clear()
     @Synchronized fun add(frame: ExternalFrame) {
         if (frame.gapBefore) samples.clear()
-        samples.addLast(Sample(frame.startSample, frame.startSample + frame.pcm.size, frame.direction, frame.role,
-            frame.pcm.sumOf { it.toDouble() * it } >= frame.pcm.size * (.003 * 32768) * (.003 * 32768)))
+        val gate = .003 * 32768 * if (frame.walking) 1.585 else 1.0
+        samples.addLast(Sample(frame.startSample, frame.startSample + frame.pcm.size, frame.direction, frame.role, frame.directionWeight,
+            frame.pcm.sumOf { it.toDouble() * it } >= frame.pcm.size * gate * gate))
         while (samples.isNotEmpty() && samples.first().end < frame.startSample - 30 * 16000) samples.removeFirst()
         while (samples.size > 600) samples.removeFirst()
     }
@@ -26,7 +28,12 @@ internal class G2Features {
     }
     @Synchronized fun direction(startMs: Long, endMs: Long): Int? {
         val first = startMs * 16; val last = endMs * 16
-        val values = samples.filter { it.end > first && it.start < last }.mapNotNull { it.direction }.sorted()
-        return values.takeIf { it.isNotEmpty() }?.get(values.size / 2)
+        val span = samples.filter { it.end > first && it.start < last }
+        val values = span.filter { it.direction != null }
+        val weight = values.sumOf { it.weight }
+        if (weight == 0.0 || weight < .3 * span.size) return null
+        val mean = values.sumOf { it.weight * it.direction!! } / weight
+        val variance = values.sumOf { val delta = it.direction!! - mean; it.weight * delta * delta } / weight
+        return mean.roundToInt().takeIf { variance <= 25 * 25 }
     }
 }

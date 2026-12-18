@@ -27,12 +27,32 @@ class G2SnapshotsTest {
         assertEquals(ExternalSpeakerKind.UNKNOWN, result.speaker.kind)
         assertNull(result.speaker.icon)
     }
-    @Test fun directionUsesMedianOfTimeAlignedFrames() {
+    @Test fun walkingRaisesOnlyExternalGateAndRoleIsSoft() {
+        val f = G2Features()
+        fun voiced(role: SpeakerRole?, walking: Boolean, speech: Float): Boolean {
+            f.clear()
+            f.add(ExternalFrame(0, ShortArray(800) { 120 }, 25, role, walking = walking))
+            f.vad(800, speech)
+            return f.voiced(0, 50)
+        }
+        assertTrue(voiced(SpeakerRole.OTHER, false, .6f))
+        assertFalse(voiced(null, true, .6f))
+        assertTrue(voiced(SpeakerRole.SELF, false, .3f))
+        assertFalse(voiced(SpeakerRole.SELF, false, 0f))
+        assertEquals(.24, G2Control.Head(0, "walking", -50).weight, .0001)
+        assertEquals(.35, G2Control.Head(0, "moving", 25).weight, .0001)
+    }
+    @Test fun directionRejectsWideSpreadAndWeightsTimeAlignedFrames() {
         val f = G2Features()
         listOf(-40, -42, 80).forEachIndexed { index, direction ->
             f.add(ExternalFrame(index * 800L, ShortArray(800), direction, SpeakerRole.OTHER))
         }
-        assertEquals(-40, f.direction(0, 150))
+        assertEquals(-41, f.direction(0, 100))
+        assertNull(f.direction(0, 150))
+        f.clear()
+        f.add(ExternalFrame(0, ShortArray(800), 30, null, directionWeight = .5))
+        f.add(ExternalFrame(800, ShortArray(800), 0, null))
+        assertEquals(10, f.direction(0, 100))
         assertNull(f.direction(200, 300))
     }
 }

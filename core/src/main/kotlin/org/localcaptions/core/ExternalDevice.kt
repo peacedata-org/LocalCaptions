@@ -16,6 +16,8 @@ data class ExternalFrame(
     val role: SpeakerRole?,
     /** A transport discontinuity immediately before this frame, even when timestamps are contiguous. */
     val gapBefore: Boolean = false,
+    val directionWeight: Double = 1.0,
+    val walking: Boolean = false,
 )
 
 interface CaptionSink {

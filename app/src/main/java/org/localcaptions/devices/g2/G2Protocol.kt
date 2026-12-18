@@ -13,6 +13,12 @@ internal data class G2Audio(val sequence: Long, val frame: ExternalFrame)
 internal enum class G2Mode { DICTATION, CONVERSATION }
 internal sealed interface G2Control {
     data class Start(val mode: G2Mode) : G2Control
+    data class Head(val sample: Long, val motion: String, val roll: Int) : G2Control {
+        val weight: Double get() {
+            val movement = when (motion) { "moving" -> .5; "walking" -> .6; else -> 1.0 }
+            return movement * (1 - (kotlin.math.abs(roll.toDouble()) - 10).coerceIn(0.0, 30.0) * .02)
+        }
+    }
     data object Stop : G2Control
     data object Gap : G2Control
 }
@@ -42,6 +48,8 @@ internal fun parseControl(text: String): G2Control? {
                 "conversation" -> G2Control.Start(G2Mode.CONVERSATION)
                 else -> null
             }
+            "head" -> G2Control.Head(json.getLong("sample"), json.optString("motion"), json.getInt("roll"))
+                .takeIf { it.sample >= 0 }
             "stop" -> G2Control.Stop
             "gap" -> G2Control.Gap
             else -> null

@@ -36,10 +36,12 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     @Volatile var onConnection: (Boolean) -> Unit = {}
     private var client: WebSocket? = null
     private var snapshot = snapshotJson(CaptionSnapshot(emptyList()))
+    private val heads = java.util.TreeMap<Long, G2Control.Head>()
     private var sequence: Long? = null
     private var streaming = false
     private var pendingGap = false
     private fun discardAudio() {
+        heads.clear()
         generation++
         nextSample = null
         audio.cancel()
@@ -78,9 +80,16 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             synchronized(lock) {
                 if (client !== conn) return
                 when (control) {
+                    is G2Control.Head -> {
+                        if (streaming) {
+                            heads[control.sample] = control
+                            if (heads.size > 16) heads.pollFirstEntry()
+                        }
+                        return
+                    }
                     is G2Control.Start -> { discardAudio(); sequence = null; pendingGap = true; streaming = true }
                     G2Control.Stop -> { discardAudio(); sequence = null; streaming = false; pendingGap = false }
-                    G2Control.Gap -> { sequence = null; pendingGap = true }
+                    G2Control.Gap -> { heads.clear(); sequence = null; pendingGap = true }
                 }
             }
             synchronized(lock) {
@@ -97,9 +106,12 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 val previous = sequence
                 val gap = pendingGap || (previous != null && parsed.sequence != ((previous + 1) and 0xffffffffL))
                 sequence = parsed.sequence; pendingGap = false
-                if (audio.trySend(parsed.frame.copy(gapBefore = gap)).isFailure) {
+                val head = heads.floorEntry(parsed.frame.startSample)?.value
+                val frame = parsed.frame.copy(gapBefore = gap, directionWeight = head?.weight ?: 1.0,
+                    walking = head?.motion == "walking")
+                if (audio.trySend(frame).isFailure) {
                     audio.tryReceive()
-                    audio.trySend(parsed.frame.copy(gapBefore = gap))
+                    audio.trySend(frame)
                     runCatching { conn.send("{\"type\":\"gap\"}") }
                 }
             }
