@@ -57,18 +57,32 @@ internal fun parseControl(text: String): G2Control? {
     } catch (_: Exception) { null }
 }
 
+// Overlapping speech can put a final row after the current partial.
+internal fun <T> List<T>.recentRows(isFinal: (T) -> Boolean): List<T> {
+    if (size <= 20) return this
+    val current = indexOfLast { !isFinal(it) }
+    return if (current in 0 until size - 20) listOf(this[current]) + takeLast(19) else takeLast(20)
+}
+
 internal fun snapshotJson(snapshot: CaptionSnapshot): String {
-    val captions = org.json.JSONArray()
-    snapshot.captions.takeLast(3).forEach { caption ->
+    val prefix = """{"version":1,"captions":["""
+    val suffix = "]}"
+    val captions = snapshot.captions.recentRows { it.isFinal }
+    val current = captions.indexOfLast { !it.isFinal }
+    val rows = captions.map { caption ->
         val speaker = JSONObject().put("id", caption.speaker.id).put("kind", caption.speaker.kind.name.lowercase())
         if (caption.speaker.kind == ExternalSpeakerKind.VOICE && caption.speaker.icon in 0..29) speaker.put("icon", caption.speaker.icon)
         val obj = JSONObject().put("speakerName", caption.speakerName.take(80)).put("speaker", speaker)
             .put("text", caption.text.take(512)).put("isFinal", caption.isFinal).put("overlap", caption.overlap)
             .put("uncertain", caption.uncertain).put("speakerChange", caption.speakerChange).put("muted", caption.muted)
         caption.direction?.takeIf { it in -90..90 }?.let { obj.put("direction", it) }
-        captions.put(obj)
+        obj.toString()
     }
-    val result = JSONObject().put("version", 1).put("captions", captions).toString()
-    check(result.length <= G2_MESSAGE_LIMIT)
-    return result
+    var length = prefix.length + suffix.length + rows.sumOf { it.length + 1 } - 1
+    return rows.filterIndexed { index, row ->
+        if (length <= G2_MESSAGE_LIMIT || index == current) true else {
+            length -= row.length + 1
+            false
+        }
+    }.joinToString(",", prefix, suffix)
 }

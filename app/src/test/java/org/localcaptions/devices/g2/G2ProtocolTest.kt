@@ -40,12 +40,32 @@ class G2ProtocolTest {
             "b".repeat(600), true, false, false, false, true, -49)
         val json = JSONObject(snapshotJson(CaptionSnapshot(List(4) { row })))
         assertEquals(1, json.getInt("version"))
-        assertEquals(3, json.getJSONArray("captions").length())
+        assertEquals(4, json.getJSONArray("captions").length())
         val caption = json.getJSONArray("captions").getJSONObject(0)
         assertEquals(80, caption.getString("speakerName").length)
         assertEquals(512, caption.getString("text").length)
         assertTrue(caption.getBoolean("muted"))
         assertEquals(21, caption.getJSONObject("speaker").getInt("icon"))
+    }
+    @Test fun recentCaptionsStayOrderedAndKeepThePartialWithinWireBudget() {
+        fun encode(padding: String, partial: Int = 24) = snapshotJson(CaptionSnapshot(List(25) { i ->
+            ExternalCaption("Я", ExternalSpeaker("s1", ExternalSpeakerKind.SELF, null),
+                "$i:$padding", i != partial, false, false, false, false, null)
+        }))
+        val overlap = JSONObject(encode("\u0001".repeat(600), partial = 1)).getJSONArray("captions")
+        assertTrue(overlap.getJSONObject(0).getString("text").startsWith("1:"))
+        assertFalse(overlap.getJSONObject(0).getBoolean("isFinal"))
+        for (padding in listOf("", "\u0001".repeat(600))) {
+            val wire = encode(padding)
+            assertTrue(wire.length <= 12_288)
+            val rows = JSONObject(wire).getJSONArray("captions")
+            if (padding.isEmpty()) assertEquals(20, rows.length()) else assertTrue(rows.length() in 1..19)
+            repeat(rows.length()) { i ->
+                val row = rows.getJSONObject(i)
+                assertEquals("${25 - rows.length() + i}:$padding".take(512), row.getString("text"))
+                assertEquals(i != rows.length() - 1, row.getBoolean("isFinal"))
+            }
+        }
     }
     @Test(timeout = 25_000) fun bindsOnlyLoopbackAndReplacesClient() {
         val bridge = G2Bridge(0)

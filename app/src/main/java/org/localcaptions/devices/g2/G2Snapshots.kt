@@ -7,7 +7,7 @@ import org.localcaptions.ui.UiCaption
 internal class G2Snapshots {
     private val tracks = mutableMapOf<String, String>()
     fun build(captions: List<UiCaption>, muted: Set<String>, direction: (UiCaption) -> Int? = { null }): CaptionSnapshot {
-        val visible = captions.takeLast(3)
+        val visible = captions.recentRows { it.isFinal }
         return CaptionSnapshot(visible.mapIndexed { index, caption ->
             val known = !caption.uncertain && !caption.overlap
             val key = caption.speakerId?.takeIf { known } ?: "unknown"
