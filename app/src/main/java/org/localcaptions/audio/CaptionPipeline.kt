@@ -290,15 +290,29 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
         runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
     }
+    var externalVad: ((Long, Float) -> Unit)? = null
+    private val vadWindow = FloatArray(8000)
+    private var vadOffset = 0
+
     private fun processSpeaker(chunk: AudioChunk, gap: Boolean = false) {
         val expected = expectedSpeakerSample
         if (gap || (expected != null && expected != chunk.startSample)) {
+            vadOffset = 0
             // Never compare engine-local slots across missing audio.
             registry.newEpoch(); clearLiteAudio(); liteMemory.clear(); matchers.clear(); liteSlots.clear()
             lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
                 full?.start(sessionId, chunk.startMs)
         }
         expectedSpeakerSample = chunk.startSample + chunk.pcm.size
+        externalVad?.let { report ->
+            chunk.pcm.copyInto(vadWindow, vadOffset)
+            vadOffset += chunk.pcm.size
+            if (vadOffset == vadWindow.size) {
+                report(expectedSpeakerSample!!, measuredVad(vadWindow))
+                vadOffset = 0
+                vadWindow.fill(0f)
+            }
+        }
         when (currentMode) {
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)

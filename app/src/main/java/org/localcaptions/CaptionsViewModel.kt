@@ -42,6 +42,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         receiver?.cancelAndJoin()
         receiver = null
         pipeline.stop()
+        pipeline.externalVad = null
         pipeline.store.clear()
         summaryBuffer.clear()
         features.clear()
@@ -80,6 +81,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         pipeline.start(SpeakerMode.LITE)
                         if (device.generation != epoch) return@session
+                        pipeline.externalVad = features::vad
                         tracks = G2Snapshots()
                         output = device.sink(epoch)
                         update { it.copy(listening = true, activeMode = pipeline.effectiveMode,
@@ -361,8 +363,11 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
         }
-        output?.publish(tracks.build(captions, state.value.mutedVoices) { features.direction(it.startMs, it.endMs) })
-        update { it.copy(captions = captions, canUndoBinding = pipeline.store.canUndo) }
+        val visible = if (bridge != null && state.value.dictation) captions.filter {
+            it.isSelf && !it.uncertain && !it.overlap && features.voiced(it.startMs, it.endMs)
+        } else captions
+        output?.publish(tracks.build(visible, state.value.mutedVoices) { features.direction(it.startMs, it.endMs) })
+        update { it.copy(captions = visible, canUndoBinding = pipeline.store.canUndo) }
     }
     private fun recordSummaryCaptions() = synchronized(summaryBuffer) {
         summaryBuffer.record(pipeline.store.summarySnapshot(), pipeline::speakerName)
