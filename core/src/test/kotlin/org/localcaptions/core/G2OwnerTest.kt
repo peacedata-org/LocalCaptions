@@ -19,6 +19,28 @@ class G2OwnerTest {
         assertNull(owner.split(card.copy(contactId = null), null).single().speakerId)
     }
 
+    @Test fun guestRevisionsNeedLocalVotesAndStopAfterTwoChangesOr48NewCards() {
+        val guests = G2Guests("test")
+        val far = card.copy(id = "far", startMs = 90000, endMs = 92000)
+        assertNull(guests.label(card, false))
+        assertEquals(G2Owner.SELF, guests.label(far, true))
+        repeat(42) { i ->
+            guests.accept((i + 1) * 500L, FloatArray(8000), 1f, 0f) {
+                if (i < 21) floatArrayOf(1f, 0f) else floatArrayOf(0f, 1f)
+            }
+        }
+        assertEquals(G2Owner.SELF, guests.label(far, false)) // nearest window is not a vote
+        val first = guests.label(card, false)!!
+        val later = card.copy(startMs = 15000, endMs = 17000)
+        val second = guests.label(later, false)!!
+        assertNotEquals(first, second)
+        assertEquals(second, guests.label(card, false))
+        val old = card.copy(id = "old")
+        assertEquals(first, guests.label(old, false))
+        repeat(48) { guests.label(card.copy(id = "new:$it"), false) }
+        assertEquals(first, guests.label(later.copy(id = "old"), false))
+    }
+
     @Test fun retroactiveGuestNamesSurviveAThirdCluster() {
         val guests = G2Guests("test")
         var end = 0L
