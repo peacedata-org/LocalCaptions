@@ -11,6 +11,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.net.URI
+import java.io.File
+import org.junit.Assume.assumeTrue
+import org.localcaptions.core.AudioChunk
+import org.localcaptions.ml.GigaAMV4Asr
+import org.localcaptions.ui.UiCaption
+import org.json.JSONObject
+import kotlinx.coroutines.flow.first
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -22,6 +29,50 @@ class G2QueueTest {
         put(1); put(1); put(0); put(0); putInt(sequence); putLong(sequence * 800L)
         putShort(Short.MIN_VALUE); putShort(800); repeat(800) { putShort(0) }
     }.array()
+    @Test(timeout = 90_000) fun publicWavToCaption() = runBlocking {
+        val wav = listOf(File("../eval-data/speaker"), File("/eval-data/speaker"))
+            .map { File(it, "conversation-0.wav") }.firstOrNull { it.isFile }
+        assumeTrue("Public speaker corpus not mounted", wav != null)
+        val pcm = ByteBuffer.wrap(wav!!.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        require(pcm.getInt(24) == 16000 && pcm.getShort(22).toInt() == 1 && pcm.getShort(34).toInt() == 16)
+        pcm.position(44)
+        val bridge = G2Bridge(0)
+        val started = CountDownLatch(1)
+        val text = CountDownLatch(1)
+        bridge.onControl = { if (it is G2Control.Start) started.countDown() }
+        bridge.start()
+        try {
+            assertTrue(bridge.ready.await(5, TimeUnit.SECONDS))
+            val client = object : WebSocketClient(URI("ws://127.0.0.1:${bridge.port}")) {
+                override fun onOpen(handshake: ServerHandshake) {}
+                override fun onClose(code: Int, reason: String, remote: Boolean) {}
+                override fun onError(ex: Exception) {}
+                override fun onMessage(message: String) {
+                    val caption = JSONObject(message).optJSONArray("captions")?.optJSONObject(0)
+                    if (!caption?.optString("text").isNullOrBlank()) text.countDown()
+                }
+            }
+            try {
+                assertTrue(client.connectBlocking(5, TimeUnit.SECONDS))
+                client.send("""{"type":"start","mode":"conversation"}""")
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                val mapper = G2Snapshots()
+                GigaAMV4Asr(File("src/main/assets/models/gigaam-v4")).use { engine ->
+                    engine.start("public")
+                    var seq = 0
+                    while (pcm.remaining() >= 1600 && text.count > 0) {
+                        client.send(frame(seq++).also { pcm.get(it, 20, 1600) })
+                        val audio = withTimeout(3000) { bridge.frames.first() }
+                        val samples = FloatArray(800) { audio.pcm[it] / 32768f }
+                        for (result in engine.acceptAudio(AudioChunk("public", audio.startSample, 16000, samples))) {
+                            bridge.publish(mapper.build(listOf(UiCaption("c", null, "Речь", result.text)), emptySet()))
+                        }
+                    }
+                }
+                assertTrue(text.await(5, TimeUnit.SECONDS))
+            } finally { client.close() }
+        } finally { bridge.close() }
+    }
     @Test(timeout = 25_000) fun overflowDropsOldestAndMarksDiscontinuity() = runBlocking {
         val bridge = G2Bridge(0)
         val started = CountDownLatch(1)

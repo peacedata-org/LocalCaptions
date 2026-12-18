@@ -66,6 +66,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
     implementation(fileTree("libs") { include("*.aar", "*.jar") })
     testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation(platform("androidx.compose:compose-bom:2025.04.01"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
