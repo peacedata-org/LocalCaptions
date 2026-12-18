@@ -12,7 +12,7 @@ internal fun real(dir: File, models: File, detector: Vad, vad: (FloatArray) -> F
             val pcm = readPcm(File(dir, "$key.wav"))
             val hints = G2Owner("bench")
             val changes = mutableMapOf<String, MutableList<Pair<Int, String>>>()
-            val session = Replay(emptyList(), emptyList(), mutableMapOf(), CaptionScoring.production)
+            val session = Replay(emptyList(), emptyList(), mutableMapOf())
             session.g2Owner = hints
             fun label(c: Caption) = if (hasCaptionSpeaker(c.speakerId, c.uncertain, c.overlap)) c.speakerId!! else "-"
             fun observe(ms: Int) {

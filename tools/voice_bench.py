@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import fcntl
 import itertools
 import json
+import name_targets
 from statistics import median
 import subprocess
 import time
@@ -137,6 +138,9 @@ def report(sessions, label, mode, sha, start):
     print(f"{'set/condition':20}" + ''.join(f'{k:>10}' for k in stats['all']))
     for k, values in stats.items():
         print(f'{k:20}' + ''.join(f'{v if v is not None else "—":>10}' for v in values.values()))
+    for split in ('tuning', 'held-out'):
+        if split in stats:
+            show(split, [targets(s) for s in sessions if s['split'] == split])
     def pair(k):
         return ' / '.join(str(stats[s][k]) if s in stats and stats[s][k] is not None else '—' for s in ('tuning', 'held-out'))
     label = ' '.join(label.split()).replace('|', '&#124;')
@@ -161,63 +165,29 @@ def revision():
     return sha + ('-dirty' if dirty else '')
 
 
-def provisional(sessions, cutoff):
-    proposed = revoked = wrong = 0
-    gains = []
-    for session in sessions:
-        key = session['key']
-        def records(suffix):
-            return [line.split('\t') for line in (BENCH / (key + suffix)).read_text().splitlines()]
-        turns = [(int(a), int(b), who) for a, b, who, _ in records('.tsv')]
-        final = records('-2.out')
-        cards = [(int(r[1]), int(r[2]), r[3]) for r in final if r[0] == 'caption']
-        first = {(int(r[1]), r[2]): int(r[3]) for r in final if r[0] == 'first'}
-        for start, end, name, score, now in records('.early'):
-            if float(score) < cutoff:
-                continue
-            a, b = int(start), int(end)
-            proposed += b-a
-            revoked += b-a-sum(max(0, min(b,y)-max(a,x)) for x,y,c in cards if c == name)
-            for i, (x, y, who) in enumerate(turns):
-                ms = min(b,y)-max(a,x)
-                if ms > 0 and who != name:
-                    wrong += ms
-                elif ms > 0 and (i,name) in first:
-                    gains.append(max(0, first[i,name]+x-int(now)))
-    print('cutoff, proposed/revoked/wrong ms, median gain ms:', cutoff, proposed, revoked, wrong,
-          median(gains) if gains else None)
+def targets(s, suffix=''):
+    """T1-T3 of DIARIZATION_COMMITMENT.md, on the audio clock."""
+    turns = [(int(a), int(b), who) for a, b, who, _ in
+             (r.split('\t') for r in (BENCH / (s['key']+'.tsv')).read_text().splitlines())]
+    events = [(int(now), key, int(a), int(b), None if label == '-' else label, False) for _, now, key, a, b, label in
+              (r.split('\t') for r in (BENCH / (s['key']+suffix+'.out')).read_text().splitlines() if r.startswith('event'))]
+    return name_targets.score(turns, s['known'], events)
 
 
-def embedding_grid(sessions, model):
-    print('cut edge correct owner S>C C>C gate')
-    for cut in range(36, 85, 4):
-        for gap in (8, 12, 16):
-            rows = [read_result(dict(s, reference=None), f'-{model}-{cut}-{cut-gap}') for s in sessions]
-            c = sum((r['counts'] for r in rows), Counter())
-            stats = summarize(rows)
-            print(cut, cut-gap, stats['correct'], stats['owner'],
-                  *(round(100*c[k]/c['caption_ms'], 4) for k in ('S>C', 'C>C')), stats['nameGate'])
+def show(title, rows):
+    t = name_targets.summary(rows)
+    print(f"{title:24}" + ''.join(f"{k:>10} {t[k]['value'] or 0:6.2f}" for k in ('T1', 'T1_strict', 'T2', 'T3')) +
+          f"   wrong captions {t['wrong_captions']}/{t['captions']}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--label', required=True); parser.add_argument('--quick', action='store_true')
     parser.add_argument('--split', choices=('tuning', 'held-out'), help='replay just one partition')
-    parser.add_argument('--sweep', action='store_true', help='tuning only: cosine, AS-norm and S-norm grid')
-    parser.add_argument('--continuity', action='store_true', help='tuning only: switch penalties and provisional names')
-    parser.add_argument('--embedding', help='tuning grid: campplus or basename of ONNX in eval-data/models')
+    parser.add_argument('--grid', action='store_true', help='tuning only: compare NameTracking settings')
     args = parser.parse_args()
-    if args.embedding is not None:
-        if args.quick or args.continuity or args.sweep or args.split == 'held-out':
-            parser.error('embedding grid requires full tuning')
-        if args.embedding != 'campplus' and (not args.embedding.endswith('.onnx') or
-                any(c in args.embedding for c in '/,\\')):
-            parser.error('expected an ONNX basename')
-        args.split = 'tuning'
-    if args.continuity and (args.quick or args.split == 'held-out' or args.sweep):
-        parser.error('continuity requires full tuning')
-    if args.sweep and (args.quick or args.split == 'held-out'):
-        parser.error('sweep requires full tuning')
+    if args.grid and (args.quick or args.split == 'held-out'):
+        parser.error('grid requires full tuning')
     BENCH.mkdir(parents=True, exist_ok=True)
     with (BENCH / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -227,33 +197,15 @@ def main():
                 for a in model['artifacts']:
                     if not valid(ASSETS / a['path'], a):
                         raise SystemExit(f"Missing/corrupt {a['path']}; restore the pinned assets (docs/models.md)")
-        directory = BENCH.with_name('sweep') if args.sweep else BENCH
-        selected = 'tuning' if args.sweep or args.continuity else args.split
-        sessions = prepare(args.quick, selected, directory, args.sweep)
-        marker = directory / 'switch-costs'
-        try:
-            if args.continuity:
-                marker.touch()
-            params = f'{args.embedding},bench,grid' if args.embedding else f'campplus,{directory.name}'
-            subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval',
-                            f'-PspeakerArgs={params}', '--max-workers=2'], cwd=ROOT, check=True)
-        finally:
-            if args.continuity:
-                marker.unlink(missing_ok=True)
-        if args.embedding:
-            embedding_grid(sessions, args.embedding)
-            return
-        if args.continuity:
-            for cost in (2, 4, 6):
-                print(cost, summarize([read_result(s, f'-{cost}') for s in sessions]))
-            for cutoff in (.72, .80, .85, .90):
-                provisional(sessions, cutoff)
-            return
-        if args.sweep:
-            print('top-cutoff-penalty correct owner S>C C>C nameGate')
-            for option in (directory / 'grid.txt').read_text().splitlines():
-                stats = summarize([read_result(dict(s, reference=None), '-' + option, directory) for s in sessions])
-                print(option, *(stats[k] for k in ('correct', 'owner', 'S>C', 'C>C', 'nameGate')))
+        sessions = prepare(args.quick, 'tuning' if args.grid else args.split, BENCH)
+        for old in BENCH.glob('*.out'):
+            old.unlink()
+        subprocess.run(['scripts/docker-gradle.sh', '--quiet', ':eval:speakerEval',
+                        f"-PspeakerArgs=campplus,bench{',grid' if args.grid else ''}", '--max-workers=2'], cwd=ROOT, check=True)
+        if args.grid:
+            first = sessions[0]['key']
+            for suffix in sorted(p.stem[len(first):] for p in BENCH.glob(first + '-*.out')):
+                show(suffix, [targets(s, suffix) for s in sessions])
             return
         report(sessions, args.label, 'v2-quick' if args.quick else 'v2-full', sha, start)
 
