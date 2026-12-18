@@ -110,23 +110,29 @@ def align(rows, utterances, start, end):
 def read_chunks(folder):
     for path in sorted(folder.glob("chunk*.json")):
         data = json.loads(path.read_text())
-        yield data["offset"], json.loads(data["raw"].strip("` \n").removeprefix("json"))
+        # Gemini sometimes prefixes its fenced array with a prose explanation.
+        raw = data["raw"].strip()
+        if "```json" in raw:
+            raw = raw.rsplit("```json", 1)[1].removesuffix("```")
+        yield data["offset"], json.loads(raw.strip("` \n"))
 
 
-def gemini(folder, offline, own, utterances):
-    """Keep A as designated owner. Align B/C by maximum joint voiced overlap per chunk."""
+def gemini(folder, offline, own, utterances, owner_labels=None):
+    """Fix the designated wearer; align the two remaining IDs by voiced overlap per chunk."""
     ref = [None] * len(offline)
     offsets = set()
     for offset, rows in read_chunks(folder):
         if offset in offsets:
             raise ValueError("Duplicate Gemini chunk")
         offsets.add(offset)
+        owner = owner_labels[offset // 300] if owner_labels else "A"
+        order = owner + "ABC".replace(owner, "")
         local = [None] * len(ref)
         bounds = align(rows, utterances, offset, min(offset + 300, len(ref) / 20))
         for row, a, b in zip(rows, bounds, bounds[1:]):
             if not (0 <= a <= b <= len(ref)) or row["speaker"] not in ("A", "B", "C"):
                 raise ValueError("Invalid Gemini interval or speaker")
-            local[a:b] = ["ABC".index(row["speaker"])] * (b - a)
+            local[a:b] = [order.index(row["speaker"])] * (b - a)
         same = sum(x == y for x, y in zip(local, offline) if x in (1, 2))
         swap = sum(x != y for x, y in zip(local, offline) if x in (1, 2) and y in (1, 2))
         for i, k in enumerate(local):
@@ -135,10 +141,10 @@ def gemini(folder, offline, own, utterances):
         print(
             "chunk",
             offset,
-            "B/C support direct/swapped s",
+            "guest support direct/swapped s",
             same / 20,
             swap / 20,
-            "A role=self %",
+            f"{owner} role=self %",
             round(100 * sum(x and k == 0 for x, k in zip(own, local)) / max(1, local.count(0))),
         )
     if offsets != {i // 20 for i in range(0, len(ref), 6000)}:
@@ -147,7 +153,7 @@ def gemini(folder, offline, own, utterances):
     return [k if x is not None else None for k, x in zip(ref, offline)]
 
 
-def evaluate(wav, transcript, chunks):
+def evaluate(wav, transcript, chunks, owner_labels=None):
     print("Targets: attribution >=90% of speech; word accuracy >=85% (WER <=15%). Silver only.")
     offline, own, prior, direction = silver(wav)
     n = len(own)
@@ -181,7 +187,7 @@ def evaluate(wav, transcript, chunks):
     else:
         print("WER unavailable (target <=15%): supply --transcript")
     if chunks:
-        ref = gemini(chunks, offline, own, utterances)
+        ref = gemini(chunks, offline, own, utterances, owner_labels)
         vectors = [list(map(float, s.split())) for s in wav.with_suffix(".vec").read_text().splitlines()]
         guests = [[v for i, v in enumerate(vectors) if ref[i * 5] == k] for k in (1, 2)]
         if all(guests):
@@ -238,10 +244,14 @@ if __name__ == "__main__":
     parser.add_argument("--transcript", type=Path, help="Kwispr transcript.json")
     parser.add_argument("--gemini", type=Path, help="Directory with 300 s chunk*.json files")
     parser.add_argument("--score-only", action="store_true", help="Reuse local outputs for unchanged input")
+    parser.add_argument("--owner-labels", help="Reference wearer per 300 s Gemini chunk; default all A")
     args = parser.parse_args()
     wav = DATA / args.wav
     if wav.name != args.wav or wav.suffix != ".wav" or wav.is_symlink():
         parser.error("Expected a local WAV basename")
+    if args.owner_labels is not None and (not args.gemini or set(args.owner_labels) - set("ABC") or
+            len(args.owner_labels) != len(list(args.gemini.glob("chunk*.json")))):
+        parser.error("Expected one A/B/C reference wearer per Gemini chunk")
     if not args.score_only:
         replay([wav])
-    evaluate(wav, args.transcript, args.gemini)
+    evaluate(wav, args.transcript, args.gemini, args.owner_labels)
