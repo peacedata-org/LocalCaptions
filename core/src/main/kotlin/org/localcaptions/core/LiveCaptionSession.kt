@@ -34,6 +34,21 @@ open class LiveCaptionSession(
     private val captionVoices = CaptionVoices()
     private val voiceTrack = VoiceTrack(naming)
     private var tracking = false
+    @Volatile private var ownerOnly = false
+
+    protected fun setOwnerOnly(enabled: Boolean) = synchronized(lock) {
+        if (ownerOnly != enabled) {
+            // Do not rewrite finalized turns from the previous mode or lose manual assignments.
+            results.entries.removeAll { it.value.isFinal }
+            ownerOnly = enabled
+        }
+    }
+
+    protected fun advanceOwner(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?) {
+        if (advanceNames(chunk, extract)) realign() else if (g2Owner != null) onChanged()
+    }
+
+    protected fun finishOwner() { voiceTrack.flush(); realign() }
     protected fun clearLiteAudio() {
         liteWindow.clear(); captionVoices.clear()
         voiceTrack.clear()
@@ -48,7 +63,7 @@ open class LiveCaptionSession(
 
     /** Shared CAM++ readings. FULL keeps Nemotron segmentation; only LITE rebuilds word groups. */
     protected fun advanceNames(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?): Boolean {
-        val known = if (!preferences.automaticRecognition || profiles.isEmpty()) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
+        val known = if (!preferences.automaticRecognition || profiles.isEmpty()) emptyMap() else contacts.filter { !ownerOnly || it.isSelf }.map { it.id }.toSet().let { ids ->
             profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == MODEL && it.modelVersion == VERSION }
                 .groupBy { it.contactId }
         }
@@ -325,6 +340,13 @@ open class LiveCaptionSession(
     protected fun realign() {
         synchronized(lock) {
             for (result in results.values) {
+                if (ownerOnly) {
+                    val mine = voiceTrack.fullName(result.startMs, result.endMs)
+                    val card = Caption(result.segmentId, result.startMs, result.endMs, result.text,
+                        mine?.let { registry.resolve("named:$it") }, mine, isFinal = result.isFinal, uncertain = mine == null)
+                    replaceCards(result, listOf(card))
+                    continue
+                }
                 val previous = store.segmentCaptions(result.segmentId)
                 val hasLiteEvidence = liteVoiceEvidence.values.any { spans -> spans.any { it.endMs > result.startMs && it.startMs < result.endMs } }
                 val aligned = (if (hasLiteEvidence) liteAligner else aligner).align(result, activities).map { fresh ->
@@ -370,9 +392,13 @@ open class LiveCaptionSession(
 
     @Volatile var g2Owner: G2Owner? = null
     fun visibleCaptions(conversation: Boolean = false): List<Caption> {
-        val cards = store.visibleCaptions(contacts)
-        val roles = g2Owner ?: return cards
         val self = contacts.firstOrNull { it.isSelf }?.id
+        val stored = store.visibleCaptions(contacts)
+        val cards = if (!ownerOnly) stored else stored.map { card ->
+            if (self != null && card.contactId == self) card
+            else card.copy(speakerId = null, contactId = null, uncertain = true, detectedSpeakerIds = emptyList())
+        }
+        val roles = g2Owner ?: return cards
         val labeled = cards.flatMap { card ->
             val manual = card.speakerId?.let(store::binding)?.source == BindingSource.MANUAL
             if (conversation && manual) listOf(card) else roles.split(card, self, conversation)

@@ -3,7 +3,7 @@ package org.localcaptions.core
 import java.util.UUID
 import kotlin.math.sqrt
 
-enum class SpeakerMode { LITE, FULL, TEXT_ONLY }
+enum class SpeakerMode { LITE, FULL, TEXT_ONLY, OWNER }
 enum class ContactType { NORMAL, EXCLUDED }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class BindingSource { MANUAL, AUTOMATIC }
@@ -157,7 +157,7 @@ data class AppPreferences(
     }
 
     fun startMode(modelKey: String, fullAvailable: Boolean): SpeakerMode = when {
-        !autoFull -> speakerMode
+        !autoFull || speakerMode == SpeakerMode.OWNER -> speakerMode
         fullAvailable && "+$modelKey" in fullRealtimeResults && "-$modelKey" !in fullRealtimeResults -> SpeakerMode.FULL
         else -> SpeakerMode.LITE
     }

@@ -307,6 +307,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     clusterGuests = mode == SpeakerMode.LITE
                 }
             }
+            setOwnerOnly(mode == SpeakerMode.OWNER)
             currentMode = mode
         } catch (failure: Exception) {
             releaseSpeakerEngines()
@@ -346,6 +347,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         when (currentMode) {
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)
+            SpeakerMode.OWNER -> advanceOwner(chunk, ::measuredEmbedding)
             SpeakerMode.FULL -> {
                 val start = System.nanoTime()
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
@@ -571,6 +573,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { recognizer.stop(keepEngines) }
         withContext(speakerWorker) {
+            if (currentMode == SpeakerMode.OWNER) finishOwner()
             if (currentMode == SpeakerMode.LITE) runCatching { finishLite(::measuredEmbedding) }
                 .onFailure { logFailure("Pipeline.finishLite", it) }
             if (!keepEngines) releaseSpeakerEngines()

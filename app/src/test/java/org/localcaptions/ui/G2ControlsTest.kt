@@ -17,6 +17,16 @@ import org.robolectric.annotation.Config
 class G2ControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun canSelectOnlyMyVoiceWithoutFullOrEnrollingOnThePhone() {
+        var selected: SpeakerMode? = null
+        compose.setContent {
+            SettingsScreen(AppUiState(g2Enabled = true, listening = true, activeMode = SpeakerMode.LITE,
+                fullModeAvailable = false), AppActions(onMode = { selected = it })) {}
+        }
+        compose.onNodeWithText("Только мой").performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(SpeakerMode.OWNER, selected) }
+    }
+
     @Test fun canSelectFullWhileReceivingGlassesAudio() {
         var selected: SpeakerMode? = null
         compose.setContent {

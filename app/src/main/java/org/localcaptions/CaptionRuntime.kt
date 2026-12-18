@@ -72,7 +72,7 @@ internal class CaptionRuntime(private val app: Application) {
 
         fun pause(value: Boolean) {
             input.pause(value)
-            update { it.copy(listening = !value && output != null, paused = value, error = null,
+            update { it.copy(listening = !value && output != null, paused = value,
                 status = when {
                     value -> "Субтитры на паузе · очки подключены"
                     output == null -> "Ожидание подключения очков"
@@ -82,8 +82,10 @@ internal class CaptionRuntime(private val app: Application) {
 
         suspend fun endConversation() {
             input.pause(true)
-            update { it.copy(g2Stopped = true, listening = false, paused = false, busy = true) }
-            device.clear()
+            synchronized(this@CaptionRuntime) {
+                update { it.copy(g2Stopped = true, listening = false, paused = false, busy = true) }
+                device.clear()
+            }
             try {
                 pipeline.stopExternal()
             } catch (failure: Exception) {
@@ -474,7 +476,9 @@ internal class CaptionRuntime(private val app: Application) {
                     if (contact != null) contact.type == ContactType.EXCLUDED else id in state.value.mutedVoices
                 }
             }.toSet()
-            sink.publish(glasses.tracks.build(visible, muted) { glasses.features.direction(it.startMs, it.endMs) })
+            sink.publish(glasses.tracks.build(visible, muted, ownerOnly = current.activeMode == SpeakerMode.OWNER) {
+                glasses.features.direction(it.startMs, it.endMs)
+            })
         }
         update { it.copy(captions = visible, canUndoBinding = pipeline.store.canUndo) }
     }

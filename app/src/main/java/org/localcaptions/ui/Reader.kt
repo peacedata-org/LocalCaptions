@@ -255,7 +255,7 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 val modes = listOf(SpeakerMode.FULL, SpeakerMode.LITE, SpeakerMode.TEXT_ONLY)
                 ReaderRow({ onHighlight(modes[(modes.indexOf(highlight) + 1) % modes.size]) }) {
                     Glyph(R.drawable.reader_marker); Text("Подсветка", Modifier.weight(1f))
-                    Detail(when (highlight) { SpeakerMode.FULL -> "Все"; SpeakerMode.LITE -> "Знакомые"; SpeakerMode.TEXT_ONLY -> "Без цвета" }); Glyph(R.drawable.reader_cycle)
+                    Detail(when (highlight) { SpeakerMode.FULL -> "Все"; SpeakerMode.LITE -> "Знакомые"; SpeakerMode.OWNER -> "Только мой"; SpeakerMode.TEXT_ONLY -> "Без цвета" }); Glyph(R.drawable.reader_cycle)
                 }
                 HorizontalDivider()
                 ReaderRow {

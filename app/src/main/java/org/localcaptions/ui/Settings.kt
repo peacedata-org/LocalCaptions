@@ -69,14 +69,25 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         }
         HorizontalDivider()
         Text("Режим распознавания голосов", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        val selected = state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(SpeakerMode.LITE to "Знакомые голоса", SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-                FilterChip(selected = (state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode) == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+            listOf(SpeakerMode.OWNER to "Только мой", SpeakerMode.LITE to "Знакомые голоса",
+                SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
+                FilterChip(selected = selected == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
                     enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable) &&
                         !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
             }
         }
-        if (!state.g2Enabled) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
+        if (selected == SpeakerMode.OWNER) {
+            val enrolled = state.contacts.any { it.isSelf && state.profileCounts.getOrDefault(it.id, 0) > 0 }
+            Text(when {
+                !state.g2Enabled && !enrolled -> "Запишите «Мой голос» в контактах. Пока показываем речь без имён."
+                !state.g2Enabled && !state.preferences.automaticRecognition -> "Включите «Узнавать знакомых по голосу», чтобы распознать свой голос."
+                state.g2Enabled && (!enrolled || !state.preferences.automaticRecognition) -> "Метка «Я» по сигналу очков. Голоса собеседников не определяются."
+                else -> "Только у ваших реплик будет метка «Я». Голоса собеседников не определяются."
+            })
+        }
+        if (!state.g2Enabled && selected != SpeakerMode.OWNER) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
             "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         HorizontalDivider()
         Text("Модели на телефоне", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
