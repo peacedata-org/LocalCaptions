@@ -3,10 +3,16 @@ from contextlib import redirect_stdout
 from io import StringIO
 
 from g2_metrics import bridge, mapping, role_scores, runs
-from g2_real_eval import align
+from g2_real_eval import align, turn_score
 
 
 class G2EvaluationTest(unittest.TestCase):
+    def test_review_uses_emitted_majority_fixed_owner_and_counts_missing_turns(self):
+        rows = [dict(a=i*5, b=i*5+5, speaker=k) for i, k in enumerate([0, 1, 2, 1, 3])]
+        cards = [(0, 5, 'x'), (5, 6, 0), (6, 8, 'x'), (10, 15, 'x'), (20, 25, 'y')]
+        self.assertEqual(turn_score(rows, cards, 25),
+                         '25.0% (1/4) owner 0/1 guests 1/3 guest IDs shown/ref 1/2')
+
     def test_generic_guest_is_not_strict_credit_or_owner_credit(self):
         ref = [0] * 10 + [1] * 10
         scores = role_scores(ref, [True] * 20, [(0, 5, 0), (5, 15, "-")])
