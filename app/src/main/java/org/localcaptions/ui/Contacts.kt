@@ -40,6 +40,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onOwner: () ->
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Голосовые контакты", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            if (state.g2Enabled) Text("Запись и проверка идут с очков. На это время субтитры приостановятся.")
             Text("Имена и голоса остаются на этом телефоне. Доступ к системным контактам не нужен.",
                 modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = onOwner, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Мой голос") }
@@ -79,7 +80,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onOwner: () ->
                         }
                     }
                     if (samples > 0) TextButton(onClick = { onProbe(contact.id) },
-                        enabled = !state.listening && !state.paused && !state.busy) { Text("Проверить новой фразой") }
+                        enabled = (state.g2Enabled || (!state.listening && !state.paused)) && !state.busy) { Text("Проверить новой фразой") }
                 }
             }
         }

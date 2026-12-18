@@ -200,9 +200,9 @@ class EnrollmentRecorder(private val models: ModelRepository,
         try {
             val spans = gate!!.speechSpans(audio.pcm, audio.startMs)
             val quality = evaluator.evaluate(audio, spans)
-            if (EnrollmentIssue.CLIPPING in quality.issues) { retry("Слишком громко. Отодвиньте телефон немного дальше."); return }
+            if (EnrollmentIssue.CLIPPING in quality.issues) { retry("Слишком громко. Говорите чуть тише."); return }
             if (!phraseRead(prompt, matched) || !acceptsEnrollmentPhrase(quality) || audio.endMs - spans.last().endMs < 250) {
-                if (duration >= 11000) retry(if (!phraseRead(prompt, matched)) "Не расслышали всю фразу. Прочитайте слова на экране." else "Мало чёткой речи. Поднесите телефон ближе.")
+                if (duration >= 11000) retry(if (!phraseRead(prompt, matched)) "Не расслышали всю фразу. Прочитайте слова на экране." else "Мало чёткой речи. Говорите ближе к микрофону.")
                 return
             }
             accepting.set(false)

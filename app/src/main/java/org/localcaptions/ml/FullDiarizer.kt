@@ -85,7 +85,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
             val activity = (phrase.push(audio.pcm) + phrase.finish()).flatMap { step ->
                 fullSpeakerActivity(audio.sessionId, 0, audio.startMs + step.firstFrame * 10L, step.numFrames, step.logits)
             }
-            activity.isNotEmpty() && activity.none { it.overlap }
+            activity.isNotEmpty() && activity.all { !it.overlap && it.sessionSpeakerId == activity.first().sessionSpeakerId }
         } finally { phrase.clearSignal() }
     }
 

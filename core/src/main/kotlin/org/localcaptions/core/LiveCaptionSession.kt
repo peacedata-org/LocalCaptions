@@ -302,7 +302,7 @@ open class LiveCaptionSession(
             } * 2 > caption.endMs - caption.startMs) {
             if ((contact != null && contact != tracked) || binding?.contactId?.let { it != tracked } == true)
                 return caption.copy(contactId = null, uncertain = true)
-            if (contacts.any { it.id == tracked && it.type == ContactType.NORMAL && !(it.isSelf && g2Owner != null) })
+            if (contacts.any { it.id == tracked && it.type == ContactType.NORMAL })
                 return caption.copy(contactId = tracked)
         }
         if (contact == null) return caption
@@ -360,22 +360,28 @@ open class LiveCaptionSession(
         fullAutoEvidence.entries.removeAll { it.value.isEmpty() }
     }
     private fun replaceCards(result: AsrResult, cards: List<Caption>) {
-        store.replaceSegment(result.segmentId, if (g2Owner == null || !result.validWordTimes()) cards else cards.map { card ->
+        store.replaceSegment(result.segmentId, if (g2Owner == null) cards else cards.map { card ->
             val words = result.words.filter { it.startMs >= card.startMs && it.endMs <= card.endMs }
-            if (words.joinToString(" ") { it.text } == card.text) card.copy(roleWords = words) else card
+            card.copy(phraseId = result.segmentId, roleWords = words.takeIf {
+                result.validWordTimes() && it.joinToString(" ") { word -> word.text } == card.text
+            }.orEmpty())
         })
     }
 
     @Volatile var g2Owner: G2Owner? = null
-    fun visibleCaptions(): List<Caption> {
+    fun visibleCaptions(conversation: Boolean = false): List<Caption> {
         val cards = store.visibleCaptions(contacts)
         val roles = g2Owner ?: return cards
         val self = contacts.firstOrNull { it.isSelf }?.id
-        return cards.flatMap { roles.split(it, self) }.map { card ->
+        val labeled = cards.flatMap { card ->
+            val manual = card.speakerId?.let(store::binding)?.source == BindingSource.MANUAL
+            if (conversation && manual) listOf(card) else roles.split(card, self, conversation)
+        }.map { card ->
             val manual = card.speakerId?.let(store::binding)?.takeIf { it.source == BindingSource.MANUAL }
             if (manual != null && contacts.any { it.id == manual.contactId && !it.isSelf })
                 card.copy(contactId = manual.contactId) else card
         }
+        return if (conversation) labeled.g2Phrases(latestMs) else labeled
     }
 
     private companion object {

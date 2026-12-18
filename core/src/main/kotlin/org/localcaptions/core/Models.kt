@@ -123,6 +123,7 @@ data class Caption(
     /** Sequential activity slots inside an unsplit interval; never identity or exclusion evidence. */
     val detectedSpeakerIds: List<String> = emptyList(),
     val roleWords: List<WordTiming> = emptyList(),
+    val phraseId: String = id,
 ) {
     init { require(startMs >= 0 && endMs >= startMs) }
     fun isSelf(contact: Contact?) = speakerId == G2Owner.SELF || contact?.isSelf == true
@@ -147,16 +148,7 @@ data class AppPreferences(
     val autoFull: Boolean = true,
     val fullRealtimeResults: Set<String> = emptySet(),
     val onboardingComplete: Boolean = false,
-    val hideOwnSpeech: Boolean = false,
 ) {
-    /** Apply only to the live display, after speaker corrections. Dictation has its own audio gate. */
-    fun showCaption(caption: Caption, contact: Contact?, dictation: Boolean): Boolean {
-        if (!dictation && !hideOwnSpeech) return true
-        val own = caption.isSelf(contact) && hasCaptionSpeaker(caption.speakerId, caption.uncertain, caption.overlap) &&
-            caption.detectedSpeakerIds.size <= 1
-        return if (dictation) own else !own
-    }
-
     // Phone microphone throughput is not a benchmark for the glasses' frame stream.
     fun g2StartMode(fullAvailable: Boolean, dictation: Boolean): SpeakerMode = when {
         speakerMode == SpeakerMode.FULL && !fullAvailable -> SpeakerMode.LITE

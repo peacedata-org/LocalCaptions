@@ -166,7 +166,7 @@ internal fun CaptionReader(
         Column(Modifier.fillMaxSize().padding(bottom = 52.dp).then(if (locked) Modifier.clearAndSetSemantics { } else Modifier).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
-            ReaderHeader(safeContent, identified, state.error ?: if (identified.isEmpty() && state.captions.isEmpty())
+            ReaderHeader(safeContent, identified, state.error ?: if (state.g2Enabled && state.paused) "Субтитры на паузе" else if (identified.isEmpty() && state.captions.isEmpty())
                 (if (state.listening) "Слушаю…" else state.status) else null, ::marker, openControls, ::muted, { c ->
                     val contact = state.contacts.firstOrNull { it.id == c.contactId }
                     if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
@@ -179,7 +179,8 @@ internal fun CaptionReader(
                 state.captions.forEachIndexed { index, caption ->
                     if (index > 0) {
                         val previous = state.captions[index - 1]
-                        val paragraph = startsReaderParagraph(previous.personKey(), caption.personKey(),
+                        val speechOnly = state.g2Enabled && !state.dictation && (!caption.hasSpeaker || !previous.hasSpeaker)
+                        val paragraph = startsReaderParagraph(previous.personKey().takeUnless { speechOnly }, caption.personKey().takeUnless { speechOnly },
                             previous.text, previous.isFinal, caption.startMs - previous.endMs)
                         append(if (paragraph) "\n\n" else " ")
                     }
@@ -288,12 +289,15 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
             if (state.canUndoBinding) TextButton(onClick = actions.onUndoBinding) { Text("Отменить последнее назначение имени") }
         }
         val context = LocalContext.current
-        if (state.g2Enabled && !state.listening) Detail("Начните разговор в плагине «Пара слов» в Even.")
+        if (state.g2Enabled && !state.listening && !state.paused && !state.g2Stopped)
+            Detail("Начните разговор в плагине «Пара слов» в Even.")
+        if (state.g2Enabled && (state.listening || state.paused))
+            TextButton({ context.openEven() }) { Text("Открыть Even") }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val button = Modifier.weight(1f).heightIn(min = 50.dp)
-            if (state.g2Enabled) {
+            if (state.g2Enabled && !state.listening && !state.paused) {
                 FilledTonalButton({ context.openEven() }, button) { Text("Открыть Even") }
-                Button({ actions.onStop(); onClose() }, button) { Text("Отключить очки") }
+                if (state.g2Stopped) Button({ actions.onStart(); onClose() }, button, enabled = !state.busy) { Text("Начать") }
                 return@Row
             }
             FilledTonalButton({ if (state.listening) actions.onPause() else actions.onStart(); onClose() }, button,

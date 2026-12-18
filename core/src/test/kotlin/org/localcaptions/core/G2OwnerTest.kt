@@ -97,37 +97,11 @@ class G2OwnerTest {
         assertEquals(parts.first().endMs, parts.last().startMs)
     }
 
-    @Test fun hidingMyVoiceKeepsGuestsAndAmbiguousSpeechButDictationStillShowsMe() {
-        val owner = Contact.self()
-        val guest = Contact(name = "Я")
-        val mine = card.copy(contactId = owner.id)
-        val hide = AppPreferences(hideOwnSpeech = true)
-        assertTrue(AppPreferences().showCaption(mine, owner, dictation = false))
-        assertFalse(hide.showCaption(mine, owner, dictation = false))
-        assertFalse(hide.showCaption(mine.copy(isFinal = false), owner, dictation = false))
-        assertTrue(hide.showCaption(mine, owner, dictation = true))
-        assertTrue(hide.showCaption(card.copy(contactId = guest.id), guest, dictation = false))
-        assertFalse(hide.showCaption(card.copy(contactId = guest.id), guest, dictation = true))
-        listOf(mine.copy(speakerId = null), mine.copy(uncertain = true), mine.copy(overlap = true),
-            mine.copy(detectedSpeakerIds = listOf("a", "b"))).forEach {
-            assertTrue(hide.showCaption(it, owner, dictation = false))
-            assertFalse(hide.showCaption(it, owner, dictation = true))
-        }
-    }
-
     @Test fun glassesRoleCanIdentifyAnUnknownVoiceButCannotEraseOverlap() {
-        val hide = AppPreferences(hideOwnSpeech = true)
         val unknown = card.copy(speakerId = null, contactId = null, uncertain = true)
         val owner = replay { true }
-        val self = owner.split(unknown, null).single()
-        assertFalse(hide.showCaption(self, null, dictation = false))
-        assertTrue(hide.showCaption(self, null, dictation = true))
-        val mixed = owner.split(unknown.copy(overlap = true), null).single()
-        assertTrue(mixed.overlap)
-        assertTrue(hide.showCaption(mixed, null, dictation = false))
-        assertFalse(hide.showCaption(mixed, null, dictation = true))
-        val parts = replay { it < 20 }.split(card, null)
-        assertEquals(listOf("два"), parts.filter { hide.showCaption(it, null, dictation = false) }.map { it.text })
+        assertEquals(G2Owner.SELF, owner.split(unknown, null).single().speakerId)
+        assertTrue(owner.split(unknown.copy(overlap = true), null).single().overlap)
     }
 
     @Test fun ignoresBriefFlipAndUsesOwnerProfileOnlyAsConfirmation() {

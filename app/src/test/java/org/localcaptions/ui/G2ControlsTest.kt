@@ -1,12 +1,10 @@
 package org.localcaptions.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.localcaptions.data.PreferenceRepository
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,19 +17,6 @@ import org.robolectric.annotation.Config
 class G2ControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun hideOwnSpeechIsAvailableWithoutGlassesAndPersistsAcrossReads() {
-        val settings = PreferenceRepository(compose.activity)
-        val initial = runBlocking { settings.preferences.first() }
-        compose.setContent {
-            SettingsScreen(AppUiState(preferences = initial), AppActions(onHideOwnSpeech = { hide ->
-                runBlocking { settings.update { it.copy(hideOwnSpeech = hide) } }
-            })) {}
-        }
-        compose.onNodeWithContentDescription("Скрывать мою речь").performScrollTo().assertIsOff().performClick()
-        val saved = runBlocking { PreferenceRepository(compose.activity).preferences.first() }
-        assertEquals(true, saved.hideOwnSpeech)
-    }
-
     @Test fun canSelectFullWhileReceivingGlassesAudio() {
         var selected: SpeakerMode? = null
         compose.setContent {
@@ -40,6 +25,36 @@ class G2ControlsTest {
         }
         compose.onNodeWithText("Все собеседники").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(SpeakerMode.FULL, selected) }
+    }
+
+    @Test fun pauseAndResumeWithGlassesDoNotToggleTheDevice() {
+        var paused = false
+        var resumed = false
+        val state = androidx.compose.runtime.mutableStateOf(AppUiState(g2Enabled = true, listening = true))
+        compose.setContent { CaptionsApp(state.value, AppActions(onG2 = { error("disconnect") },
+            onPause = { paused = true }, onStart = { resumed = true })) }
+        compose.onNodeWithTag("reader-menu").performClick()
+        compose.onNodeWithText("Пауза").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertEquals(true, paused)
+            state.value = state.value.copy(listening = false, paused = true)
+        }
+        compose.onNodeWithTag("reader-menu").performClick()
+        compose.onNodeWithText("Продолжить").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(true, resumed) }
+    }
+
+    @Test fun endingAndStartingAnotherConversationDoNotRequireReconnecting() {
+        val state = androidx.compose.runtime.mutableStateOf(AppUiState(g2Enabled = true, listening = true))
+        var starts = 0
+        compose.setContent { CaptionsApp(state.value, AppActions(onG2 = { error("disconnect") },
+            onStop = { state.value = state.value.copy(listening = false, g2Stopped = true) },
+            onStart = { starts++ })) }
+        compose.onNodeWithTag("reader-menu").performClick()
+        compose.onNodeWithText("Завершить").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag("reader-menu").performClick()
+        compose.onNodeWithText("Начать").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(1, starts) }
     }
 
     @Test fun waitingForGlassesOffersEvenInsteadOfStartingPhoneMicrophone() {

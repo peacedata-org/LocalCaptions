@@ -48,9 +48,9 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
                 val spans = vad.speechSpans(audio.pcm, audio.startMs)
                 val quality = EnrollmentQualityEvaluator().evaluate(audio, spans)
                 when {
-                    EnrollmentIssue.NO_SPEECH in quality.issues -> return "Речь не обнаружена. Произнесите новую естественную фразу ближе к телефону."
-                    EnrollmentIssue.CLIPPING in quality.issues -> return "Сигнал перегружен. Отодвиньте телефон и повторите проверку."
-                    EnrollmentIssue.TOO_QUIET in quality.issues -> return "Голос слишком тихий. Поднесите телефон ближе и повторите проверку."
+                    EnrollmentIssue.NO_SPEECH in quality.issues -> return "Речь не обнаружена. Произнесите новую естественную фразу ближе к микрофону."
+                    EnrollmentIssue.CLIPPING in quality.issues -> return "Сигнал перегружен. Говорите чуть тише и повторите проверку."
+                    EnrollmentIssue.TOO_QUIET in quality.issues -> return "Голос слишком тихий. Говорите ближе к микрофону и повторите проверку."
                     !quality.usableForProfile -> return "Запись не прошла проверку качества. Повторите в тихом месте, без других говорящих."
                 }
                 val speech = compactSpeech(audio, spans)
