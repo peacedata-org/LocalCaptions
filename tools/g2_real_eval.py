@@ -178,6 +178,21 @@ def turn_score(rows, emitted, n):
             f'guests {sum(guests)}/{len(guests)} guest IDs shown/ref {len(ids)}/{len(set(ref) - {0})}')
 
 
+def guest_boundaries(rows, timed):
+    # Compare the same words with and without a hard cut at the speaker change.
+    pairs = separate = joined = 0
+    for left, right in zip(rows, rows[1:]):
+        speakers = {left['speaker'], right['speaker']}
+        if left['b'] != right['a'] or len(speakers) != 2 or 3 in speakers:
+            continue
+        a, b = (normalize(r['text']) for r in (left, right))
+        x, y = ([w for t, w in timed if r['a'] <= t < r['b']] for r in (left, right))
+        pairs += 1
+        separate += edits(a, x) + edits(b, y)
+        joined += edits(a + b, x + y)
+    return pairs, separate, joined
+
+
 def reviewed(wav, cards, n_frames, outputs):
     path = DATA / 'review/corrections.json'
     if not path.exists():
@@ -209,6 +224,8 @@ def reviewed(wav, cards, n_frames, outputs):
         print(name, turn_score(rows, emitted, n_frames))
     wer = f'{errors/n:.1%}' if n else 'n/a'
     print(f'Reviewed WER {wer} ({errors}/{n})')
+    pairs, separate, joined = guest_boundaries(rows, timed)
+    print(f'Speaker changes: {pairs} adjacent pairs, edits separate/joined {separate}/{joined}')
 
 
 def evaluate(wav, transcript, chunks, owner_labels=None):
@@ -228,9 +245,13 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
     outputs = {}
     for name, suffix in [('final', '.roles'), ('first-shown', '.first')]:
         emitted = outputs[name] = []
+        tokens = []
         for line in wav.with_suffix(suffix).read_text().splitlines():
-            start, end, speaker, *_ = line.split()
+            start, end, speaker, *text = line.split()
+            tokens.extend(normalize(" ".join(text)))
             emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == 'g2:self' else speaker))
+        if tokens != words:
+            raise ValueError(f'{name}: role splitting changed caption tokens or order')
     reviewed(wav, cards, n, outputs)
     print('Silver diagnostics:')
     ref = offline
