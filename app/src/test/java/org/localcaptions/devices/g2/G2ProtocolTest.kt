@@ -37,11 +37,12 @@ class G2ProtocolTest {
     }
     @Test fun snapshotHasOnlyAllowedFieldsAndLimits() {
         val row = ExternalCaption("a".repeat(90), ExternalSpeaker("s1", ExternalSpeakerKind.VOICE, 21),
-            "b".repeat(600), true, false, false, false, true, -49)
+            "b".repeat(600), true, false, false, false, true, -49, "t42")
         val json = JSONObject(snapshotJson(CaptionSnapshot(List(4) { row })))
         assertEquals(1, json.getInt("version"))
         assertEquals(4, json.getJSONArray("captions").length())
         val caption = json.getJSONArray("captions").getJSONObject(0)
+        assertEquals("t42", caption.getString("turnId"))
         assertEquals(80, caption.getString("speakerName").length)
         assertEquals(512, caption.getString("text").length)
         assertTrue(caption.getBoolean("muted"))
@@ -50,7 +51,7 @@ class G2ProtocolTest {
     @Test fun recentCaptionsStayOrderedAndKeepThePartialWithinWireBudget() {
         fun encode(padding: String, partial: Int = 24) = snapshotJson(CaptionSnapshot(List(25) { i ->
             ExternalCaption("Я", ExternalSpeaker("s1", ExternalSpeakerKind.SELF, null),
-                "$i:$padding", i != partial, false, false, false, false, null)
+                "$i:$padding", i != partial, false, false, false, false, null, "t${i + 1}")
         }))
         val overlap = JSONObject(encode("\u0001".repeat(600), partial = 1)).getJSONArray("captions")
         assertTrue(overlap.getJSONObject(0).getString("text").startsWith("1:"))
@@ -63,6 +64,7 @@ class G2ProtocolTest {
             repeat(rows.length()) { i ->
                 val row = rows.getJSONObject(i)
                 assertEquals("${25 - rows.length() + i}:$padding".take(512), row.getString("text"))
+                assertEquals("t${26 - rows.length() + i}", row.getString("turnId"))
                 assertEquals(i != rows.length() - 1, row.getBoolean("isFinal"))
             }
         }

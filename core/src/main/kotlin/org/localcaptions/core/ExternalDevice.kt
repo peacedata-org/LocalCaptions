@@ -38,6 +38,7 @@ data class ExternalCaption(
     val speakerChange: Boolean,
     val muted: Boolean,
     val direction: Int?,
+    val turnId: String,
 )
 
 data class CaptionSnapshot(val captions: List<ExternalCaption>)

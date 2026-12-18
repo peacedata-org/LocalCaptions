@@ -20,6 +20,24 @@ class G2SnapshotsTest {
         assertEquals("Я", result[2].speakerName)
         assertEquals("s1", mapper.build(listOf(voice), emptySet()).captions.single().speaker.id)
     }
+    @Test fun repeatedWordsKeepDistinctIdsAcrossFinalizationAndLateSpeakerCorrections() {
+        val mapper = G2Snapshots()
+        val first = UiCaption("private:first", text = "д", isFinal = false, uncertain = true)
+        val partial = mapper.build(listOf(first), emptySet()).captions.single()
+        val final = first.copy(text = "да", isFinal = true)
+        val second = final.copy(id = "private:second")
+        val rows = mapper.build(listOf(final, second), emptySet()).captions
+        assertEquals("t1", partial.turnId)
+        assertEquals(listOf(partial.turnId, "t2"), rows.map { it.turnId })
+        val self = final.copy(speakerId = G2Owner.SELF, uncertain = false, isSelf = true)
+        val corrected = mapper.build(listOf(self, second), emptySet()).captions
+        assertEquals(rows.map { it.turnId }, corrected.map { it.turnId })
+        assertEquals(ExternalSpeakerKind.SELF, corrected.first().speaker.kind)
+        assertEquals(rows.last().speaker, corrected.last().speaker)
+        assertEquals("t2", mapper.build(listOf(second), emptySet()).captions.single().turnId)
+        assertEquals("t1", G2Snapshots().build(listOf(second), emptySet()).captions.single().turnId)
+    }
+
     @Test fun unknownAndOverlappingNeverExposeAName() {
         val row = UiCaption("c", "private:1:1", "Имя", "текст", overlap = true)
         val result = G2Snapshots().build(listOf(row), emptySet()).captions.single()
