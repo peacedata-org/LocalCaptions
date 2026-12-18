@@ -30,6 +30,11 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private val capture = AudioCapture(app)
     var debugInputWav: String? = null
     private val pipeline = CaptionPipeline(models)
+    private val service = android.content.Intent(app, CaptionService::class.java)
+    private fun stopService() {
+        CaptionService.stopListening = null
+        getApplication<Application>().stopService(service)
+    }
     private var bridge: G2Bridge? = null
     private var receiver: Job? = null
     private var output: CaptionSink? = null
@@ -55,6 +60,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { operations.withLock {
             if (enabled == (bridge != null)) return@withLock
             if (!enabled) {
+                stopService()
                 val old = bridge
                 bridge = null
                 withContext(Dispatchers.IO) { old?.close() }
@@ -67,6 +73,13 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 return@withLock
             }
             manuallyPaused = true
+            CaptionService.stopListening = { setG2(false) }
+            try { getApplication<Application>().startForegroundService(service) }
+            catch (_: RuntimeException) {
+                CaptionService.stopListening = null
+                showError("Не удалось запустить фоновую службу. Проверьте доступ к микрофону")
+                return@withLock
+            }
             val device = G2Bridge()
             bridge = device
             device.onConnection = { connected -> viewModelScope.launch {
@@ -669,6 +682,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun onForeground() { screenVisible = true }
     fun onBackground() {
         screenVisible = false
+        if (bridge != null) return
         // AudioRecord must stop now, even when operations is occupied compiling a GPU graph.
         // Serialized cleanup below can finish later; it cannot start another capture in the background.
         capture.requestStop()
@@ -677,6 +691,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     }
     override fun onCleared() {
         val oldBridge = bridge
+        if (oldBridge != null) stopService()
         bridge = null
         power.removeThermalStatusListener(thermalListener)
         capture.requestStop()
