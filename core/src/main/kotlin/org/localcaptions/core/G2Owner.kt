@@ -8,13 +8,15 @@ class G2Owner(session: String? = null) {
         val end = endSample / 16
         val clean = synchronized(this) {
             val batch = frames.subMap(end - 500, end).values
-            fraction >= .5f && batch.size == 10 && batch.none { it.first }
+            fraction >= .5f && batch.size == 10 && batch.none { it.first } && end - 500 > lastGap && end - 500 > lastUnknown
         }
         vad(endSample, fraction)
         if (clean) guests?.accept(end, pcm, extract)
     }
 
     companion object { const val SELF = "g2:self" }
+    private var lastGap = -1L
+    private var lastUnknown = -1L
     private val frames = sortedMapOf<Long, Pair<Boolean, Boolean>>()
     private val turns = java.util.TreeMap<Long, Boolean>()
     private var next = 0L
@@ -24,6 +26,8 @@ class G2Owner(session: String? = null) {
 
     @Synchronized fun add(frame: ExternalFrame) {
         val at = frame.startSample / 16
+        if (frame.gapBefore) lastGap = at
+        if (frame.role == null) lastUnknown = at
         if (frame.gapBefore || turns.isEmpty()) {
             frames.clear()
             next = at

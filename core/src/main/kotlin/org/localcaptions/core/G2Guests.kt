@@ -36,7 +36,8 @@ internal class G2Guests(private val session: String) {
         for (x in vectors) for (j in x.indices) mean[j] += x[j]
         val centers = mutableListOf(normalizeEmbedding(mean))
         val assignment = IntArray(vectors.size)
-        for (k in 2..3) {
+        var chosen: IntArray? = null
+        candidates@ for (k in 2..3) {
             centers.add(vectors.minBy { x -> centers.maxOf { cosine(it, x) } })
             for (iteration in 0 until 10) {
                 var changed = false
@@ -49,18 +50,20 @@ internal class G2Guests(private val session: String) {
                 }
                 if (!changed && iteration > 0) break
                 for (i in centers.indices) {
-                    if (assignment.count { it == i } < 2) return
+                    if (assignment.count { it == i } < 2) break@candidates
                     centers[i] = normalizeEmbedding(sums[i])
                 }
             }
             val separation = centers.indices.maxOf { i -> (0 until i).maxOfOrNull { cosine(centers[i], centers[it]) } ?: -1.0 }
-            if (separation > (if (k == 2) .78 else .55)) return
-            val overlap = Array(3) { IntArray(3) }
-            for (i in times.indices) labels[times[i]]?.let { overlap[assignment[i]][it]++ }
-            val ids = match(overlap)
-            labels = java.util.TreeMap<Long, Int>().apply {
-                for (i in times.indices) put(times[i], ids[assignment[i]])
-            }
+            if (separation > (if (k == 2) .78 else .55)) break
+            chosen = assignment.copyOf()
+        }
+        val best = chosen ?: return
+        val overlap = Array(3) { IntArray(3) }
+        for (i in times.indices) labels[times[i]]?.let { overlap[best[i]][it]++ }
+        val ids = match(overlap)
+        labels = java.util.TreeMap<Long, Int>().apply {
+            for (i in times.indices) put(times[i], ids[best[i]])
         }
     }
 
