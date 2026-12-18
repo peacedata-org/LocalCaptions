@@ -362,6 +362,9 @@ open class LiveCaptionSession(
         })
     }
 
+    /** Feed an external 160 ms wearer log-odds hint (e.g. from GigaAM Layer 1 or G2 hardware). */
+    fun offerWearerHint(timeMs: Long, logOdds: Double) = voiceTrack.offerWearerHint(timeMs, logOdds)
+
     @Volatile var g2Owner: G2Owner? = null
     fun visibleCaptions(): List<Caption> {
         val cards = store.visibleCaptions(contacts)

@@ -102,4 +102,18 @@ class HybridVoiceTrackerTest {
         val rmsOut = kotlin.math.sqrt(aug.sumOf { (it * it).toDouble() } / aug.size)
         assertEquals(rmsIn, rmsOut, 0.03)
     }
+
+    @Test
+    fun wearerHintTriggersFastWearerDetectionEvenForQuietWearerSpeech() {
+        val tracker = HybridVoiceTracker(NameTracking(useHybrid = true, glassesMode = true))
+        val guestVec = basis(0)
+        val profiles = mapOf("guest" to listOf(guestVec))
+        // Feed moderate-amplitude speech (-26 dB ~ 0.05) with positive GigaAM L1 wearer hints (every 160 ms).
+        for (ms in 160L..3200L step 160L) tracker.offerWearerHint(ms, 3.0)
+        for (sec in 0 until 4) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.05f)), listOf("guest"), profiles, null) { basis(1) }
+        }
+        tracker.flush()
+        assertTrue(tracker.isWearer(1_000, 2_500))
+    }
 }

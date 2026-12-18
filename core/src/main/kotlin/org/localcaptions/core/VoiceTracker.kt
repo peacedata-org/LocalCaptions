@@ -19,4 +19,6 @@ internal interface VoiceTracker {
     fun name(start: Long, end: Long): String?
     fun leaning(start: Long, end: Long): String?
     fun isWearer(start: Long, end: Long): Boolean = false
+    /** Optional high-rate (e.g. 160 ms GigaAM Layer 1 or G2 hardware) wearer log-odds hint. */
+    fun offerWearerHint(timeMs: Long, logOdds: Double) {}
 }

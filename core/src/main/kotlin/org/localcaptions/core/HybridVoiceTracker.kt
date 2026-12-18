@@ -50,6 +50,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private val wLabels = ArrayDeque<Boolean>()
     private var wFirstLabel = 0L
     private var wLast: DoubleArray? = null
+    private val wHints = mutableMapOf<Long, Double>()
     private var endMs = 0L
 
     @Synchronized override fun clear() {
@@ -58,8 +59,18 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         prev2sVec = null; prev2sCentre = -100L
         tracks.clear()
         open.clear(); labels.clear(); firstLabel = 0L; last = null
-        wOpen.clear(); wLabels.clear(); wFirstLabel = 0L; wLast = null
+        wOpen.clear(); wLabels.clear(); wFirstLabel = 0L; wLast = null; wHints.clear()
         endMs = 0L
+    }
+
+    @Synchronized override fun offerWearerHint(timeMs: Long, logOdds: Double) {
+        if (!tuning.glassesMode || !logOdds.isFinite()) return
+        val step = (timeMs / STEP_MS).coerceAtLeast(0L)
+        wHints[step] = ((wHints[step] ?: 0.0) + logOdds).coerceIn(-6.0, 6.0)
+        if (wHints.size > 1200) {
+            val cutoff = step - 600
+            wHints.keys.removeAll { it < cutoff }
+        }
     }
 
     override fun accept(
@@ -72,7 +83,10 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         val reset = synchronized(this) {
             val need = chunk.startMs != endMs || contacts != people
             if (need) {
+                val keepHints = endMs == 0L && chunk.startMs == 0L
+                val savedHints = if (keepHints) wHints.toMap() else emptyMap()
                 clear()
+                if (keepHints) wHints.putAll(savedHints)
                 people = contacts
                 ownerIdx = ownerId?.let { contacts.indexOf(it) } ?: -1
                 contactCentroids = contacts.map { id -> meanNorm(profiles[id].orEmpty()) }
@@ -185,16 +199,17 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             firstLabel = centre1 - gap
             wFirstLabel = firstLabel
         }
-        repeat(gap) {
+        val startStep = centre1 - gap
+        repeat(gap) { i ->
             if (people.isNotEmpty()) push(null)
-            if (tuning.glassesMode) pushWearer(0.0)
+            if (tuning.glassesMode) pushWearer(wHints.remove(startStep + i) ?: 0.0)
         }
         if (people.isNotEmpty()) {
             push(scores)
             while (open.size > LAG) decide()
         }
         if (tuning.glassesMode) {
-            pushWearer(wLlr)
+            pushWearer(wLlr + (wHints.remove(centre1) ?: 0.0))
             while (wOpen.size > W_LAG) decideWearer()
         }
     }
