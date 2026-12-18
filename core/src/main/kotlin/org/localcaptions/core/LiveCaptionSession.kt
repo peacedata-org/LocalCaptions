@@ -64,7 +64,7 @@ open class LiveCaptionSession(
                 if (results[r.segmentId] === r) {
                     results.remove(r.segmentId)
                     if (cards != null) synchronized(store) {
-                        store.replaceSegment(r.segmentId, cards)
+                        replaceCards(r, cards)
                         for (card in cards) {
                             val observation = observations[card.startMs] ?: continue
                             if (preferences.automaticRecognition)
@@ -297,7 +297,8 @@ open class LiveCaptionSession(
                         detectedSpeakerIds = identity.detectedSpeakerIds.filterNot { it.startsWith("pending:") })
                     if (hasLiteEvidence) applyLiteConfidence(safe) else applyFullConfidence(safe)
                 }
-                store.replaceSegment(result.segmentId, if (hasLiteEvidence) recoverInterior(result, aligned) else aligned)
+                val cards = if (hasLiteEvidence) recoverInterior(result, aligned) else aligned
+                replaceCards(result, cards)
             }
         }
         onChanged()
@@ -311,5 +312,18 @@ open class LiveCaptionSession(
         fullAutoEvidence.values.forEach { records -> records.removeAll { now - it.validUntilMs > 60_000 } }
         fullAutoEvidence.entries.removeAll { it.value.isEmpty() }
     }
-    fun visibleCaptions(): List<Caption> = store.visibleCaptions(contacts)
+    private fun replaceCards(result: AsrResult, cards: List<Caption>) {
+        store.replaceSegment(result.segmentId, if (g2Owner == null || !result.validWordTimes()) cards else cards.map { card ->
+            val words = result.words.filter { it.startMs >= card.startMs && it.endMs <= card.endMs }
+            if (words.joinToString(" ") { it.text } == card.text) card.copy(roleWords = words) else card
+        })
+    }
+
+    @Volatile var g2Owner: G2Owner? = null
+    fun visibleCaptions(): List<Caption> {
+        val cards = store.visibleCaptions(contacts)
+        val roles = g2Owner ?: return cards
+        val self = contacts.firstOrNull { it.isSelf }?.id
+        return cards.flatMap { roles.split(it, self) }
+    }
 }

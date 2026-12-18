@@ -2,11 +2,18 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 
-from g2_metrics import bridge, mapping, runs
+from g2_metrics import bridge, mapping, role_scores, runs
 from g2_real_eval import align
 
 
 class G2EvaluationTest(unittest.TestCase):
+    def test_generic_guest_is_not_strict_credit_or_owner_credit(self):
+        ref = [0] * 10 + [1] * 10
+        scores = role_scores(ref, [True] * 20, [(0, 5, 0), (5, 15, "-")])
+        self.assertEqual(scores["strict"], 25)
+        self.assertEqual(scores["overall"], 50)
+        self.assertEqual(scores["mixed"], 1)
+
     def test_fragmentation_not_credited_as_identity(self):
         ref = [0, 0, 0, 1, 1, 2, 2]
         hyp = ["a", "a", "b", "c", "-", "d", None]

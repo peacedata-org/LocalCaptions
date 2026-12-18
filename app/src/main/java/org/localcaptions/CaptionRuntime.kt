@@ -394,10 +394,12 @@ internal class CaptionRuntime(private val app: Application) {
         val byId = contacts.associateBy { it.id }
         val captions = pipeline.visibleCaptions().map { caption ->
             val contact = byId[caption.contactId]
-            val name = contact?.name ?: caption.speakerId?.let(pipeline::speakerName) ?: "Речь"
+            val owner = caption.speakerId == org.localcaptions.core.G2Owner.SELF
+            val name = if (owner) "Я" else contact?.name ?: caption.speakerId?.let(pipeline::speakerName)
+                ?: if (session != null) "Собеседник" else "Речь"
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
-                startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
+                startMs = caption.startMs, endMs = caption.endMs, isSelf = owner || contact?.isSelf == true)
         }
         val glasses = session
         val visible = if (glasses != null && state.value.dictation) captions.filter {

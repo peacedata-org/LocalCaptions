@@ -146,6 +146,24 @@ def mapping(ref, hyp, fixed=False):
     return {h: k for k, h in enumerate((0,) + best if fixed else best) if h is not None}
 
 
+def role_scores(ref, voiced, cards):
+    """Score emitted cards, not role hints. Keep anonymous tracks one-to-one."""
+    labels = [None] * len(ref)
+    mixed = 0
+    for a, b, speaker in cards:
+        labels[a:b] = [speaker] * (b - a)
+        counts = Counter(ref[a:b])
+        mixed += counts[0] >= 5 and counts[1] + counts[2] >= 5
+    hyp = [h if v else None for h, v in zip(bridge(labels, 10), voiced)]
+    match = mapping(ref, hyp, True)
+    speech = sum(r is not None for r in ref)
+    strict = sum(r is not None and match.get(h) == r for r, h in zip(ref, hyp))
+    generic = sum(r in (1, 2) and h == "-" for r, h in zip(ref, hyp))
+    tp = sum(r == h == 0 for r, h in zip(ref, hyp))
+    return dict(recall=100 * tp / max(1, ref.count(0)), precision=100 * tp / max(1, hyp.count(0)),
+                mixed=mixed, cards=len(cards), strict=100 * strict / speech, overall=100 * (strict + generic) / speech)
+
+
 def report(name, ref, hyp, own, fixed=False):
     match = mapping(ref, hyp, fixed)
     n = sum(x is not None for x in ref)

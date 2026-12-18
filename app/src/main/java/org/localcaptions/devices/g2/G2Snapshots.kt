@@ -20,7 +20,7 @@ internal class G2Snapshots {
             }
             val previous = visible.getOrNull(index - 1)?.speakerId
             ExternalCaption(
-                speakerName = if (!known || kind == ExternalSpeakerKind.UNKNOWN) "Речь" else if (caption.isSelf) "Я" else caption.speakerName,
+                speakerName = if (!known || kind == ExternalSpeakerKind.UNKNOWN) "Собеседник" else if (caption.isSelf) "Я" else caption.speakerName,
                 speaker = ExternalSpeaker(track, kind, if (kind == ExternalSpeakerKind.VOICE) caption.speakerId?.let(::voiceIcon) else null),
                 text = caption.text,
                 isFinal = caption.isFinal,

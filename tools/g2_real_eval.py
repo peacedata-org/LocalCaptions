@@ -1,4 +1,4 @@
-"""Run from repo with restored models and voice_bench jars; fetch origin g2-bridge first."""
+"""Run from repo with restored models and voice_bench jars."""
 
 import argparse
 from bisect import bisect_right
@@ -6,7 +6,7 @@ from collections import Counter
 from g2_metrics import mapping
 from difflib import SequenceMatcher
 from asr_eval import edits, normalize
-from g2_metrics import bridge, dot, prototype, report, runs, silver, unit
+from g2_metrics import bridge, dot, prototype, report, role_scores, runs, silver, unit
 import json
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ import wave
 
 ROOT = Path(os.environ.get("G2_ROOT", Path(__file__).resolve().parents[1])).resolve()
 DATA = ROOT / "eval-data/g2/real"
-BRIDGE = "82394935f029c209aacfd622112fa8b6e8ef48b2"
+
 
 
 def replay(files):
@@ -33,16 +33,14 @@ def replay(files):
                     raise ValueError("Missing or invalid frame")
                 print(r["dir"], r["role"].upper(), file=f)
     (DATA / "inputs").write_text("".join(f.stem + "\n" for f in files))
-    # main lacks ExternalFrame. Instrument the pinned bridge without changing any checkout.
     with tempfile.TemporaryDirectory(dir=DATA) as tmp:
         src = Path(tmp)
-        with subprocess.Popen(["git", "archive", BRIDGE], cwd=ROOT, stdout=subprocess.PIPE) as archive:
+        with subprocess.Popen(["git", "archive", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE) as archive:
             subprocess.run(["tar", "xf", "-"], cwd=src, stdin=archive.stdout, check=True)
             if archive.wait():
-                raise RuntimeError("Fetch origin g2-bridge")
+                raise RuntimeError("Cannot export HEAD")
         pkg = src / "eval/src/speaker/kotlin/org/localcaptions/eval"
         shutil.copy(Path(__file__).with_name("G2Replay.kt"), pkg)
-        shutil.copy(src / "app/src/main/java/org/localcaptions/devices/g2/G2Features.kt", pkg)
 
         def patch(path, old, new):
             text = path.read_text()
@@ -62,7 +60,7 @@ def replay(files):
             shutil.copy(jar, dest)
         patch(pkg / "SpeakerEval.kt", 'File("app/src/main/assets/models")', 'File("/eval-models")')
         subprocess.run(
-            ["scripts/docker-gradle.sh", "--quiet", ":eval:speakerEval", "-PspeakerArgs=campplus,bench"],
+            ["timeout", "1200", "scripts/docker-gradle.sh", "--quiet", ":eval:speakerEval", "-PspeakerArgs=campplus,bench"],
             cwd=src,
             check=True,
             env=dict(
@@ -114,25 +112,30 @@ def align(rows, utterances, start, end):
 def read_chunks(folder):
     for path in sorted(folder.glob("chunk*.json")):
         data = json.loads(path.read_text())
-        raw = data['raw']
-        rows, _ = json.JSONDecoder().raw_decode(raw[raw.index('['):])
-        yield data['offset'], rows
+        # Gemini sometimes prefixes its fenced array with a prose explanation.
+        raw = data["raw"]
+        if "```json" in raw:
+            raw = raw.rsplit("```json", 1)[1]
+        rows, _ = json.JSONDecoder().raw_decode(raw[raw.index("["):])
+        yield data["offset"], rows
 
 
-def gemini(folder, offline, own, utterances):
-    """Keep A as designated owner. Align B/C by maximum joint voiced overlap per chunk."""
+def gemini(folder, offline, own, utterances, owner_labels=None):
+    """Fix the designated wearer; align the two remaining IDs by voiced overlap per chunk."""
     ref = [None] * len(offline)
     offsets = set()
     for offset, rows in read_chunks(folder):
         if offset in offsets:
             raise ValueError("Duplicate Gemini chunk")
         offsets.add(offset)
+        owner = owner_labels[offset // 300] if owner_labels else "A"
+        order = owner + "ABC".replace(owner, "")
         local = [None] * len(ref)
         bounds = align(rows, utterances, offset, min(offset + 300, len(ref) / 20))
         for row, a, b in zip(rows, bounds, bounds[1:]):
             if not (0 <= a <= b <= len(ref)) or row["speaker"] not in ("A", "B", "C"):
                 raise ValueError("Invalid Gemini interval or speaker")
-            local[a:b] = ["ABC".index(row["speaker"])] * (b - a)
+            local[a:b] = [order.index(row["speaker"])] * (b - a)
         same = sum(x == y for x, y in zip(local, offline) if x in (1, 2))
         swap = sum(x != y for x, y in zip(local, offline) if x in (1, 2) and y in (1, 2))
         for i, k in enumerate(local):
@@ -141,10 +144,10 @@ def gemini(folder, offline, own, utterances):
         print(
             "chunk",
             offset,
-            "B/C support direct/swapped s",
+            "guest support direct/swapped s",
             same / 20,
             swap / 20,
-            "A role=self %",
+            f"{owner} role=self %",
             round(100 * sum(x and k == 0 for x, k in zip(own, local)) / max(1, local.count(0))),
         )
     if offsets != {i // 20 for i in range(0, len(ref), 6000)}:
@@ -189,7 +192,7 @@ def reviewed(wav, cards, app):
     print(f'Human review LITE: WER {wer} ({errors}/{n}), attribution {accuracy} ({correct}/{len(ref)} turns, optimal ID mapping)')
 
 
-def evaluate(wav, transcript, chunks):
+def evaluate(wav, transcript, chunks, owner_labels=None):
     print("Targets: attribution >=90% of speech; word accuracy >=85% (WER <=15%). Silver only.")
     offline, own, prior, direction = silver(wav)
     n = len(own)
@@ -224,7 +227,7 @@ def evaluate(wav, transcript, chunks):
     else:
         print("WER unavailable (target <=15%): supply --transcript")
     if chunks:
-        ref = gemini(chunks, offline, own, utterances)
+        ref = gemini(chunks, offline, own, utterances, owner_labels)
         vectors = [list(map(float, s.split())) for s in wav.with_suffix(".vec").read_text().splitlines()]
         guests = [[v for i, v in enumerate(vectors) if ref[i * 5] == k] for k in (1, 2)]
         if all(guests):
@@ -236,6 +239,11 @@ def evaluate(wav, transcript, chunks):
     print("Reference turns/median s", len(lengths), median(lengths), "app cards", len(cards))
     report("LITE", ref, app, own)
     voiced = [x is not None for x in offline]
+    emitted = []
+    for line in wav.with_suffix(".roles").read_text().splitlines():
+        start, end, speaker, *_ = line.split()
+        emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
+    print("G2 app merge500+VAD", role_scores(ref, voiced, emitted))
     print(
         "Reference speech share %, owner then other IDs:",
         [round(100 * ref.count(k) / sum(voiced), 1) for k in range(3)],
@@ -276,10 +284,14 @@ if __name__ == "__main__":
     parser.add_argument("--transcript", type=Path, help="Kwispr transcript.json")
     parser.add_argument("--gemini", type=Path, help="Directory with 300 s chunk*.json files")
     parser.add_argument("--score-only", action="store_true", help="Reuse local outputs for unchanged input")
+    parser.add_argument("--owner-labels", help="Reference wearer per 300 s Gemini chunk; default all A")
     args = parser.parse_args()
     wav = DATA / args.wav
     if wav.name != args.wav or wav.suffix != ".wav" or wav.is_symlink():
         parser.error("Expected a local WAV basename")
+    if args.owner_labels is not None and (not args.gemini or set(args.owner_labels) - set("ABC") or
+            len(args.owner_labels) != len(list(args.gemini.glob("chunk*.json")))):
+        parser.error("Expected one A/B/C reference wearer per Gemini chunk")
     if not args.score_only:
         replay([wav])
-    evaluate(wav, args.transcript, args.gemini)
+    evaluate(wav, args.transcript, args.gemini, args.owner_labels)
