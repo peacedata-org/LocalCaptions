@@ -166,8 +166,9 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                 }
             }
             scores = eff
+            val (_, wRmsMid) = adaptiveWearerThresholds()
             wLlr = if (tuning.glassesMode) {
-                val eEv = ((rms1Db - WEARER_RMS_MID) * 0.35).coerceIn(-3.0, 3.0)
+                val eEv = ((rms1Db - wRmsMid) * 0.35).coerceIn(-3.0, 3.0)
                 val vEv = if (wTrMax > -0.5f) {
                     ((wTrMax - maxOf(0.32f, gTrMax)) * 12.0).coerceIn(-4.0, 4.0)
                 } else 0.0
@@ -232,11 +233,12 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         }
 
         if (tuning.glassesMode) {
+            val (wTrackCut, _) = adaptiveWearerThresholds()
             for (tr in tracks) {
                 val medRms = median(tr.rmsDbs)
                 val ownerMatch = ownerIdx >= 0 && tr.vecs.size >= 2 &&
                     contactScore(tr.cent, ownerIdx, profiles) >= 0.50
-                tr.isWearer = medRms >= WEARER_TRACK_RMS || (medRms >= -21.0 && ownerMatch)
+                tr.isWearer = medRms >= wTrackCut || (medRms >= wTrackCut - 4.0 && ownerMatch)
             }
         }
 
@@ -265,6 +267,22 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                 }
             }
         }
+    }
+
+    private fun adaptiveWearerThresholds(): Pair<Double, Double> {
+        val meds = tracks.filter { it.vecs.size >= 2 }.map { median(it.rmsDbs) }
+        if (meds.size >= 2) {
+            val hi = meds.max()
+            val far = meds.filter { it < hi - 6.0 }
+            if (far.isNotEmpty()) {
+                val lo = median(far)
+                if (hi - lo >= 8.0) {
+                    val mid = 0.65 * hi + 0.35 * lo
+                    return (mid + 0.5).coerceIn(-20.0, -15.5) to mid.coerceIn(-20.0, -16.0)
+                }
+            }
+        }
+        return WEARER_TRACK_RMS to WEARER_RMS_MID
     }
 
     private fun contactScore(vec: FloatArray, ci: Int, profiles: Map<String, List<FloatArray>>): Double {
