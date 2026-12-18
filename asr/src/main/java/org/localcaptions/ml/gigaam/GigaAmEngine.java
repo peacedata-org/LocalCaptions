@@ -96,6 +96,14 @@ public final class GigaAmEngine implements AutoCloseable {
         return features;
     }
     public float[] debugFeatures(float[] pcm){int n=pcm.length<FFT?0:(pcm.length-FFT)/HOP+1;float[] out=new float[MELS*n];for(int t=0;t<n;t++){float[] f=mel(pcm,t*HOP);for(int m=0;m<MELS;m++)out[m*n+t]=f[m];}return out;}
+    /** Zero-cost tap of Conformer layer 1 streaming cache (mean of latest 160 ms / 4 frames, 768-D). */
+    public float[] lastLayer1Mean(){
+        if(encoderState==null||encoderState.length<=4)return null;
+        float[] cache=encoderState[4];int frames=cache.length/DIM;if(frames<4)return null;
+        float[] mean=new float[DIM];int base=(frames-4)*DIM;
+        for(int f=0;f<4;f++)for(int d=0;d<DIM;d++)mean[d]+=cache[base+f*DIM+d]*0.25f;
+        return mean;
+    }
     private void encode(int count)throws OrtException{
         int physical=(count+CHUNK-1)/CHUNK*CHUNK;
         float[] mel=new float[MELS*physical];for(int t=0;t<count;t++)for(int m=0;m<MELS;m++)mel[m*physical+t]=pending.get(t)[m];pending.subList(0,count).clear();
