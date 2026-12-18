@@ -34,6 +34,7 @@ internal class G2Guests(private val session: String) {
     private fun cluster() {
         val mean = FloatArray(vectors.first().size)
         for (x in vectors) for (j in x.indices) mean[j] += x[j]
+        if (mean.all { kotlin.math.abs(it) < 1e-8f }) return
         val centers = mutableListOf(normalizeEmbedding(mean))
         val assignment = IntArray(vectors.size)
         var chosen: IntArray? = null
@@ -50,10 +51,13 @@ internal class G2Guests(private val session: String) {
                 }
                 if (!changed && iteration > 0) break
                 for (i in centers.indices) {
-                    if (assignment.count { it == i } < 2) break@candidates
+                    if (assignment.none { it == i }) break@candidates
                     centers[i] = normalizeEmbedding(sums[i])
                 }
             }
+            // Do not turn isolated outliers into guests. A third voice needs sustained support.
+            val minimum = if (k == 2) 2 else maxOf(3, vectors.size / 10)
+            if (centers.indices.any { c -> assignment.count { it == c } < minimum }) break
             val separation = centers.indices.maxOf { i -> (0 until i).maxOfOrNull { cosine(centers[i], centers[it]) } ?: -1.0 }
             if (separation > (if (k == 2) .78 else .55)) break
             chosen = assignment.copyOf()
