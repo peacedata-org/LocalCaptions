@@ -1,10 +1,10 @@
-"""Run from repo with restored models and voice_bench jars; fetch origin g2-bridge first."""
+"""Run from repo with restored models and voice_bench jars."""
 
 import argparse
 from bisect import bisect_right
 from difflib import SequenceMatcher
 from asr_eval import edits, normalize
-from g2_metrics import bridge, dot, prototype, report, runs, silver, unit
+from g2_metrics import bridge, dot, prototype, report, role_scores, runs, silver, unit
 import json
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ import wave
 
 ROOT = Path(os.environ.get("G2_ROOT", Path(__file__).resolve().parents[1])).resolve()
 DATA = ROOT / "eval-data/g2/real"
-BRIDGE = "82394935f029c209aacfd622112fa8b6e8ef48b2"
+
 
 
 def replay(files):
@@ -31,16 +31,14 @@ def replay(files):
                     raise ValueError("Missing or invalid frame")
                 print(r["dir"], r["role"].upper(), file=f)
     (DATA / "inputs").write_text("".join(f.stem + "\n" for f in files))
-    # main lacks ExternalFrame. Instrument the pinned bridge without changing any checkout.
     with tempfile.TemporaryDirectory(dir=DATA) as tmp:
         src = Path(tmp)
-        with subprocess.Popen(["git", "archive", BRIDGE], cwd=ROOT, stdout=subprocess.PIPE) as archive:
+        with subprocess.Popen(["git", "archive", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE) as archive:
             subprocess.run(["tar", "xf", "-"], cwd=src, stdin=archive.stdout, check=True)
             if archive.wait():
-                raise RuntimeError("Fetch origin g2-bridge")
+                raise RuntimeError("Cannot export HEAD")
         pkg = src / "eval/src/speaker/kotlin/org/localcaptions/eval"
         shutil.copy(Path(__file__).with_name("G2Replay.kt"), pkg)
-        shutil.copy(src / "app/src/main/java/org/localcaptions/devices/g2/G2Features.kt", pkg)
 
         def patch(path, old, new):
             text = path.read_text()
@@ -60,7 +58,7 @@ def replay(files):
             shutil.copy(jar, dest)
         patch(pkg / "SpeakerEval.kt", 'File("app/src/main/assets/models")', 'File("/eval-models")')
         subprocess.run(
-            ["scripts/docker-gradle.sh", "--quiet", ":eval:speakerEval", "-PspeakerArgs=campplus,bench"],
+            ["timeout", "1200", "scripts/docker-gradle.sh", "--quiet", ":eval:speakerEval", "-PspeakerArgs=campplus,bench"],
             cwd=src,
             check=True,
             env=dict(
@@ -195,6 +193,11 @@ def evaluate(wav, transcript, chunks):
     print("Reference turns/median s", len(lengths), median(lengths), "app cards", len(cards))
     report("LITE", ref, app, own)
     voiced = [x is not None for x in offline]
+    emitted = []
+    for line in wav.with_suffix(".roles").read_text().splitlines():
+        start, end, speaker, *_ = line.split()
+        emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
+    print("G2 app merge500+VAD", role_scores(ref, voiced, emitted))
     print(
         "Reference speech share %, owner then other IDs:",
         [round(100 * ref.count(k) / sum(voiced), 1) for k in range(3)],
