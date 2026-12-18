@@ -15,6 +15,7 @@ import java.nio.ByteBuffer
 
 /** WebSocket exists only while explicitly enabled. Never binds a wildcard interface. */
 internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink, Closeable {
+    val ready = java.util.concurrent.CountDownLatch(1)
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audio = Channel<ExternalFrame>(10)
@@ -77,7 +78,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             }
         }
         override fun onError(conn: WebSocket?, ex: Exception) { /* no audio or transcript in logs */ }
-        override fun onStart() { connectionLostTimeout = 10 }
+        override fun onStart() { connectionLostTimeout = 10; ready.countDown() }
     }
     val address: InetSocketAddress get() = server.address
     val port: Int get() = server.port
