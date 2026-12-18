@@ -72,6 +72,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             }
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
+            android.util.Log.i("G2", "closed code=$code remote=$remote reason=$reason")
             synchronized(lock) {
                 if (client !== conn) return
                 client = null; sequence = null; streaming = false; pendingGap = false; discardAudio()
@@ -80,7 +81,8 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         }
         override fun onMessage(conn: WebSocket, message: String) {
             if (synchronized(lock) { client !== conn }) return
-            val control = parseControl(message) ?: return conn.close(1003, "invalid control")
+            // Ignore malformed or unknown control messages: a stray head reading must not drop the session.
+            val control = parseControl(message) ?: return android.util.Log.w("G2", "ignored control: ${message.take(120)}").let { }
             synchronized(lock) {
                 if (client !== conn) return
                 when (control) {
@@ -101,7 +103,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         }
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {
             if (synchronized(lock) { client !== conn }) return
-            val parsed = parseAudio(message) ?: return conn.close(1003, "invalid audio")
+            val parsed = parseAudio(message) ?: return conn.close(1003, "invalid audio").also { android.util.Log.w("G2", "invalid audio frame, ${message.remaining()} bytes") }
             synchronized(lock) {
                 if (client !== conn || !streaming) return
                 val previous = sequence
