@@ -30,6 +30,14 @@ data class GlassesStatus(val status: G2Status, val unchecked: Boolean) {
     }
 }
 
+internal fun Context.openEven() {
+    try {
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage("com.even.sg"))
+    } catch (_: ActivityNotFoundException) {
+        android.widget.Toast.makeText(this, "Не удалось открыть Even. Проверьте, что приложение установлено.", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
 @Composable
 internal fun GlassesHint(glasses: GlassesStatus) {
     val context = LocalContext.current

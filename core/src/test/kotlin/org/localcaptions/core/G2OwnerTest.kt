@@ -74,6 +74,20 @@ class G2OwnerTest {
     private val card = Caption("c", 0, 2000, "один два", "lite", "friend", isFinal = true,
         roleWords = listOf(WordTiming("один", 200, 800), WordTiming("два", 1200, 1800)))
 
+    @Test fun liveSwitchToFullKeepsWearerButDoesNotOverwriteNemotronGuestIds() {
+        val owner = G2Owner("test")
+        repeat(60) { i ->
+            owner.add(ExternalFrame(i * 800L, ShortArray(800), 30, if (i < 20) SpeakerRole.SELF else SpeakerRole.OTHER))
+            if (i % 10 == 9) owner.vad((i + 1) * 800L, 1f)
+        }
+        val unknown = card.copy(contactId = null, speakerId = "nemotron:2")
+        assertNull(owner.split(unknown, null).last().speakerId)
+        owner.clusterGuests = false
+        assertEquals(listOf(G2Owner.SELF, "nemotron:2"), owner.split(unknown, null).map { it.speakerId })
+        owner.clusterGuests = true
+        assertNull(owner.split(unknown, null).last().speakerId)
+    }
+
     @Test fun splitsInsideCaptionAndDoesNotTransferGuestNameToOwner() {
         val parts = replay { it < 20 }.split(card, null)
         assertEquals(listOf("один", "два"), parts.map { it.text })
