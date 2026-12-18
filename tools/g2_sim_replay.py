@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""Live host WAV replay server for Even G2 / Even Hub Simulator (ws://127.0.0.1:17834).
+
+Streams a mono 16 kHz WAV (e.g. 1.wav / 2.wav / 3.wav) through:
+  - GigaAM-v4 streaming RNN-T (160 ms chunks, greedy Russian captions)
+  - ReDimNet2-B3 (or CAM++) multi-scale Track-First speaker tracking
+  - Adaptive near-vs-far wearer suppression (hides wearer captions by default)
+  - Plain neutral labels for unknown guests ("Собеседник 1", "Собеседник 2", ...)
+
+Speaks the exact G2Protocol.kt JSON snapshot schema on ws://127.0.0.1:17834 so an Even Hub
+app running in `evenhub-simulator` can connect directly without an Android phone or glasses.
+
+Example:
+  .worktrees/speaker-names/.venv-lab/bin/python tools/g2_sim_replay.py \
+      --wav eval-data/g2/real/1.wav --start 46 --speed 1.0
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import pathlib
+import struct
+import time
+import wave
+from collections import deque
+
+import numpy as np
+import onnxruntime as ort
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def norm(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / max(n, 1e-8)
+
+
+class GigaAmStreaming:
+    """Minimal Python port of GigaAmEngine.java (4 ONNX graphs, 160 ms streaming chunks)."""
+
+    def __init__(self, model_dir: pathlib.Path, threads: int = 2) -> None:
+        with open(model_dir / "gigaam-mobile.bin", "rb") as f:
+            magic, ver = struct.unpack(">II", f.read(8))
+            if magic != 0x47494734 or ver != 1:
+                raise ValueError("Unsupported gigaam-mobile.bin")
+            nw = struct.unpack(">I", f.read(4))[0]
+            self.window = np.frombuffer(f.read(nw * 4), ">f4").astype(np.float32)
+            nb = struct.unpack(">I", f.read(4))[0]
+            self.bank = np.frombuffer(f.read(nb * 4), ">f4").astype(np.float32).reshape(161, 64)
+            npieces = struct.unpack(">I", f.read(4))[0]
+            self.pieces: list[str] = []
+            for _ in range(npieces):
+                slen = struct.unpack(">I", f.read(4))[0]
+                self.pieces.append(f.read(slen).decode("utf-8"))
+                struct.unpack(">I", f.read(4))
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = threads
+        self.front = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_frontend.onnx"), so, providers=["CPUExecutionProvider"])
+        self.enc = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_step.onnx"), so, providers=["CPUExecutionProvider"])
+        self.dec = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_decoder.onnx"), so, providers=["CPUExecutionProvider"])
+        self.joint = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_joint.onnx"), so, providers=["CPUExecutionProvider"])
+
+        self.f_in = [(i.name, [d if isinstance(d, int) else 0 for d in i.shape]) for i in self.front.get_inputs()]
+        self.e_in = [(i.name, [d if isinstance(d, int) else 0 for d in i.shape]) for i in self.enc.get_inputs()]
+        self.d_in = [i.name for i in self.dec.get_inputs()]
+        self.j_in = [i.name for i in self.joint.get_inputs()]
+        self.reset()
+
+    def reset(self) -> None:
+        self.wave = np.zeros(0, np.float32)
+        self.pending: list[np.ndarray] = []
+        self.f_states = [np.zeros(sh, np.float32) for _, sh in self.f_in[2:]]
+        self.e_states = [np.zeros(sh, np.float32) for _, sh in self.e_in[5:]]
+        self.pos = np.array([0], np.int64)
+        self.cval = np.array([0], np.int64)
+        self.ctx = np.array([4], np.int64)
+        self.h = np.zeros((1, 1, 320), np.float32)
+        self.c = np.zeros((1, 1, 320), np.float32)
+        self.prev_tok = 1024
+        self.pred = None
+        self.frame_offset = 0
+        self.last_l1: np.ndarray | None = None
+
+    def _run_decoder(self, tok: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        out = self.dec.run(None, {
+            self.d_in[0]: np.array([[tok]], np.int64),
+            self.d_in[1]: self.h,
+            self.d_in[2]: self.c,
+        })
+        return out[0].transpose(0, 2, 1), out[1], out[2]
+
+    def accept(self, pcm: np.ndarray) -> list[tuple[int, str]]:
+        """Feed 16 kHz float32 PCM; returns newly emitted (frame_ms, piece_text) pairs."""
+        self.wave = np.concatenate([self.wave, pcm])
+        n_frames = 0 if len(self.wave) < 320 else (len(self.wave) - 320) // 160 + 1
+        if n_frames > 0:
+            idx = np.arange(320)[None, :] + np.arange(n_frames)[:, None] * 160
+            frames = self.wave[idx] * self.window[None, :]
+            power = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+            mel = np.log(np.clip(power @ self.bank, 1e-9, 1e9)).astype(np.float32)
+            for row in mel:
+                self.pending.append(row)
+            self.wave = self.wave[n_frames * 160 :]
+
+        emitted: list[tuple[int, str]] = []
+        while len(self.pending) >= 16:
+            chunk = np.stack(self.pending[:16], axis=1)[None, :, :]
+            del self.pending[:16]
+            feed_f = {self.f_in[0][0]: chunk, self.f_in[1][0]: np.array([16], np.int64)}
+            for i, (nm, _) in enumerate(self.f_in[2:]):
+                feed_f[nm] = self.f_states[i]
+            out_f = self.front.run(None, feed_f)
+            f_feat, f_len = out_f[0], out_f[1]
+            self.f_states = out_f[2:]
+
+            feed_e = {
+                self.e_in[0][0]: f_feat,
+                self.e_in[1][0]: f_len,
+                self.e_in[2][0]: self.ctx,
+                self.e_in[3][0]: self.pos,
+                self.e_in[4][0]: self.cval,
+            }
+            for i, (nm, _) in enumerate(self.e_in[5:]):
+                feed_e[nm] = self.e_states[i]
+            out_e = self.enc.run(None, feed_e)
+            enc_out, enc_len, self.pos, self.cval = out_e[0], out_e[1], out_e[2], out_e[3]
+            self.e_states = out_e[4:]
+            self.last_l1 = self.e_states[4][0, -4:].mean(0)
+
+            n_enc = int(enc_len[0])
+            if self.pred is None:
+                self.pred, self.h, self.c = self._run_decoder(1024)
+            for t in range(n_enc):
+                enc_t = enc_out[:, :, t : t + 1]
+                for _ in range(10):
+                    logits = self.joint.run(None, {self.j_in[0]: enc_t, self.j_in[1]: self.pred})[0]
+                    tok = int(np.argmax(logits))
+                    if tok == 1024:
+                        break
+                    piece = self.pieces[tok].replace("\u2581", " ")
+                    emitted.append(((self.frame_offset + t) * 40, piece))
+                    self.prev_tok = tok
+                    self.pred, self.h, self.c = self._run_decoder(tok)
+            self.frame_offset += n_enc
+        return emitted
+
+
+class ReDimNet2:
+    def __init__(self, path: pathlib.Path, threads: int = 2) -> None:
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = threads
+        self.sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+        self.inp = self.sess.get_inputs()[0].name
+        self.out = self.sess.get_outputs()[0].name
+
+    def embed(self, pcm: np.ndarray) -> np.ndarray:
+        v = self.sess.run([self.out], {self.inp: pcm[None, :].astype(np.float32)})[0][0]
+        return norm(v)
+
+
+class LiveGuestTracker:
+    """Online multi-scale tracker: hides wearer, labels unknown guests as Собеседник 1, 2, ..."""
+
+    def __init__(self, embedder: ReDimNet2, hide_wearer: bool = True) -> None:
+        self.embedder = embedder
+        self.hide_wearer = hide_wearer
+        self.buf = np.zeros(32_000, np.float32)
+        self.filled = 0
+        self.since_hop = 0
+        self.tracks: list[dict] = []
+        self.prev2: np.ndarray | None = None
+        self.current_label = "Собеседник"
+        self.current_id = "g2:guest:0"
+        self.current_is_wearer = False
+        self.guest_numbers: dict[int, int] = {}
+
+    def _adaptive_cut(self) -> float:
+        meds = [float(np.median(tr["rms"])) for tr in self.tracks if len(tr["vecs"]) >= 2]
+        if len(meds) >= 2:
+            hi = max(meds)
+            far = [m for m in meds if m < hi - 6.0]
+            if far:
+                lo = float(np.median(far))
+                if hi - lo >= 8.0:
+                    return float(np.clip(0.65 * hi + 0.35 * lo + 0.5, -20.0, -15.5))
+        return -17.0
+
+    def accept(self, pcm: np.ndarray) -> None:
+        n = len(pcm)
+        if n >= 32_000:
+            self.buf[:] = pcm[-32_000:]
+            self.filled = 32_000
+        else:
+            self.buf[:-n] = self.buf[n:]
+            self.buf[-n:] = pcm
+            self.filled = min(32_000, self.filled + n)
+        self.since_hop += n
+        if self.since_hop < 8_000 or self.filled < 16_000:
+            return
+        self.since_hop = 0
+
+        w1 = self.buf[-16_000:]
+        rms1 = float(np.sqrt(np.mean(w1 * w1)))
+        rms1_db = 20.0 * np.log10(rms1 + 1e-8)
+        if rms1 < 0.003:
+            return
+
+        if self.filled >= 32_000:
+            w2 = self.buf.copy()
+            rms2_db = 20.0 * np.log10(float(np.sqrt(np.mean(w2 * w2))) + 1e-8)
+            v2 = self.embedder.embed(w2)
+            is_pure = self.prev2 is None or float(v2 @ self.prev2) >= 0.40
+            self.prev2 = v2
+            best_i, best_s = -1, -1.0
+            for i, tr in enumerate(self.tracks):
+                s = float(v2 @ tr["cent"])
+                if s > best_s:
+                    best_i, best_s = i, s
+            if best_i >= 0 and best_s >= 0.45:
+                tr = self.tracks[best_i]
+                if is_pure:
+                    tr["vecs"].append(v2)
+                    tr["rms"].append(rms2_db)
+                    tr["cent"] = norm(np.mean(tr["vecs"], axis=0))
+            elif is_pure and len(self.tracks) < 12:
+                self.tracks.append({"vecs": [v2], "rms": [rms2_db], "cent": v2.copy(), "wearer": False})
+
+            cut = self._adaptive_cut()
+            for tr in self.tracks:
+                tr["wearer"] = float(np.median(tr["rms"])) >= cut
+
+        v1 = self.embedder.embed(w1)
+        best_i, best_s = -1, -1.0
+        for i, tr in enumerate(self.tracks):
+            s = float(v1 @ tr["cent"])
+            if s > best_s:
+                best_i, best_s = i, s
+
+        cut = self._adaptive_cut()
+        if best_i >= 0 and best_s >= 0.35:
+            tr = self.tracks[best_i]
+            self.current_is_wearer = tr["wearer"] or (rms1_db >= cut + 2.0)
+            if not self.current_is_wearer:
+                if best_i not in self.guest_numbers:
+                    self.guest_numbers[best_i] = len(self.guest_numbers) + 1
+                num = self.guest_numbers[best_i]
+                self.current_id = f"g2:guest:{num}"
+                self.current_label = f"Собеседник {num}"
+        else:
+            self.current_is_wearer = rms1_db >= cut
+
+
+def ws_encode_text(payload: str) -> bytes:
+    data = payload.encode("utf-8")
+    n = len(data)
+    if n < 126:
+        header = struct.pack("!BB", 0x81, n)
+    elif n < 65536:
+        header = struct.pack("!BBH", 0x81, 126, n)
+    else:
+        header = struct.pack("!BBQ", 0x81, 127, n)
+    return header + data
+
+
+class WsHub:
+    """Zero-dependency RFC 6455 WebSocket broadcaster on 127.0.0.1:17834."""
+
+    def __init__(self) -> None:
+        self.clients: set[asyncio.StreamWriter] = set()
+        self.latest_snapshot = json.dumps({"version": 1, "captions": []}, ensure_ascii=False)
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            req = await reader.readuntil(b"\r\n\r\n")
+            headers = {}
+            for line in req.decode("utf-8", errors="ignore").split("\r\n")[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+            key = headers.get("sec-websocket-key")
+            if not key:
+                writer.close()
+                return
+            accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+            resp = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            )
+            writer.write(resp.encode())
+            await writer.drain()
+            self.clients.add(writer)
+            writer.write(ws_encode_text(self.latest_snapshot))
+            await writer.drain()
+            while True:
+                head = await reader.readexactly(2)
+                opcode = head[0] & 0x0F
+                masked = (head[1] & 0x80) != 0
+                length = head[1] & 0x7F
+                if length == 126:
+                    length = struct.unpack("!H", await reader.readexactly(2))[0]
+                elif length == 127:
+                    length = struct.unpack("!Q", await reader.readexactly(8))[0]
+                if masked:
+                    await reader.readexactly(4)
+                if length:
+                    await reader.readexactly(length)
+                if opcode == 0x8:
+                    break
+        except Exception:
+            pass
+        finally:
+            self.clients.discard(writer)
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def broadcast(self, snapshot: dict) -> None:
+        text = json.dumps(snapshot, ensure_ascii=False)
+        self.latest_snapshot = text
+        frame = ws_encode_text(text)
+        dead = []
+        for w in list(self.clients):
+            try:
+                w.write(frame)
+                await w.drain()
+            except Exception:
+                dead.append(w)
+        for w in dead:
+            self.clients.discard(w)
+
+
+async def run_replay(args: argparse.Namespace) -> None:
+    wav_path = pathlib.Path(args.wav)
+    with wave.open(str(wav_path)) as w:
+        assert w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000
+        pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
+
+    start_idx = int(args.start * 16_000)
+    end_idx = len(pcm) if args.duration <= 0 else min(len(pcm), start_idx + int(args.duration * 16_000))
+    pcm = pcm[start_idx:end_idx]
+
+    asr = GigaAmStreaming(ROOT / "app/src/main/assets/models/gigaam-v4", threads=args.threads)
+    emb = ReDimNet2(ROOT / "eval-data/models/redimnet2-b3-vox2-lm.onnx", threads=args.threads)
+    tracker = LiveGuestTracker(emb, hide_wearer=not args.show_wearer)
+
+    hub = WsHub()
+    server = None
+    if not args.dry_run:
+        server = await asyncio.start_server(hub.handle, "127.0.0.1", args.port)
+        print(f"G2 replay WebSocket listening on ws://127.0.0.1:{args.port} (waiting {args.wait}s for simulator)...")
+        if args.wait > 0:
+            await asyncio.sleep(args.wait)
+
+    captions: deque[dict] = deque(maxlen=20)
+    cur_text = ""
+    turn_id = 0
+    hidden_chunks = 0
+    shown_updates = 0
+    chunk_samples = 2560  # 160 ms
+
+    t0 = time.monotonic()
+    for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
+        chunk = pcm[offset : offset + chunk_samples]
+        tracker.accept(chunk)
+        pieces = asr.accept(chunk)
+
+        if pieces:
+            if tracker.hide_wearer and tracker.current_is_wearer:
+                hidden_chunks += 1
+                cur_text = ""
+            else:
+                for _, piece in pieces:
+                    cur_text += piece
+                    is_final = any(p in piece for p in (".", "!", "?")) or len(cur_text) >= 120
+                    clean = cur_text.strip()
+                    if not clean:
+                        continue
+                    row = {
+                        "turnId": f"sim:{turn_id}",
+                        "speakerName": tracker.current_label,
+                        "speaker": {"id": tracker.current_id, "kind": "voice"},
+                        "text": clean,
+                        "isFinal": is_final,
+                        "overlap": False,
+                        "uncertain": False,
+                        "speakerChange": False,
+                        "muted": False,
+                    }
+                    if captions and captions[-1]["turnId"] == row["turnId"]:
+                        captions[-1] = row
+                    else:
+                        captions.append(row)
+                    shown_updates += 1
+                    if is_final:
+                        turn_id += 1
+                        cur_text = ""
+                if not args.dry_run:
+                    await hub.broadcast({"version": 1, "captions": list(captions)})
+
+        if args.speed > 0 and not args.dry_run:
+            target = (offset + chunk_samples) / 16_000.0 / args.speed
+            delay = target - (time.monotonic() - t0)
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+    elapsed = time.monotonic() - t0
+    dur_s = len(pcm) / 16_000.0
+    print(
+        f"Replay finished: {dur_s:.1f}s audio in {elapsed:.1f}s (RTF={elapsed/max(dur_s,0.1):.2f}) | "
+        f"caption_updates={shown_updates}, turns={turn_id}, wearer_chunks_hidden={hidden_chunks}, "
+        f"guests_detected={len(tracker.guest_numbers)}"
+    )
+    if server is not None:
+        server.close()
+        await server.wait_closed()
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Live host WAV replay WebSocket server for Even G2 Simulator")
+    p.add_argument("--wav", required=True, help="Path to mono 16 kHz WAV (e.g. eval-data/g2/real/1.wav)")
+    p.add_argument("--start", type=float, default=0.0, help="Start offset in seconds")
+    p.add_argument("--duration", type=float, default=0.0, help="Duration in seconds (0 = full file)")
+    p.add_argument("--speed", type=float, default=1.0, help="Playback speed (1.0 = realtime, 0 = max speed)")
+    p.add_argument("--port", type=int, default=17834, help="Loopback WebSocket port (default 17834)")
+    p.add_argument("--wait", type=float, default=0.0, help="Seconds to wait before starting stream")
+    p.add_argument("--threads", type=int, default=2, help="ONNX Runtime CPU threads")
+    p.add_argument("--show-wearer", action="store_true", help="Do not hide wearer captions")
+    p.add_argument("--dry-run", action="store_true", help="Run pipeline without opening WebSocket")
+    asyncio.run(run_replay(p.parse_args()))
+
+
+if __name__ == "__main__":
+    main()
