@@ -68,7 +68,7 @@ data class UiEnrollment(
 
 data class AppUiState(
     val g2Enabled: Boolean = false,
-    val g2Connected: Boolean = false,
+    val glasses: GlassesStatus? = null,
     val dictation: Boolean = false,
     val preferencesLoaded: Boolean = false,
     val loading: org.localcaptions.audio.LoadStage? = null,
@@ -100,6 +100,7 @@ data class AppUiState(
 
 /** All persistent changes and audio work belong to the host, never to composables. */
 data class AppActions(
+    val g2FrameAgeMs: () -> Long? = { null },
     val onG2: (Boolean) -> Unit = {},
     val onDictation: (Boolean) -> Unit = {},
     val onFinishOnboarding: () -> Unit = {},

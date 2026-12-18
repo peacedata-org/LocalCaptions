@@ -34,7 +34,12 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         private set
     @Volatile var onControl: (G2Control) -> Unit = {}
     @Volatile var onFailure: () -> Unit = {}
-    @Volatile var onConnection: (Boolean) -> Unit = {}
+    private var lastFrameNs: Long? = null
+
+    // null: no client; MAX_VALUE: client has not sent audio yet.
+    fun frameAgeMs(): Long? = synchronized(lock) {
+        if (client == null) null else lastFrameNs?.let { (System.nanoTime() - it) / 1_000_000 } ?: Long.MAX_VALUE
+    }
     private var client: WebSocket? = null
     private var snapshot = snapshotJson(CaptionSnapshot(emptyList()))
     private val heads = java.util.TreeMap<Long, G2Control.Head>()
@@ -42,6 +47,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private var streaming = false
     private var pendingGap = false
     private fun discardAudio() {
+        lastFrameNs = null
         heads.clear()
         generation++
         nextSample = null
@@ -64,14 +70,12 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 if (replacing) onControl(G2Control.Stop)
                 conn.send(snapshot)
             }
-            onConnection(true)
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             synchronized(lock) {
                 if (client !== conn) return
                 client = null; sequence = null; streaming = false; pendingGap = false; discardAudio()
                 onControl(G2Control.Stop)
-                onConnection(false)
             }
         }
         override fun onMessage(conn: WebSocket, message: String) {
@@ -106,6 +110,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 val head = heads.floorEntry(parsed.frame.startSample)?.value
                 val frame = parsed.frame.copy(gapBefore = gap, directionWeight = head?.weight ?: 1.0,
                     walking = head?.motion == "walking")
+                lastFrameNs = System.nanoTime()
                 // Drop the oldest frame on overflow. Only snapshots go to the plugin: any other
                 // message fails its snapshot decoder and makes it reconnect.
                 if (audio.trySend(frame).isFailure) {

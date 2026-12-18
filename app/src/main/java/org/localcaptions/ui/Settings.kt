@@ -37,16 +37,12 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Очки Even G2", style = MaterialTheme.typography.titleMedium)
-                Text(when {
-                    !state.g2Enabled -> "Выключены"
-                    !state.g2Connected -> "Ожидание подключения"
-                    state.listening -> "Подключены · идёт разговор"
-                    else -> "Подключены · ожидание звука"
-                })
+                Text(state.glasses?.label ?: "Выключены")
             }
             Switch(state.g2Enabled, actions.onG2, enabled = !state.busy && state.enrollment == null,
                 modifier = Modifier.semantics { contentDescription = "Очки Even G2" })
         }
+        state.glasses?.let { GlassesHint(it) }
         Text("Очки заменят микрофон телефона. Пока они включены, другие приложения на телефоне могут получить субтитры и имена без пароля.",
             style = MaterialTheme.typography.bodyMedium)
         if (state.g2Enabled) {

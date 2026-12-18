@@ -64,7 +64,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 bridge = null
                 withContext(Dispatchers.IO) { old?.close() }
                 endExternal()
-                update { it.copy(g2Enabled = false, g2Connected = false, status = "Очки отключены") }
+                update { it.copy(g2Enabled = false, status = "Очки отключены") }
                 return@withLock
             }
             if (!screenVisible || state.value.let { it.busy || it.listening || it.paused || it.enrollment != null }) {
@@ -83,9 +83,6 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             bridge = device
             device.onFailure = { viewModelScope.launch {
                 if (bridge === device) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
-            } }
-            device.onConnection = { connected -> viewModelScope.launch {
-                if (bridge === device) update { it.copy(g2Connected = connected) }
             } }
             device.onControl = { control ->
                 val epoch = device.generation
@@ -262,6 +259,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading?.takeUnless { stage -> stage == LoadStage.STARTING }) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { viewModelScope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
+        g2FrameAgeMs = { bridge?.frameAgeMs() },
         onG2 = { enabled -> if (enabled) requestMicrophone { setG2(true) } else setG2(false) },
         onDictation = { enabled -> update { it.copy(dictation = enabled) }; refreshCaptions() },
         onStart = { manuallyPaused = false; if (BuildConfig.DEBUG && debugInputWav != null) start() else requestMicrophone { start() } }, onStop = { manuallyPaused = true; stop() },
