@@ -45,7 +45,8 @@ class G2QueueTest {
             val received = withTimeout(5_000) { bridge.frames.take(10).toList() }
             assertEquals(2 * 800L, received.first().startSample)
             assertEquals(11 * 800L, received.last().startSample)
-            assertTrue(received.last().gapBefore)
+            assertTrue(received.first().gapBefore)
+            assertFalse(received.last().gapBefore)
             client.send(frame(12)); client.send(frame(14))
             val afterGap = withTimeout(5_000) { bridge.frames.take(2).toList() }
             assertFalse(afterGap[0].gapBefore)

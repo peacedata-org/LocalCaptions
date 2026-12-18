@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.map
 import org.java_websocket.WebSocket
 import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.server.WebSocketServer
@@ -19,7 +20,16 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var audio = Channel<ExternalFrame>(10)
-    override val frames: Flow<ExternalFrame> get() = audio.receiveAsFlow()
+    private var nextSample: Long? = null
+    override val frames: Flow<ExternalFrame> get() {
+        val input = audio
+        return input.receiveAsFlow().map { frame -> synchronized(lock) {
+            if (input !== audio) throw CancellationException()
+            val gap = frame.gapBefore || nextSample != frame.startSample
+            nextSample = frame.startSample + frame.pcm.size
+            frame.copy(gapBefore = gap)
+        } }
+    }
     @Volatile var generation = 0L
         private set
     @Volatile var onControl: (G2Control) -> Unit = {}
@@ -31,6 +41,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private var pendingGap = false
     private fun discardAudio() {
         generation++
+        nextSample = null
         audio.cancel()
         audio = Channel(10)
         snapshot = snapshotJson(CaptionSnapshot(emptyList()))
@@ -43,11 +54,11 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private val server = object : WebSocketServer(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)) {
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             synchronized(lock) {
-                if (client != null) onControl(G2Control.Stop)
+                val replacing = client != null
                 client?.close(1000, "replaced")
                 client = conn
                 sequence = null; streaming = false; pendingGap = false; discardAudio()
-                snapshot = snapshotJson(CaptionSnapshot(emptyList()))
+                if (replacing) onControl(G2Control.Stop)
                 conn.send(snapshot)
             }
             onConnection(true)
@@ -56,7 +67,6 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             val current = synchronized(lock) {
                 if (client !== conn) false else {
                     client = null; sequence = null; streaming = false; pendingGap = false; discardAudio()
-                    snapshot = snapshotJson(CaptionSnapshot(emptyList()))
                     true
                 }
             }
@@ -89,7 +99,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 sequence = parsed.sequence; pendingGap = false
                 if (audio.trySend(parsed.frame.copy(gapBefore = gap)).isFailure) {
                     audio.tryReceive()
-                    audio.trySend(parsed.frame.copy(gapBefore = true))
+                    audio.trySend(parsed.frame.copy(gapBefore = gap))
                     runCatching { conn.send("{\"type\":\"gap\"}") }
                 }
             }
@@ -104,13 +114,17 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         scope.launch {
             while (isActive) {
                 delay(3_000)
-                synchronized(lock) { runCatching { client?.send(snapshot) } }
+                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.send(snapshot) } }
             }
         }
     }
     override fun publish(snapshot: CaptionSnapshot) {
         val json = snapshotJson(snapshot)
-        synchronized(lock) { this.snapshot = json; runCatching { client?.send(json) } }
+        synchronized(lock) {
+            if (json == this.snapshot && snapshot.captions.isNotEmpty()) return
+            this.snapshot = json
+            runCatching { client?.takeUnless { it.hasBufferedData() }?.send(json) }
+        }
     }
     fun clear() = publish(CaptionSnapshot(emptyList()))
     override fun close() {
