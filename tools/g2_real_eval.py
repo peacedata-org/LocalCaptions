@@ -246,6 +246,8 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
             emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
         print("G2 app merge500+VAD", suffix, role_scores(ref, voiced, emitted))
     total, changed, events, stable, *first = map(int, wav.with_suffix(".stats").read_text().split())
+    if total and len(first) >= 3:
+        print(f"Changes/card mean {events / total:.3f} max {first[1]} changed twice or more {first[2] / total:.2%}")
     print("Changed cards", changed, "/", total, "events", events, "first stable guest ms", stable,
           "first guest ms", first[0] if first else "unavailable")
     print(

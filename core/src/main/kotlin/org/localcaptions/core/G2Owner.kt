@@ -66,18 +66,20 @@ class G2Owner(session: String? = null) {
 
     @Synchronized fun split(c: Caption, selfContact: String?): List<Caption> {
         fun owner(ms: Long) = turns.floorEntry(ms)?.value == true
-        fun label(part: Caption, self: Boolean) = when {
-            self -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
-                uncertain = false, overlap = false)
-            guests != null -> {
-                val id = guests.speaker(part.startMs, part.endMs)
-                val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
-                part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,
-                    uncertain = id == null && contact == null, overlap = false)
+        fun label(part: Caption, self: Boolean): Caption {
+            val id = guests?.label(part, self)
+            return when {
+                id == SELF || (guests == null && self) -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
+                    uncertain = false, overlap = false)
+                guests != null -> {
+                    val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
+                    part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,
+                        uncertain = id == null && contact == null, overlap = false)
+                }
+                part.uncertain || part.overlap || part.speakerId == null || (selfContact != null && part.contactId == selfContact) ->
+                    part.copy(speakerId = null, contactId = null, uncertain = true)
+                else -> part
             }
-            part.uncertain || part.overlap || part.speakerId == null || (selfContact != null && part.contactId == selfContact) ->
-                part.copy(speakerId = null, contactId = null, uncertain = true)
-            else -> part
         }
         val words = c.roleWords
         if (words.isEmpty()) return listOf(label(c, owner((c.startMs + c.endMs) / 2)))
