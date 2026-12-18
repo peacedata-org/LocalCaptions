@@ -137,6 +137,7 @@ data class AppPreferences(
     val asrModel: String = "gigaam-v4",
     /** Android device IDs are transient; this policy survives reconnects and distinguishes Auto. */
     val preferBuiltInInput: Boolean = true,
+    val g2Enabled: Boolean = false,
     val saveSummaries: Boolean = true,
     val textRetention: Retention = Retention.WEEK,
     val voiceRetention: Retention = Retention.WEEK,

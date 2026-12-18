@@ -7,13 +7,17 @@ import android.content.pm.ServiceInfo
 class CaptionService : Service() {
     companion object {
         private const val CHANNEL = "captions"
-        var stopListening: (() -> Unit)? = null
     }
+    private var session: CaptionRuntime.G2Session? = null
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop" || stopListening == null) {
-            stopListening?.invoke()
-            stopSelf()
+        if (intent?.action == "stop") {
+            val active = session
+            session = null
+            if (active == null) stopSelf(startId) else active.finish(disable = true) {
+                captions.release()
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -24,10 +28,15 @@ class CaptionService : Service() {
             .setContentTitle("Пара слов слушает").setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Остановить", stop).build()).build()
         startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        return START_NOT_STICKY
+        if (session == null) {
+            val runtime = captions.acquire { CaptionRuntime(application) }
+            session = runtime.G2Session().also { it.start(intent == null) { stopSelf(startId) } }
+        }
+        return START_STICKY
     }
     override fun onDestroy() {
-        stopListening?.invoke()
+        session?.finish(disable = false) { captions.release() }
+        session = null
         super.onDestroy()
     }
 }
