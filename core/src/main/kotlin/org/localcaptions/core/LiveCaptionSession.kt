@@ -324,6 +324,10 @@ open class LiveCaptionSession(
         val cards = store.visibleCaptions(contacts)
         val roles = g2Owner ?: return cards
         val self = contacts.firstOrNull { it.isSelf }?.id
-        return cards.flatMap { roles.split(it, self) }
+        return cards.flatMap { roles.split(it, self) }.map { card ->
+            val manual = card.speakerId?.let(store::binding)?.takeIf { it.source == BindingSource.MANUAL }
+            if (manual != null && contacts.any { it.id == manual.contactId && !it.isSelf })
+                card.copy(contactId = manual.contactId) else card
+        }
     }
 }

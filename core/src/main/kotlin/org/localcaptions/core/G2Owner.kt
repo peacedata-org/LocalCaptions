@@ -1,8 +1,23 @@
 package org.localcaptions.core
 
 /** Session-local 50 ms hints, consumed in 250 ms hops with 500 ms lookahead. */
-class G2Owner {
+class G2Owner(session: String? = null) {
+    private val guests = session?.let { G2Guests(it) }
+
+    fun speech(endSample: Long, fraction: Float, pcm: FloatArray, extract: (FloatArray) -> FloatArray?) {
+        val end = endSample / 16
+        val self = synchronized(this) {
+            val batch = frames.subMap(end - 500, end).values
+            if (batch.size == 10 && end - 500 > lastGap && end - 500 > lastUnknown)
+                batch.count { it.first } / 10f else null
+        }
+        vad(endSample, fraction)
+        if (self != null) guests?.accept(end, pcm, fraction, self, extract)
+    }
+
     companion object { const val SELF = "g2:self" }
+    private var lastGap = -1L
+    private var lastUnknown = -1L
     private val frames = sortedMapOf<Long, Pair<Boolean, Boolean>>()
     private val turns = java.util.TreeMap<Long, Boolean>()
     private var next = 0L
@@ -12,6 +27,8 @@ class G2Owner {
 
     @Synchronized fun add(frame: ExternalFrame) {
         val at = frame.startSample / 16
+        if (frame.gapBefore) lastGap = at
+        if (frame.role == null) lastUnknown = at
         if (frame.gapBefore || turns.isEmpty()) {
             frames.clear()
             next = at
@@ -52,6 +69,12 @@ class G2Owner {
         fun label(part: Caption, self: Boolean) = when {
             self -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
                 uncertain = false, overlap = false)
+            guests != null -> {
+                val id = guests.speaker(part.startMs, part.endMs)
+                val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
+                part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,
+                    uncertain = id == null && contact == null, overlap = false)
+            }
             part.uncertain || part.overlap || part.speakerId == null || (selfContact != null && part.contactId == selfContact) ->
                 part.copy(speakerId = null, contactId = null, uncertain = true)
             else -> part

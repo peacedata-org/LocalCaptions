@@ -146,7 +146,10 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     fun clear() = publish(CaptionSnapshot(emptyList()))
     override fun close() {
         clear()
-        synchronized(lock) { client?.close(1000, "stopped"); client = null }
+        // onClose enters lock while Java-WebSocket holds its connection monitor.
+        // Never take those locks in reverse order when both endpoints close.
+        val closing = synchronized(lock) { client.also { client = null } }
+        closing?.close(1000, "stopped")
         audio.close()
         scope.cancel()
         server.stop(1_000)

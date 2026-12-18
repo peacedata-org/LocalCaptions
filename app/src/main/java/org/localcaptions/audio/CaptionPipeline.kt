@@ -94,9 +94,9 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
-        g2Owner = if (vad != null) G2Owner() else null
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
+        g2Owner = if (vad != null) G2Owner(sessionId) else null
         registry = SpeakerIdRegistry(sessionId)
         voiceTraits = VoiceTraits()
         store.clear()
@@ -321,7 +321,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             vadOffset += chunk.pcm.size
             if (vadOffset == vadWindow.size) {
                 val fraction = measuredVad(vadWindow)
-                g2Owner?.vad(expectedSpeakerSample!!, fraction)
+                g2Owner?.speech(expectedSpeakerSample!!, fraction, vadWindow, ::measuredEmbedding)
                 report(expectedSpeakerSample!!, fraction)
                 vadOffset = 0
                 vadWindow.fill(0f)
