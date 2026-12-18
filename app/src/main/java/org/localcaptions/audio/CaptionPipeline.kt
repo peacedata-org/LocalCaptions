@@ -94,6 +94,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
+        g2Owner = if (vad != null) G2Owner() else null
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
@@ -202,6 +203,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
 
     /** Called by one external source, never alongside microphone capture. */
     fun acceptExternal(frame: ExternalFrame) {
+        g2Owner?.add(frame)
         val pcm = FloatArray(frame.pcm.size) { frame.pcm[it] / 32768f }
         accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore)
     }
@@ -318,7 +320,9 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             chunk.pcm.copyInto(vadWindow, vadOffset)
             vadOffset += chunk.pcm.size
             if (vadOffset == vadWindow.size) {
-                report(expectedSpeakerSample!!, measuredVad(vadWindow))
+                val fraction = measuredVad(vadWindow)
+                g2Owner?.vad(expectedSpeakerSample!!, fraction)
+                report(expectedSpeakerSample!!, fraction)
                 vadOffset = 0
                 vadWindow.fill(0f)
             }

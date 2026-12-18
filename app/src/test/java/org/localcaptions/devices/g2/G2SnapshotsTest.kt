@@ -23,7 +23,7 @@ class G2SnapshotsTest {
     @Test fun unknownAndOverlappingNeverExposeAName() {
         val row = UiCaption("c", "private:1:1", "Имя", "текст", overlap = true)
         val result = G2Snapshots().build(listOf(row), emptySet()).captions.single()
-        assertEquals("Речь", result.speakerName)
+        assertEquals("Собеседник", result.speakerName)
         assertEquals(ExternalSpeakerKind.UNKNOWN, result.speaker.kind)
         assertNull(result.speaker.icon)
     }

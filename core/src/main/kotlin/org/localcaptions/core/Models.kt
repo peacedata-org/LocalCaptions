@@ -122,6 +122,7 @@ data class Caption(
     val uncertain: Boolean = false,
     /** Sequential activity slots inside an unsplit interval; never identity or exclusion evidence. */
     val detectedSpeakerIds: List<String> = emptyList(),
+    val roleWords: List<WordTiming> = emptyList(),
 ) {
     init { require(startMs >= 0 && endMs >= startMs) }
     override fun toString() = "Caption(final=$isFinal, overlap=$overlap)"

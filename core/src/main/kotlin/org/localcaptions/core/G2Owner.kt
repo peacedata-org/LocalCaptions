@@ -1,0 +1,78 @@
+package org.localcaptions.core
+
+/** Session-local 50 ms hints, consumed in 250 ms hops with 500 ms lookahead. */
+class G2Owner {
+    companion object { const val SELF = "g2:self" }
+    private val frames = sortedMapOf<Long, Pair<Boolean, Boolean>>()
+    private val turns = java.util.TreeMap<Long, Boolean>()
+    private var next = 0L
+    private var state: Boolean? = null
+    private var pending = false
+    private var lastSpeech = -1000L
+
+    @Synchronized fun add(frame: ExternalFrame) {
+        val at = frame.startSample / 16
+        if (frame.gapBefore || turns.isEmpty()) {
+            frames.clear()
+            next = at
+            state = null
+            pending = false
+            turns[at] = false
+        }
+        frames[at] = (frame.role == SpeakerRole.SELF) to ((frame.direction ?: 0) > 0)
+    }
+
+    @Synchronized fun vad(endSample: Long, fraction: Float) {
+        val end = endSample / 16
+        if (fraction < .25f) frames.subMap(end - 500, end).clear()
+        while (next + 500 <= end) {
+            val window = frames.subMap(next - 500, next + 500).values
+            if (window.isNotEmpty()) {
+                val role = window.count { it.first } * 2 - window.size
+                val side = window.count { it.second } * 2 - window.size
+                val owner = .4 * role >= .06 * kotlin.math.abs(side)
+                if (state == null || (owner != state && pending)) {
+                    turns[(next - if (pending) 350 else 100).coerceAtLeast(0)] = owner
+                    state = owner
+                }
+                pending = owner != state
+                lastSpeech = next
+            } else if (next - lastSpeech > 500) {
+                turns[next] = false
+                state = null
+                pending = false
+            }
+            next += 250
+        }
+        frames.headMap(next - 500).clear()
+    }
+
+    @Synchronized fun split(c: Caption, selfContact: String?): List<Caption> {
+        fun owner(ms: Long) = turns.floorEntry(ms)?.value == true
+        fun label(part: Caption, self: Boolean) = when {
+            self -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
+                uncertain = false, overlap = false)
+            part.uncertain || part.overlap || part.speakerId == null || (selfContact != null && part.contactId == selfContact) ->
+                part.copy(speakerId = null, contactId = null, uncertain = true)
+            else -> part
+        }
+        val words = c.roleWords
+        if (words.isEmpty()) return listOf(label(c, owner((c.startMs + c.endMs) / 2)))
+        val parts = mutableListOf<Caption>()
+        var first = 0
+        var start = c.startMs
+        var self = owner((words.first().startMs + words.first().endMs) / 2)
+        for (i in 1..words.size) {
+            val word = words.getOrNull(i)
+            if (word != null && owner((word.startMs + word.endMs) / 2) == self) continue
+            val end = if (word == null) c.endMs else (words[i - 1].endMs + word.startMs) / 2
+            val part = if (first == 0 && word == null) c else c.copy(id = "${c.id}:role:$start", startMs = start, endMs = end,
+                text = words.subList(first, i).joinToString(" ") { it.text }, roleWords = emptyList())
+            parts.add(label(part, self))
+            first = i
+            start = end
+            self = !self
+        }
+        return parts
+    }
+}
