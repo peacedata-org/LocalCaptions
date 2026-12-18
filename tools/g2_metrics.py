@@ -189,6 +189,13 @@ def report(name, ref, hyp, own, fixed=False):
         "merged/IDs",
         merged,
         split,
+        "recall %",
+        [
+            round(100 * sum(r == k and match.get(h) == k for r, h in zip(ref, hyp)) / ref.count(k), 1)
+            if k in ref
+            else None
+            for k in range(3)
+        ],
         "owner R/P ref,role",
         owner([x == 0 for x in ref]),
         owner(own),

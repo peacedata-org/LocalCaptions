@@ -147,6 +147,7 @@ def gemini(folder, offline, own, utterances):
 
 
 def evaluate(wav, transcript, chunks):
+    print("Targets: attribution >=90% of speech; word accuracy >=85% (WER <=15%). Silver only.")
     offline, own, prior, direction = silver(wav)
     n = len(own)
     app = [None] * n
@@ -155,6 +156,8 @@ def evaluate(wav, transcript, chunks):
     for line in wav.with_suffix(".app").read_text().splitlines():
         start, end, speaker, *text = line.split()
         a, b = round(int(start) / 50), round(int(end) / 50)
+        if not 0 <= a <= b <= n:
+            raise ValueError("Caption outside recording")
         app[a:b] = [speaker] * (b - a)
         words.extend(normalize(" ".join(text)))
         cards += 1
@@ -176,18 +179,27 @@ def evaluate(wav, transcript, chunks):
     lengths = [(b - a) / 20 for a, b, _ in runs(ref)]
     print("Reference turns/median s", len(lengths), median(lengths), "app cards", cards)
     report("LITE", ref, app, own)
-    # Host ablations: keep the original caption support. Never route these hints to contacts.
+    voiced = [x is not None for x in offline]
+    print(
+        "Reference speech share %, owner then other IDs:",
+        [round(100 * ref.count(k) / sum(voiced), 1) for k in range(3)],
+    )
+
+    def merged_speech(labels):
+        return [k if v else None for k, v in zip(bridge(labels, 10), voiced)]
+
+    report("LITE merge500+VAD", ref, merged_speech(app), own)
+    # Host ablations. Never route these hints to contacts.
     role = [None if h is None else 0 if p else h for h, p in zip(app, prior)]
     side = [None if h is None else 0 if p else d for h, p, d in zip(app, prior, direction)]
     report("Role", ref, role, own, True)
     report("Role+side", ref, side, own, True)
-    voiced = [x is not None for x in offline]
     for acoustic in (False, True):
         for hold in (1, 2, 3, 4):
             hyp = prototype(wav, app, own, direction, voiced, hold, acoustic)
             tag = f"CAM={acoustic} hold={hold * 250}ms"
             report(tag, ref, hyp, own, True)
-            merged = [k if v else None for k, v in zip(bridge(hyp, 10), voiced)]
+            merged = merged_speech(hyp)
             report(tag + " merge500+VAD", ref, merged, own, True)
             if acoustic and hold == 2:
                 if chunks:
