@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 
 from g2_metrics import bridge, mapping, role_scores, runs
-from g2_real_eval import align, turn_score
+from g2_real_eval import align, guest_boundaries, turn_score
 
 
 class G2EvaluationTest(unittest.TestCase):
@@ -19,6 +19,14 @@ class G2EvaluationTest(unittest.TestCase):
         self.assertEqual(scores["strict"], 25)
         self.assertEqual(scores["overall"], 50)
         self.assertEqual(scores["mixed"], 1)
+
+    def test_boundary_drift_is_not_word_loss(self):
+        rows = [dict(a=i, b=i+1, speaker=k, text=w)
+                for i, (k, w) in enumerate([(0, 'да'), (1, 'нет'), (3, 'там'), (2, 'тут')])]
+        self.assertEqual(guest_boundaries(rows, [(1, 'да'), (1.5, 'нет')]), (1, 2, 0))
+        self.assertEqual(guest_boundaries(rows, [(1.5, 'нет')]), (1, 1, 1))
+        rows[0]['b'] = .5
+        self.assertEqual(guest_boundaries(rows, []), (0, 0, 0))
 
     def test_fragmentation_not_credited_as_identity(self):
         ref = [0, 0, 0, 1, 1, 2, 2]
