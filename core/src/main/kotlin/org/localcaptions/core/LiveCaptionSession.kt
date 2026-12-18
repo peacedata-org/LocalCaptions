@@ -6,7 +6,7 @@ open class LiveCaptionSession(
     private val liteTrace: ((MatchDecision) -> Unit)? = null,
     private val vetoTrace: ((MatchDecision) -> Unit)? = null,
     private val slotTrace: (String, Long?, String?, String?) -> Unit = { _, _, _, _ -> },
-    private val scoring: CaptionScoring = CaptionScoring.production,
+    naming: NameTracking = NameTracking(),
 ) {
     protected var registry = SpeakerIdRegistry("")
     val store = SessionCaptionStore()
@@ -31,58 +31,88 @@ open class LiveCaptionSession(
     @Volatile protected var latestMs = 0L
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
-    private val captionVoices = CaptionVoices(scoring)
-    private val promotion = SlotPromotion()
-    protected fun clearLiteAudio() { liteWindow.clear(); captionVoices.clear(); promotion.clear() }
+    private val captionVoices = CaptionVoices()
+    private val voiceTrack = VoiceTrack(naming)
+    private var tracking = false
+    protected fun clearLiteAudio() {
+        liteWindow.clear(); captionVoices.clear()
+        voiceTrack.clear()
+        synchronized(lock) { tracking = false }
+    }
 
-    /** ASR and the speaker worker may finish in either order. Keep the unassigned card until PCM is ready. */
+    /** Settle every final, at the end of audio. */
     protected fun finishLite(extract: (FloatArray) -> FloatArray?) {
-        val ready = synchronized(lock) { results.values.filter { it.isFinal && it.endMs <= captionVoices.endMs } }
-        for (r in ready) {
-            val model = "campplus"
-            val version = "zh-en-16k-advanced-2023"
-            val matcher = ContactMatcher(MatchThresholds(ordinarySimilarity = scoring.matchFloor, minimumSpeechMs = 700))
-            val observations = mutableMapOf<Long, LiteWindow.Decision.Evidence>()
-            val identify = { v: FloatArray ->
-                matcher.identify(v, model, version, contacts, profiles, r.endMs - r.startMs, r.endMs,
-                    automaticRecognition = preferences.automaticRecognition)?.let { m ->
-                    if (scoring.top == 0) m else m.copy(acceptanceScore = scoring.score(v, m, profiles))
-                }
-            }
-            val candidates = mutableMapOf<Long, String>()
-            val cards = captionVoices.attribute(r, extract, identify, { start, id -> candidates[start] = id }) { evidence ->
-                val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
-                    val sample = VoiceProfile(contactId = "lite", modelId = model, modelVersion = version,
-                        embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))
-                    checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
-                }
-                if (id != null) observations[evidence.span.startMs] = evidence
-                if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, model, version)
-                id ?: evidence.verifiedContact?.let { registry.resolve("named:$it") }
-            }
-            synchronized(lock) {
-                if (results[r.segmentId] === r) {
-                    results.remove(r.segmentId)
-                    if (cards != null) synchronized(store) {
-                        replaceCards(r, cards)
-                        for (card in cards) {
-                            val observation = observations[card.startMs] ?: continue
-                            if (preferences.automaticRecognition)
-                                promotion.observe(card, observation.vector, candidates[card.startMs], store, identify)
-                        }
-                    }
-                }
-            }
-            if (cards != null) onChanged()
+        voiceTrack.flush()
+        settle(Long.MAX_VALUE, extract)
+    }
+
+    private fun track(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?) {
+        captionVoices.append(chunk)
+        val known = if (!preferences.automaticRecognition) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
+            profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == MODEL && it.modelVersion == VERSION }
+                .groupBy({ it.contactId }, { it.embedding })
         }
+        synchronized(lock) { tracking = true }
+        val people = known.keys.sorted()
+        val changed = voiceTrack.accept(chunk, people) { pcm ->
+            extract(pcm)?.let { v -> FloatArray(people.size) { i -> known.getValue(people[i]).maxOf { cosine(it, v) }.toFloat() } }
+        }
+        if (changed) showNames()
+        settle(chunk.endMs - VoiceTrack.SETTLE_MS, extract)
+    }
+
+    private class Group(val words: IntRange, val start: Long, val end: Long, val name: String?)
+
+    /** Names come only from the voice track, one word at a time; uncertain words stay unnamed. */
+    private fun groups(r: AsrResult): List<Group> {
+        val words = if (r.validWordTimes()) r.words else listOf(WordTiming(r.text, r.startMs, r.endMs))
+        val names = words.map { voiceTrack.name(it.startMs, it.endMs) }
+        val cuts = listOf(0) + (1 until words.size).filter { names[it] != names[it - 1] } + words.size
+        return cuts.zipWithNext { i, j ->
+            Group(i until j, if (i == 0) r.startMs else words[i].startMs, if (j == words.size) r.endMs else words[j - 1].endMs, names[i])
+        }
+    }
+
+    private fun card(r: AsrResult, g: Group) = Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
+        g.name?.let { registry.resolve("named:$it") }, g.name, isFinal = r.isFinal, uncertain = g.name == null)
+
+    private fun text(r: AsrResult, g: Group) = if (g.words.last + 1 >= r.words.size && g.words.first == 0) r.text
+        else r.words.slice(g.words).joinToString(" ") { it.text }
+
+    private fun showNames() {
+        synchronized(lock) { for (r in results.values) replaceCards(r, groups(r).map { card(r, it) }) }
+        onChanged()
+    }
+
+    /** Give finals their last names. Only speech that fits no contact is worth an anonymous voice. */
+    private fun settle(until: Long, extract: (FloatArray) -> FloatArray?) {
+        val ready = synchronized(lock) { results.values.filter { it.isFinal && it.endMs <= minOf(until, captionVoices.endMs) } }
+        for (r in ready) {
+            val cards = groups(r).flatMap { g ->
+                val shown = card(r, g)
+                if (g.name != null || voiceTrack.leaning(g.start, g.end) != null) return@flatMap listOf(shown)
+                val part = r.copy(segmentId = shown.id, startMs = g.start, endMs = g.end, text = shown.text,
+                    words = if (r.validWordTimes()) r.words.slice(g.words) else emptyList())
+                captionVoices.attribute(part, extract, ::anonymous)?.mapIndexed { i, c -> if (i == 0) c.copy(id = shown.id) else c }
+                    ?: listOf(shown)
+            }
+            synchronized(lock) { if (results[r.segmentId] === r) { results.remove(r.segmentId); replaceCards(r, cards) } }
+        }
+        if (ready.isNotEmpty()) onChanged()
+    }
+
+    private fun anonymous(evidence: LiteWindow.Decision.Evidence): String? {
+        val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
+            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = MODEL,
+                modelVersion = VERSION, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
+        }
+        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, MODEL, VERSION)
+        return id
     }
 
     protected fun advanceLite(chunk: AudioChunk, modelId: String?, modelVersion: String?,
         vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray?) {
-        if (modelId == "campplus" && modelVersion == "zh-en-16k-advanced-2023" && preferences.asrModel == "gigaam-v4") {
-            captionVoices.append(chunk)
-            return finishLite(extract)
-        }
+        if (modelId == MODEL && modelVersion == VERSION && preferences.asrModel == "gigaam-v4") return track(chunk, extract)
         if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
             liteMemory.id?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
             liteMemory.deactivate()
@@ -273,7 +303,7 @@ open class LiveCaptionSession(
             while (results.size > 120) results.remove(results.keys.first())
             results.entries.removeAll { latestMs - it.value.endMs > 60_000 }
         }
-        realign()
+        if (synchronized(lock) { tracking }) showNames() else realign()
     }
     protected fun realign() {
         synchronized(lock) {
@@ -329,5 +359,10 @@ open class LiveCaptionSession(
             if (manual != null && contacts.any { it.id == manual.contactId && !it.isSelf })
                 card.copy(contactId = manual.contactId) else card
         }
+    }
+
+    private companion object {
+        const val MODEL = "campplus"
+        const val VERSION = "zh-en-16k-advanced-2023"
     }
 }

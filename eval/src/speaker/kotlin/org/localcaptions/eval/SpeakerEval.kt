@@ -44,7 +44,7 @@ fun main(args: Array<String>) {
     val dataset = args[1]
     val grid = dataset == "bench" && args.getOrNull(2) == "grid"
     if (model.endsWith(".onnx")) require(grid)
-    require(dataset in setOf("tuning", "held-out", "enroll", "live", "bench", "sweep"))
+    require(dataset in setOf("tuning", "held-out", "enroll", "live", "bench"))
     val thresholds = args.drop(if (grid) 3 else 2).map(String::toDouble)
     require(thresholds.isEmpty() || thresholds.size == 8)
     val extractor = if (model == "campplus" || model.endsWith(".onnx")) SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()
@@ -88,7 +88,7 @@ fun main(args: Array<String>) {
         return FloatArray(v.size) { (v[it] / norm).toFloat() }
     }
     try {
-        if (dataset in setOf("live", "bench", "sweep")) {
+        if (dataset in setOf("live", "bench")) {
             val trim: (FloatArray) -> FloatArray = { pcm ->
                 vad.reset()
                 for (offset in pcm.indices step 512) vad.acceptWaveform(pcm.copyOfRange(offset, minOf(pcm.size, offset + 512)).copyOf(512))
@@ -99,8 +99,7 @@ fun main(args: Array<String>) {
                 vad.reset(); speech.toFloatArray()
             }
             if (dataset == "live") evaluateLive(File(data, "enrollment"), ::embedding, ::fraction, trim)
-            else voiceBench(File(data, dataset), File(models, "gigaam-v4"), ::embedding, ::fraction, trim,
-                model.takeIf { grid })
+            else voiceBench(File(data, dataset), File(models, "gigaam-v4"), ::embedding, ::fraction, trim, grid)
             return
         }
         if (dataset == "enroll") { evaluateEnrollment(File(data, "enrollment"), ::embedding); return }

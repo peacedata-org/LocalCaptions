@@ -55,32 +55,6 @@ def archive(row):
     return speaker, items
 
 
-def prepare_cohort(directory):
-    path = DATA.parent / 'fleurs.tar.gz'
-    url = ('https://huggingface.co/datasets/google/fleurs/resolve/'
-           '70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/ru_ru/audio/dev.tar.gz')
-    pinned(path, url, '4dc533cd0f312f749bd6d0fe968f3183288d938e07ed97dc141d9f10570457f9')
-    directory.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(path) as tar:
-        count = 0
-        for m in tar:
-            if not m.name.endswith('.wav'):
-                continue
-            data = tar.extractfile(m).read()
-            start = data.index(b'data') + 8
-            # Four seconds of mono IEEE float32 at 16 kHz, centered on a sample boundary.
-            half = 2 * 16000 * 4
-            if len(data) - start < 2 * half:
-                continue
-            middle = start + (len(data) - start) // 8 * 4
-            clip = pcm16(data[:start] + data[middle-half:middle+half])
-            (directory / f'{count:03}.wav').write_bytes(clip)
-            count += 1
-            if count == 288:
-                return
-    raise ValueError('Not enough FLEURS clips')
-
-
 def roster(split, i):
     rng = random.Random(SEED + split * 100 + i)
     contacts = sorted(f'v{n}' for n in range(split, 16, 2))
@@ -94,7 +68,7 @@ def roster(split, i):
     return rng, known, speakers
 
 
-def prepare(quick, selected=None, bench=BENCH, sweep=False):
+def prepare(quick, selected=None, bench=BENCH):
     assert sys.byteorder == 'little', 'PCM16 fixtures require little-endian host'
     enroll = bench / 'enroll'
     enroll.mkdir(parents=True, exist_ok=True)
@@ -109,9 +83,6 @@ def prepare(quick, selected=None, bench=BENCH, sweep=False):
     needed = {s for split in range(2) if not selected or selected == splits[split]
               for i in indices[split] for s in roster(split, i)[2]}
     rows = [r.split('\t') for r in Path(__file__).with_name('voxforge.tsv').read_text().splitlines()]
-    if sweep:
-        assert selected == 'tuning'
-        prepare_cohort(bench / 'cohort')
     rows = [r for r in rows if r[0] in needed]
     with concurrent.futures.ThreadPoolExecutor(6) as workers:
         for speaker, items in workers.map(archive, rows):
