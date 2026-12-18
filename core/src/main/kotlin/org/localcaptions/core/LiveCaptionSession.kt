@@ -46,18 +46,22 @@ open class LiveCaptionSession(
         settle(Long.MAX_VALUE, extract)
     }
 
+    /** Shared CAM++ readings. FULL keeps Nemotron segmentation; only LITE rebuilds word groups. */
+    protected fun advanceNames(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?): Boolean {
+        val known = if (!preferences.automaticRecognition || profiles.isEmpty()) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
+            profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == MODEL && it.modelVersion == VERSION }
+                .groupBy { it.contactId }
+        }
+        val people = known.keys.sorted()
+        return voiceTrack.accept(chunk, people) { pcm ->
+            extract(pcm)?.let { v -> FloatArray(people.size) { i -> known.getValue(people[i]).maxOf { cosine(it.embedding, v) }.toFloat() } }
+        }
+    }
+
     private fun track(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?) {
         captionVoices.append(chunk)
-        val known = if (!preferences.automaticRecognition) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
-            profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == MODEL && it.modelVersion == VERSION }
-                .groupBy({ it.contactId }, { it.embedding })
-        }
         synchronized(lock) { tracking = true }
-        val people = known.keys.sorted()
-        val changed = voiceTrack.accept(chunk, people) { pcm ->
-            extract(pcm)?.let { v -> FloatArray(people.size) { i -> known.getValue(people[i]).maxOf { cosine(it, v) }.toFloat() } }
-        }
-        if (changed) showNames()
+        if (advanceNames(chunk, extract)) showNames()
         settle(chunk.endMs - VoiceTrack.SETTLE_MS, extract)
     }
 
@@ -284,12 +288,25 @@ open class LiveCaptionSession(
         val id = caption.speakerId ?: return caption
         val binding = store.binding(id)
         if (binding?.source == BindingSource.MANUAL) return caption
-        val contact = caption.contactId ?: binding?.contactId ?: return caption
+        val contact = caption.contactId ?: binding?.contactId
+        val tracked = if (!tracking && preferences.automaticRecognition && !caption.uncertain && !caption.overlap)
+            voiceTrack.fullName(caption.startMs, caption.endMs) else null
+        if (contact == null && tracked == null) return caption
         val relevant = activities.filter { it.endMs > caption.startMs && it.startMs < caption.endMs }
         val clean = relevant.filter { it.sessionSpeakerId == id && !it.overlap && (it.score ?: 0f) >= .8f }
             .map { SpeechSpan(it.startMs, it.endMs) }
-        val competing = relevant.any { it.sessionSpeakerId != id || it.overlap || (it.score ?: 0f) < .8f }
-        val confidentCoverage = !competing && coveredBy(clean, caption.startMs, caption.endMs)
+        val single = relevant.none { it.sessionSpeakerId != id || it.overlap }
+        // A track may name this interval, never bind the entire slot or suppress a new voice.
+        if (tracked != null && single && clean.sumOf {
+                minOf(it.endMs, caption.endMs) - maxOf(it.startMs, caption.startMs)
+            } * 2 > caption.endMs - caption.startMs) {
+            if ((contact != null && contact != tracked) || binding?.contactId?.let { it != tracked } == true)
+                return caption.copy(contactId = null, uncertain = true)
+            if (contacts.any { it.id == tracked && it.type == ContactType.NORMAL && !(it.isSelf && g2Owner != null) })
+                return caption.copy(contactId = tracked)
+        }
+        if (contact == null) return caption
+        val confidentCoverage = single && clean.size == relevant.size && coveredBy(clean, caption.startMs, caption.endMs)
         val freshIdentity = fullAutoEvidence[id].orEmpty().any { evidence ->
             evidence.contactId == contact && evidence.span.startMs <= caption.endMs &&
                 evidence.span.endMs <= caption.endMs + 3000 && caption.endMs <= evidence.validUntilMs &&

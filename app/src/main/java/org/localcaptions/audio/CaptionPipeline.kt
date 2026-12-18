@@ -365,6 +365,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                 val confirmed = raw.mapNotNull { a -> registry.known(a.sessionSpeakerId)?.let { a.copy(sessionSpeakerId = it) } }
                 currentFullSpeakers.addAll(confirmed.map { it.sessionSpeakerId })
                 identifyFull(confirmed, chunk.endMs)
+                advanceNames(chunk, ::measuredEmbedding)
                 realign()
             }
         }
