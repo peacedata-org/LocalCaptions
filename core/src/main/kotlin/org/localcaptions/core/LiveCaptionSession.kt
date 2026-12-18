@@ -47,10 +47,10 @@ open class LiveCaptionSession(
         settle(Long.MAX_VALUE, extract)
     }
 
-    private fun track(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?) {
+    private fun track(chunk: AudioChunk, modelId: String, modelVersion: String, extract: (FloatArray) -> FloatArray?) {
         captionVoices.append(chunk)
         val known = if (!preferences.automaticRecognition) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
-            profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == MODEL && it.modelVersion == VERSION }
+            profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == modelId && it.modelVersion == modelVersion }
                 .groupBy({ it.contactId }, { it.embedding })
         }
         synchronized(lock) { tracking = true }
@@ -122,7 +122,10 @@ open class LiveCaptionSession(
 
     protected fun advanceLite(chunk: AudioChunk, modelId: String?, modelVersion: String?,
         vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray?) {
-        if (modelId == MODEL && modelVersion == VERSION && preferences.asrModel == "gigaam-v4") return track(chunk, extract)
+        val supported = (modelId == MODEL && modelVersion == VERSION) ||
+            (modelId == REDIMNET_MODEL && modelVersion == REDIMNET_VERSION)
+        if (modelId != null && modelVersion != null && supported && preferences.asrModel == "gigaam-v4")
+            return track(chunk, modelId, modelVersion, extract)
         if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
             liteMemory.id?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
             liteMemory.deactivate()
@@ -380,5 +383,7 @@ open class LiveCaptionSession(
     private companion object {
         const val MODEL = "campplus"
         const val VERSION = "zh-en-16k-advanced-2023"
+        const val REDIMNET_MODEL = "redimnet2-b3"
+        const val REDIMNET_VERSION = "vox2-lm-16k-onnx"
     }
 }
