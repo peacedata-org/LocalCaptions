@@ -84,21 +84,31 @@ open class LiveCaptionSession(
         onChanged()
     }
 
-    /** Give finals their last names. Only speech that fits no contact is worth an anonymous voice. */
+    /** Give finals their last names. Unnamed speech gets an anonymous voice; if it may be a contact's, an
+     * uncertain one, so that the reader can still say whose it was. */
     private fun settle(until: Long, extract: (FloatArray) -> FloatArray?) {
         val ready = synchronized(lock) { results.values.filter { it.isFinal && it.endMs <= minOf(until, captionVoices.endMs) } }
         for (r in ready) {
             val cards = groups(r).flatMap { g ->
                 val shown = card(r, g)
-                if (g.name != null || voiceTrack.leaning(g.start, g.end) != null) return@flatMap listOf(shown)
+                if (g.name != null) { remember(shown, extract); return@flatMap listOf(shown) }
+                val unsure = voiceTrack.leaning(g.start, g.end) != null
                 val part = r.copy(segmentId = shown.id, startMs = g.start, endMs = g.end, text = shown.text,
                     words = if (r.validWordTimes()) r.words.slice(g.words) else emptyList())
-                captionVoices.attribute(part, extract, ::anonymous)?.mapIndexed { i, c -> if (i == 0) c.copy(id = shown.id) else c }
+                captionVoices.attribute(part, extract, ::anonymous)?.mapIndexed { i, c -> c.copy(id = if (i == 0) shown.id else c.id, uncertain = unsure) }
                     ?: listOf(shown)
             }
             synchronized(lock) { if (results[r.segmentId] === r) { results.remove(r.segmentId); replaceCards(r, cards) } }
         }
         if (ready.isNotEmpty()) onChanged()
+    }
+
+    /** The longest named stretch up to 5 s; the voice model runs only when it beats the sample held. */
+    private fun remember(c: Caption, extract: (FloatArray) -> FloatArray?) {
+        val id = c.speakerId ?: return
+        val ms = minOf(c.endMs - c.startMs, 5000)
+        if (!preferences.saveSummaries || ms < 1500 || !historySamples.improves(id, ms)) return
+        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, MODEL, VERSION) }
     }
 
     private fun anonymous(evidence: LiteWindow.Decision.Evidence): String? {

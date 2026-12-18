@@ -19,7 +19,7 @@ class CaptionAligner(private val minimumCoverage: Float = .75f) {
     fun align(result: AsrResult, activities: List<SpeakerActivity>): List<Caption> {
         if (result.text.isBlank()) return emptyList()
         val whole = assign(result.startMs, result.endMs, activities)
-        val conflict = whole.detectedSpeakerIds.size > 1
+        val conflict = whole.overlap || whole.detectedSpeakerIds.size > 1
         // A pause can also precede an unidentified voice. Do not extend one known ID
         // across that pause merely because it covers half of the entire ASR segment.
         val pause = whole.speaker != null && result.words.zipWithNext().any { (a, b) -> b.startMs - a.endMs >= 800 }
@@ -52,7 +52,8 @@ class CaptionAligner(private val minimumCoverage: Float = .75f) {
                 runs.map { Group(assign(it.first().startMs, it.last().endMs, activities), it) }
             }
             val speakers = parts.map { it.assignment.speaker }.distinct()
-            if (if (conflict) speakers.filterNotNull().size < 2 else speakers.size < 2 || speakers.none { it != null })
+            // Overlap hides the speaker of the words it touches, not of the whole line.
+            if (if (whole.overlap) speakers.all { it == null } else if (conflict) speakers.filterNotNull().size < 2 else speakers.size < 2 || speakers.none { it != null })
                 return align(result.copy(emissionWordTimings = false), activities)
             val boundaries = listOf(result.startMs) + parts.zipWithNext().map { (a, b) ->
                 (a.words.last().endMs + b.words.first().startMs) / 2

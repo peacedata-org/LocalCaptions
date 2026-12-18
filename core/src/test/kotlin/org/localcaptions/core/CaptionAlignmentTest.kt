@@ -86,6 +86,15 @@ class CaptionAlignmentTest {
         assertEquals(1, aligner.align(timed.copy(isFinal = false), activities).size)
         assertEquals(1, aligner.align(timed, listOf(a("one", 0, 1000))).size)
     }
+    @Test fun overlapHidesOnlyTheWordsItTouches() {
+        val words = listOf(WordTiming("Как", 0, 300), WordTiming("дела", 400, 600), WordTiming("хорошо", 700, 1000))
+        val timed = result.copy(words = words, emissionWordTimings = true)
+        val captions = aligner.align(timed, listOf(a("one", 0, 1000), a("two", 700, 1000)))
+        assertEquals(result.text, captions.joinToString(" ") { it.text })
+        assertEquals(listOf("one", null), captions.map { it.speakerId })
+        assertEquals(listOf(false, true), captions.map { it.overlap })
+        assertEquals(1, aligner.align(timed, listOf(a("one", 0, 1000), a("two", 0, 1000))).size)
+    }
     @Test fun emissionPauseDoesNotCarryKnownColorIntoUnidentifiedSpeech() {
         val timed = AsrResult("long", 0, 3000, "Да. Нет.",
             listOf(WordTiming("Да.", 0, 900), WordTiming("Нет.", 2000, 3000)),
