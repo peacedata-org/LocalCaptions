@@ -6,12 +6,13 @@ class G2Owner(session: String? = null) {
 
     fun speech(endSample: Long, fraction: Float, pcm: FloatArray, extract: (FloatArray) -> FloatArray?) {
         val end = endSample / 16
-        val clean = synchronized(this) {
+        val self = synchronized(this) {
             val batch = frames.subMap(end - 500, end).values
-            fraction >= .5f && batch.size == 10 && batch.none { it.first } && end - 500 > lastGap && end - 500 > lastUnknown
+            if (batch.size == 10 && end - 500 > lastGap && end - 500 > lastUnknown)
+                batch.count { it.first } / 10f else null
         }
         vad(endSample, fraction)
-        if (clean) guests?.accept(end, pcm, extract)
+        if (self != null) guests?.accept(end, pcm, fraction, self, extract)
     }
 
     companion object { const val SELF = "g2:self" }
@@ -69,7 +70,7 @@ class G2Owner(session: String? = null) {
             self -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
                 uncertain = false, overlap = false)
             guests != null -> {
-                val id = guests.speaker((part.startMs + part.endMs) / 2)
+                val id = guests.speaker(part.startMs, part.endMs)
                 val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
                 part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,
                     uncertain = id == null && contact == null, overlap = false)

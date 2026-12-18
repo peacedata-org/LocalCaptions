@@ -1,74 +1,127 @@
 package org.localcaptions.core
 
-/** Single speaker-worker writer; readers only see complete, immutable assignments. */
+/** Only guest-only windows train centroids. Boundary probes vote but never train. */
 internal class G2Guests(private val session: String) {
+    private class Window(val at: Long, val x: FloatArray, val weight: Int, val train: Boolean)
+    private class Vote(val at: Long, val id: Int, val weight: Double)
     private val audio = FloatArray(32000)
+    private val speech = FloatArray(4)
+    private val owner = FloatArray(4)
     private var filled = 0
     private var lastEnd = -1L
-    private val vectors = mutableListOf<FloatArray>()
-    private val times = mutableListOf<Long>()
-    @Volatile private var labels = java.util.TreeMap<Long, Int>()
+    private val windows = mutableListOf<Window>()
+    private val training = mutableListOf<Window>()
+    private var centers = emptyList<FloatArray>()
+    private var stableIds = IntArray(0)
+    @Volatile private var votes = emptyList<Vote>()
 
-    fun accept(end: Long, pcm: FloatArray, extract: (FloatArray) -> FloatArray?) {
+    fun accept(end: Long, pcm: FloatArray, vad: Float, self: Float, extract: (FloatArray) -> FloatArray?) {
         if (end != lastEnd + 500) filled = 0
         lastEnd = end
-        pcm.copyInto(audio, filled)
-        filled += pcm.size
-        if (filled < audio.size) return
-        audio.copyOf().let { window ->
-            audio.copyInto(audio, 0, 16000)
-            filled = 16000
-            val vector = extract(window) ?: return
-            vectors.add(normalizeEmbedding(vector))
+        audio.copyInto(audio, 0, 8000)
+        pcm.copyInto(audio, 24000)
+        speech.copyInto(speech, 0, 1); speech[3] = vad
+        owner.copyInto(owner, 0, 1); owner[3] = self
+        filled = minOf(filled + 1, 4)
+        if (filled < 2) return
+        fun average(data: FloatArray, n: Int) = (4 - n..3).sumOf { data[it].toDouble() } / n
+        val clean = (filled downTo 2).firstOrNull { average(owner, it) == 0.0 && average(speech, it) >= .4 }
+        val n = clean ?: filled
+        if (average(owner, n) > .5 || average(speech, n) < .1) return
+        val x = extract(audio.copyOfRange((4 - n) * 8000, audio.size)) ?: return
+        val window = Window(end - n * 250L, normalizeEmbedding(x), n, clean != null)
+        windows.add(window)
+        if (window.train) {
+            training.add(window)
+            if (training.size >= 40) cluster()
+        } else if (centers.isNotEmpty()) votes = votes + vote(window)
+    }
+
+    fun speaker(start: Long, end: Long): String? {
+        val snapshot = votes
+        if (snapshot.isEmpty()) return null
+        val scores = DoubleArray(3)
+        val index = snapshot.binarySearchBy(start - 501) { it.at }.let { if (it < 0) -it - 1 else it + 1 }
+        for (i in index until snapshot.size) {
+            val vote = snapshot[i]
+            if (vote.at >= end + 500) break
+            scores[vote.id] += vote.weight
         }
-        times.add(end - 1000)
-        if (vectors.size >= 6 && vectors.size % 3 == 0) cluster()
+        val best = if (scores.any { it > 0 }) scores.indices.maxBy { scores[it] } else {
+            val mid = (start + end) / 2
+            listOfNotNull(snapshot.getOrNull(index - 1), snapshot.getOrNull(index)).minBy { kotlin.math.abs(mid - it.at) }.id
+        }
+        return "$session:g2:${best + 1}"
     }
 
-    fun speaker(ms: Long): String? {
-        val snapshot = labels
-        val nearest = listOfNotNull(snapshot.floorEntry(ms), snapshot.ceilingEntry(ms)).minByOrNull { kotlin.math.abs(ms - it.key) }
-        return nearest?.takeIf { kotlin.math.abs(ms - it.key) <= 3000 }?.let { "$session:g2:${it.value + 1}" }
+    private fun vote(window: Window): Vote {
+        val similarities = DoubleArray(centers.size) { cosine(window.x, centers[it]) }
+        val best = similarities.indices.maxBy { similarities[it] }
+        val margin = similarities[best] - similarities.indices.filter { it != best }.maxOf { similarities[it] }
+        return Vote(window.at, stableIds[best], margin * window.weight)
     }
 
+    // Seed on the dominant direction of variation, not the most extreme outlier.
     private fun cluster() {
-        val mean = FloatArray(vectors.first().size)
-        for (x in vectors) for (j in x.indices) mean[j] += x[j]
-        if (mean.all { kotlin.math.abs(it) < 1e-8f }) return
-        val centers = mutableListOf(normalizeEmbedding(mean))
-        val assignment = IntArray(vectors.size)
-        var chosen: IntArray? = null
-        candidates@ for (k in 2..3) {
-            centers.add(vectors.minBy { x -> centers.maxOf { cosine(it, x) } })
-            for (iteration in 0 until 10) {
-                var changed = false
-                val sums = List(k) { FloatArray(mean.size) }
-                for ((i, x) in vectors.withIndex()) {
-                    val best = centers.indices.maxBy { cosine(centers[it], x) }
-                    if (assignment[i] != best) changed = true
-                    assignment[i] = best
-                    for (j in x.indices) sums[best][j] += x[j]
-                }
-                if (!changed && iteration > 0) break
-                for (i in centers.indices) {
-                    if (assignment.none { it == i }) break@candidates
-                    centers[i] = normalizeEmbedding(sums[i])
-                }
+        val size = training.first().x.size
+        val mean = FloatArray(size)
+        var total = 0
+        for (w in training) {
+            total += w.weight
+            for (j in mean.indices) mean[j] += w.weight * w.x[j]
+        }
+        for (j in mean.indices) mean[j] = mean[j] / total
+        var axis = FloatArray(size) { training.first().x[it] - mean[it] }
+        repeat(10) {
+            val next = FloatArray(size)
+            val offset = cosine(mean, axis)
+            for (w in training) {
+                val scale = ((cosine(w.x, axis) - offset) * w.weight).toFloat()
+                for (j in next.indices) next[j] += scale * (w.x[j] - mean[j])
             }
-            // Do not turn isolated outliers into guests. A third voice needs sustained support.
-            val minimum = if (k == 2) 2 else maxOf(3, vectors.size / 10)
-            if (centers.indices.any { c -> assignment.count { it == c } < minimum }) break
-            val separation = centers.indices.maxOf { i -> (0 until i).maxOfOrNull { cosine(centers[i], centers[it]) } ?: -1.0 }
-            if (separation > (if (k == 2) .78 else .55)) break
-            chosen = assignment.copyOf()
+            if (cosine(next, next) < 1e-14) return
+            axis = normalizeEmbedding(next)
         }
-        val best = chosen ?: return
+        val offset = cosine(mean, axis)
+        var groups = IntArray(training.size) { if (cosine(training[it].x, axis) > offset) 1 else 0 }
+        var chosen = emptyList<FloatArray>()
+        for (k in 2..3) {
+            var candidate = emptyList<FloatArray>()
+            for (iteration in 0 until 20) {
+                val sums = List(k) { FloatArray(size) }
+                for ((i, w) in training.withIndex()) {
+                    val sum = sums[groups[i]]
+                    for (j in sum.indices) sum[j] += w.weight * w.x[j]
+                }
+                if (sums.any { cosine(it, it) < 1e-14 }) break
+                candidate = sums.map(::normalizeEmbedding)
+                var changed = false
+                for ((i, w) in training.withIndex()) {
+                    val best = candidate.indices.maxBy { cosine(w.x, candidate[it]) }
+                    if (best != groups[i]) { groups[i] = best; changed = true }
+                }
+                if (!changed) break
+            }
+            if (candidate.isEmpty()) break
+            val separation = candidate.indices.maxOf { i -> (0 until i).maxOfOrNull { cosine(candidate[i], candidate[it]) } ?: -1.0 }
+            if (separation > (if (k == 2) .92 else .52)) break
+            if (candidate.indices.any { c -> groups.count { it == c } < (if (k == 2) 3 else training.size / 8) }) break
+            chosen = candidate
+            if (k == 2) {
+                val third = training.indices.filter { cosine(training[it].x, candidate[groups[it]]) < .35 }
+                if (third.size < training.size / 8) break
+                for (i in third) groups[i] = 2
+            }
+        }
+        if (chosen.isEmpty()) return
         val overlap = Array(3) { IntArray(3) }
-        for (i in times.indices) labels[times[i]]?.let { overlap[best[i]][it]++ }
-        val ids = match(overlap)
-        labels = java.util.TreeMap<Long, Int>().apply {
-            for (i in times.indices) put(times[i], ids[best[i]])
+        for ((i, old) in votes.withIndex()) if (windows[i].train) {
+            val group = chosen.indices.maxBy { cosine(windows[i].x, chosen[it]) }
+            overlap[group][old.id]++
         }
+        stableIds = match(overlap)
+        centers = chosen
+        votes = windows.map(::vote)
     }
 
     // Hungarian shortest augmenting paths, minimizing negative shared-window counts.

@@ -321,7 +321,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             vadOffset += chunk.pcm.size
             if (vadOffset == vadWindow.size) {
                 val fraction = measuredVad(vadWindow)
-                g2Owner?.speech(expectedSpeakerSample!!, fraction, vadWindow) { embedding?.extract(it) }
+                g2Owner?.speech(expectedSpeakerSample!!, fraction, vadWindow, ::measuredEmbedding)
                 report(expectedSpeakerSample!!, fraction)
                 vadOffset = 0
                 vadWindow.fill(0f)
