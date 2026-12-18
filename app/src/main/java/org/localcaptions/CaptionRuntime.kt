@@ -99,7 +99,7 @@ internal class CaptionRuntime(private val app: Application) {
                             if (device.generation != epoch) return@session
                             tracks = G2Snapshots()
                             output = device.sink(epoch)
-                            update { it.copy(listening = true, activeMode = pipeline.effectiveMode,
+                            update { it.copy(listening = true, loading = it.loading.settled(), activeMode = pipeline.effectiveMode,
                                 dictation = control.mode == G2Mode.DICTATION, status = "Звук с очков Even G2") }
                             val source: ExternalAudioSource = device
                             val frames = source.frames
@@ -113,7 +113,7 @@ internal class CaptionRuntime(private val app: Application) {
                         }
                     } }
                 }
-                update { it.copy(g2Enabled = true, status = "Ожидание подключения очков") }
+                update { it.copy(g2Enabled = true, loading = it.loading.settled(), status = "Ожидание подключения очков") }
                 device.start()
             }
         }
@@ -279,7 +279,7 @@ internal class CaptionRuntime(private val app: Application) {
         update { it.copy(contacts = c, profileCounts = p.groupingBy { it.contactId }.eachCount()) }
     }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
-    fun showError(message: String) = update { it.copy(error = message, loading = it.loading?.takeUnless { stage -> stage == LoadStage.STARTING }) }
+    fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
         g2FrameAgeMs = { session?.device?.frameAgeMs() },
