@@ -37,7 +37,23 @@ internal class G2Guests(private val session: String) {
         } else if (centers.isNotEmpty()) votes = votes + vote(window)
     }
 
-    fun speaker(start: Long, end: Long): String? {
+    // Accessed only under G2Owner.split's lock. Keep frozen decisions, not audio.
+    private class Display(val position: Int, var id: String?, var changes: Int = 0)
+    private val shown = mutableMapOf<String, Display>()
+
+    fun label(card: Caption, self: Boolean): String? {
+        val old = shown[card.id]
+        if (old != null && (old.changes >= 2 || shown.size - old.position > 48)) return old.id
+        val id = if (self) G2Owner.SELF else speaker(card.startMs, card.endMs, old?.id)
+        if (old == null) shown[card.id] = Display(shown.size, id)
+        else if (old.id != id) {
+            old.id = id
+            old.changes++
+        }
+        return id
+    }
+
+    fun speaker(start: Long, end: Long, current: String? = null): String? {
         val snapshot = votes
         if (snapshot.isEmpty()) return null
         val scores = DoubleArray(3)
@@ -51,7 +67,10 @@ internal class G2Guests(private val session: String) {
             val mid = (start + end) / 2
             listOfNotNull(snapshot.getOrNull(index - 1), snapshot.getOrNull(index)).minBy { kotlin.math.abs(mid - it.at) }.id
         }
-        return "$session:g2:${best + 1}"
+        val id = "$session:g2:${best + 1}"
+        // A nearest-window fallback can seed a label, never overturn one.
+        if (current != null && current != id && scores[best] <= .60 * scores.sum()) return current
+        return id
     }
 
     private fun vote(window: Window): Vote {
