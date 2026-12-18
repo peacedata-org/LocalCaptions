@@ -82,6 +82,9 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
             }
             val device = G2Bridge()
             bridge = device
+            device.onFailure = { viewModelScope.launch {
+                if (bridge === device) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
+            } }
             device.onConnection = { connected -> viewModelScope.launch {
                 if (bridge === device) update { it.copy(g2Connected = connected) }
             } }
@@ -99,8 +102,8 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                         output = device.sink(epoch)
                         update { it.copy(listening = true, activeMode = pipeline.effectiveMode,
                             dictation = control.mode == G2Mode.DICTATION, status = "Звук с очков Even G2") }
-                        val source: ExternalAudioSource = device
-                        val frames = source.frames
+                        val frames = device.frames
+                        if (device.generation != epoch) return@session
                         receiver = viewModelScope.launch(Dispatchers.Default) {
                             frames.collect { frame -> features.add(frame); pipeline.acceptExternal(frame) }
                         }
@@ -377,9 +380,19 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = contact?.isSelf == true)
         }
         val visible = if (bridge != null && state.value.dictation) captions.filter {
-            it.isSelf && !it.uncertain && !it.overlap && features.voiced(it.startMs, it.endMs)
+            it.isSelf && !it.uncertain && !it.overlap &&
+                it.speakerId?.let(pipeline.store::binding)?.source != BindingSource.MANUAL &&
+                features.voiced(it.startMs, it.endMs)
         } else captions
-        output?.publish(tracks.build(visible, state.value.mutedVoices) { features.direction(it.startMs, it.endMs) })
+        output?.let { sink ->
+            val muted = visible.mapNotNull { caption ->
+                val contact = byId[caption.contactId]
+                caption.speakerId?.takeIf { id ->
+                    if (contact != null) contact.type == ContactType.EXCLUDED else id in state.value.mutedVoices
+                }
+            }.toSet()
+            sink.publish(tracks.build(visible, muted) { features.direction(it.startMs, it.endMs) })
+        }
         update { it.copy(captions = visible, canUndoBinding = pipeline.store.canUndo) }
     }
     private fun recordSummaryCaptions() = synchronized(summaryBuffer) {

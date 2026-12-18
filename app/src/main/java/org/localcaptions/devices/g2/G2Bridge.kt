@@ -33,6 +33,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     @Volatile var generation = 0L
         private set
     @Volatile var onControl: (G2Control) -> Unit = {}
+    @Volatile var onFailure: () -> Unit = {}
     @Volatile var onConnection: (Boolean) -> Unit = {}
     private var client: WebSocket? = null
     private var snapshot = snapshotJson(CaptionSnapshot(emptyList()))
@@ -66,13 +67,12 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             onConnection(true)
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
-            val current = synchronized(lock) {
-                if (client !== conn) false else {
-                    client = null; sequence = null; streaming = false; pendingGap = false; discardAudio()
-                    true
-                }
+            synchronized(lock) {
+                if (client !== conn) return
+                client = null; sequence = null; streaming = false; pendingGap = false; discardAudio()
+                onControl(G2Control.Stop)
+                onConnection(false)
             }
-            if (current) synchronized(lock) { if (client == null) { onControl(G2Control.Stop); onConnection(false) } }
         }
         override fun onMessage(conn: WebSocket, message: String) {
             if (synchronized(lock) { client !== conn }) return
@@ -91,9 +91,6 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                     G2Control.Stop -> { discardAudio(); sequence = null; streaming = false; pendingGap = false }
                     G2Control.Gap -> { heads.clear(); sequence = null; pendingGap = true }
                 }
-            }
-            synchronized(lock) {
-                if (client !== conn) return
                 if (control != G2Control.Gap) clear()
                 onControl(control)
             }
@@ -116,7 +113,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 }
             }
         }
-        override fun onError(conn: WebSocket?, ex: Exception) { /* no audio or transcript in logs */ }
+        override fun onError(conn: WebSocket?, ex: Exception) { if (conn == null) onFailure() }
         override fun onStart() { connectionLostTimeout = 10; ready.countDown() }
     }
     val address: InetSocketAddress get() = server.address

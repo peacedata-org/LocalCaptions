@@ -31,7 +31,9 @@ class G2ProtocolTest {
         assertNull(parseAudio(frame().apply { put(2, 3) }))
         assertNull(parseAudio(frame().apply { limit(1619) }))
         assertEquals(G2Control.Start(G2Mode.DICTATION), parseControl("{\"type\":\"start\",\"mode\":\"dictation\"}"))
-        assertNull(parseControl("{\"type\":\"start\",\"mode\":\"bad\"}"))
+        assertNull(parseControl("""{"type":"start","mode":"bad"}"""))
+        assertEquals(G2Control.Head(800, "moving", -12),
+            parseControl("""{"type":"head","sample":800,"motion":"moving","roll":-12}"""))
     }
     @Test fun snapshotHasOnlyAllowedFieldsAndLimits() {
         val row = ExternalCaption("a".repeat(90), ExternalSpeaker("s1", ExternalSpeakerKind.VOICE, 21),
@@ -49,10 +51,11 @@ class G2ProtocolTest {
         val bridge = G2Bridge(0)
         val opened = CountDownLatch(1)
         val closed = CountDownLatch(1)
+        val heartbeat = CountDownLatch(2)
         fun client() = object : WebSocketClient(URI("ws://127.0.0.1:${bridge.port}")) {
             override fun onOpen(handshake: ServerHandshake) { opened.countDown() }
             override fun onClose(code: Int, reason: String, remote: Boolean) { closed.countDown() }
-            override fun onMessage(message: String) {}
+            override fun onMessage(message: String) { heartbeat.countDown() }
             override fun onError(ex: Exception) {}
         }
         bridge.start()
@@ -62,6 +65,7 @@ class G2ProtocolTest {
             val first = client()
             assertTrue(first.connectBlocking(5, TimeUnit.SECONDS))
             assertTrue(opened.await(5, TimeUnit.SECONDS))
+            assertTrue(heartbeat.await(5, TimeUnit.SECONDS))
             val second = client()
             try {
                 assertTrue(second.connectBlocking(5, TimeUnit.SECONDS))
