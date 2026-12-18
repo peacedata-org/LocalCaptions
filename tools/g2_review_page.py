@@ -95,17 +95,29 @@ button:hover,button:focus,section.active{outline:2px solid var(--accent)}
 section{padding:1rem;margin:.75rem 0;border-radius:.6rem;background:color-mix(in srgb,CanvasText 5%,Canvas);scroll-margin-top:10rem}
 aside{flex:1 1 100%;font-size:1rem}div{flex:1 1 28rem;min-width:0}textarea{width:100%;box-sizing:border-box;cursor:text;resize:vertical;field-sizing:content;min-height:4rem}
 .alt{color:light-dark(#626262,#bbb);background:none;border:none;text-align:left;font-size:1rem}
-input{width:1.25rem;height:1.25rem}strong,output{color:var(--accent)}label{margin-left:auto}code{overflow-wrap:anywhere}
+input[type=checkbox]{width:1.25rem;height:1.25rem}#names input{font:inherit;padding:.3rem}strong,output{color:var(--accent)}label{margin-left:auto}code{overflow-wrap:anywhere}
 </style>
 <h1>Проверка разговора</h1>
 ▶ — повторить, пробел — пауза, ↑ ↓ — соседняя реплика вне поля ввода.<br>
 «Я» — кто носит очки. Проверьте голос и слова, нажмите на серый вариант для замены.<br>
-Отметьте «Проверено». Перенесите corrections.json из загрузок в <code>eval-data/g2/real/review/</code>.
-<nav><button id="save">Сохранить</button><button id="load">Открыть JSON</button><input hidden type="file" accept=".json" id="file"><output></output></nav>
+Сверху ▶ проигрывает самую длинную реплику каждого голоса — послушайте и впишите имя (только для удобства). Отметьте «Проверено». Перенесите corrections.json из загрузок в <code>eval-data/g2/real/review/</code>.
+<nav><button id="pause">⏯ Пауза</button><button id="save">Сохранить</button><button id="load">Открыть JSON</button><input hidden type="file" accept=".json" id="file"><output></output></nav>
+<p id="names"></p>
 <main></main>
 <script>
 const {turns,clips,key}=__DATA__, main=document.querySelector('main'), audio=new Audio();
-let current=0, stopAt=0;
+let current=0, stopAt=0, names={rec1:['Я','Собеседник 1','Собеседник 2'],rec3:['Я','Собеседник 1','Собеседник 2']};
+try{Object.assign(names,JSON.parse(localStorage.getItem(key+'-names')||'{}'))}catch{}
+function relabel(){document.querySelectorAll('main select').forEach((s,i)=>names[turns[i].rec].forEach((n,j)=>s.options[j].text=n.trim()||['Я','Собеседник 1','Собеседник 2'][j]))}
+document.querySelector('#names').append(...Object.keys(names).map(rec=>{
+ const span=document.createElement('span');span.textContent=rec==='rec1'?'Запись 1: ':' Запись 3: ';
+ names[rec].forEach((n,j)=>{const f=document.createElement('input');f.value=n;f.size=12;f.ariaLabel=['Кто в очках','Собеседник 1','Собеседник 2'][j];
+  f.oninput=()=>{names[rec][j]=f.value;relabel();try{localStorage.setItem(key+'-names',JSON.stringify(names))}catch{}};
+  const own=turns.map((t,i)=>i).filter(i=>turns[i].rec===rec&&turns[i].speaker===j),
+   longest=own.reduce((x,i)=>x<0||turns[i].b-turns[i].a>turns[x].b-turns[x].a?i:x,-1),hear=document.createElement('button');
+  hear.textContent='▶';hear.ariaLabel='Послушать голос';hear.hidden=longest<0;hear.onclick=()=>{main.children[longest].scrollIntoView({block:'center'});play(longest)};
+  span.append(hear,f,' ')});
+ return span}));
 function progress(){document.querySelector('output').textContent=`Проверено ${turns.filter(t=>t.checked).length} из ${turns.length}`}
 function snapshot(){return JSON.stringify(turns.map(({wav,a,b,text,speaker,checked})=>({wav,a,b,text,speaker,checked})))}
 function persist(){progress();try{localStorage.setItem(key,snapshot())}catch{document.querySelector('output').textContent='Автосохранение недоступно — сохраните JSON'}}
@@ -139,7 +151,7 @@ function render(){
  row.onfocusin=()=>select(i);btn.onclick=()=>play(i);check.onchange=()=>{t.checked=check.checked;persist();btn.focus()};
  speaker.onchange=box.oninput=()=>{t.speaker=speaker.selectedIndex;t.text=box.value;persist()};
  alt.onclick=()=>{[box.value,alt.textContent]=[alt.textContent,box.value];box.oninput()};main.append(row);
- });progress();select(Math.max(0,turns.findIndex(t=>!t.checked)));
+ });relabel();progress();select(Math.max(0,turns.findIndex(t=>!t.checked)));
  if(current)main.children[current].scrollIntoView({block:'center'});
 }
 document.onkeydown=e=>{
@@ -149,6 +161,7 @@ document.onkeydown=e=>{
  e.preventDefault();const i=current+(['ArrowUp','ArrowLeft'].includes(e.key)?-1:1);
  if(turns[i]){main.children[i].querySelector('button').focus();play(i);main.children[i].scrollIntoView({block:'center'})}}
 };
+document.querySelector('#pause').onclick=()=>play(current,false);
 document.querySelector('#save').onclick=()=>{const a=document.createElement('a');a.download='corrections.json';a.href=URL.createObjectURL(new Blob([snapshot()],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)};
 const file=document.querySelector('#file');document.querySelector('#load').onclick=()=>file.click();
 file.onchange=async()=>{try{restore(await file.files[0].text());persist();render()}catch{alert('Файл не подходит к этой записи')}file.value=''};
