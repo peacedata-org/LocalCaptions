@@ -2,6 +2,8 @@
 
 import argparse
 from bisect import bisect_right
+from collections import Counter
+from g2_metrics import mapping
 from difflib import SequenceMatcher
 from asr_eval import edits, normalize
 from g2_metrics import bridge, dot, prototype, report, role_scores, runs, silver, unit
@@ -111,10 +113,11 @@ def read_chunks(folder):
     for path in sorted(folder.glob("chunk*.json")):
         data = json.loads(path.read_text())
         # Gemini sometimes prefixes its fenced array with a prose explanation.
-        raw = data["raw"].strip()
+        raw = data["raw"]
         if "```json" in raw:
-            raw = raw.rsplit("```json", 1)[1].removesuffix("```")
-        yield data["offset"], json.loads(raw.strip("` \n"))
+            raw = raw.rsplit("```json", 1)[1]
+        rows, _ = json.JSONDecoder().raw_decode(raw[raw.index("["):])
+        yield data["offset"], rows
 
 
 def gemini(folder, offline, own, utterances, owner_labels=None):
@@ -153,6 +156,42 @@ def gemini(folder, offline, own, utterances, owner_labels=None):
     return [k if x is not None else None for k, x in zip(ref, offline)]
 
 
+def reviewed(wav, cards, app):
+    path = DATA / 'review/corrections.json'
+    if not path.exists():
+        return
+    rows = [r for r in json.loads(path.read_text()) if r['wav'] == wav.name and r['checked']]
+    if not rows:
+        print('No checked turns for', wav.name)
+        return
+    # App timestamps are per card. Approximate word centers uniformly; combine
+    # contiguous checked intervals so small timing errors don't double-count.
+    timed = []
+    for c in cards:
+        tokens = normalize(c['text'])
+        for i, word in enumerate(tokens):
+            timed.append((20 * (c['start'] + (i + .5) * (c['end'] - c['start']) / len(tokens)), word))
+    ref, hyp, spans = [], [], []
+    for r in rows:
+        a, b, k = r['a'], r['b'], r['speaker']
+        if not (0 <= a < b <= len(app) and k in range(4)) or (spans and spans[-1][1] > a):
+            raise ValueError('Invalid review intervals or speaker')
+        if k != 3:
+            ref.append(k)
+            hyp.append(Counter(app[a:b]).most_common(1)[0][0])
+        if not spans or spans[-1][1] != a:
+            spans.append([a, b, []])
+        spans[-1][1] = b
+        spans[-1][2].extend(normalize(r['text']))
+    n = sum(len(words) for _, _, words in spans)
+    errors = sum(edits(words, [w for t, w in timed if a <= t < b]) for a, b, words in spans)
+    match = mapping(ref, hyp)
+    correct = sum(match.get(h) == r for r, h in zip(ref, hyp))
+    wer = f'{100*errors/n:.1f}%' if n else 'n/a'
+    accuracy = f'{100*correct/len(ref):.1f}%' if ref else 'n/a'
+    print(f'Human review LITE: WER {wer} ({errors}/{n}), attribution {accuracy} ({correct}/{len(ref)} turns, optimal ID mapping)')
+
+
 def evaluate(wav, transcript, chunks, owner_labels=None):
     print("Targets: attribution >=90% of speech; word accuracy >=85% (WER <=15%). Silver only.")
     offline, own, prior, direction = silver(wav)
@@ -168,6 +207,7 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
         app[a:b] = [speaker] * (b - a)
         words.extend(normalize(" ".join(text)))
         cards.append(dict(start=a / 20, end=b / 20, text=" ".join(text)))
+    reviewed(wav, cards, app)
     ref = offline
     if transcript:
         utterances = json.loads(transcript.read_text())["utterances"]
