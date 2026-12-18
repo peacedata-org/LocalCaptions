@@ -106,10 +106,11 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 val head = heads.floorEntry(parsed.frame.startSample)?.value
                 val frame = parsed.frame.copy(gapBefore = gap, directionWeight = head?.weight ?: 1.0,
                     walking = head?.motion == "walking")
+                // Drop the oldest frame on overflow. Only snapshots go to the plugin: any other
+                // message fails its snapshot decoder and makes it reconnect.
                 if (audio.trySend(frame).isFailure) {
                     audio.tryReceive()
                     audio.trySend(frame)
-                    runCatching { conn.send("{\"type\":\"gap\"}") }
                 }
             }
         }

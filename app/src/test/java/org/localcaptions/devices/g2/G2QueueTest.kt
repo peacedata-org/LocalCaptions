@@ -76,7 +76,8 @@ class G2QueueTest {
     @Test(timeout = 25_000) fun overflowDropsOldestAndMarksDiscontinuity() = runBlocking {
         val bridge = G2Bridge(0)
         val started = CountDownLatch(1)
-        val overflow = CountDownLatch(2)
+        val pong = CountDownLatch(1)
+        val invalid = CountDownLatch(1)
         bridge.onControl = { if (it is G2Control.Start) started.countDown() }
         bridge.start()
         assertEquals("127.0.0.1", bridge.address.address.hostAddress)
@@ -84,7 +85,10 @@ class G2QueueTest {
         val client = object : WebSocketClient(URI("ws://127.0.0.1:${bridge.port}")) {
             override fun onOpen(handshake: ServerHandshake) {}
             override fun onClose(code: Int, reason: String, remote: Boolean) {}
-            override fun onMessage(message: String) { if (message.contains("\"gap\"")) overflow.countDown() }
+            override fun onMessage(message: String) { if (JSONObject(message).optJSONArray("captions") == null) invalid.countDown() }
+            override fun onWebsocketPong(conn: org.java_websocket.WebSocket, frame: org.java_websocket.framing.Framedata) {
+                pong.countDown()
+            }
             override fun onError(ex: Exception) {}
         }
         try {
@@ -92,7 +96,9 @@ class G2QueueTest {
             client.send("{\"type\":\"start\",\"mode\":\"conversation\"}")
             assertTrue(started.await(5, TimeUnit.SECONDS))
             repeat(12) { client.send(frame(it)) }
-            assertTrue(overflow.await(5, TimeUnit.SECONDS))
+            client.sendPing()
+            assertTrue(pong.await(5, TimeUnit.SECONDS))
+            assertEquals(1L, invalid.count)
             val received = withTimeout(5_000) { bridge.frames.take(10).toList() }
             assertEquals(2 * 800L, received.first().startSample)
             assertEquals(11 * 800L, received.last().startSample)
