@@ -45,7 +45,7 @@ class G2ProtocolTest {
         assertTrue(caption.getBoolean("muted"))
         assertEquals(21, caption.getJSONObject("speaker").getInt("icon"))
     }
-    @Test fun bindsOnlyLoopbackAndReplacesClient() {
+    @Test(timeout = 25_000) fun bindsOnlyLoopbackAndReplacesClient() {
         val bridge = G2Bridge(0)
         val opened = CountDownLatch(1)
         val closed = CountDownLatch(1)
@@ -57,8 +57,7 @@ class G2ProtocolTest {
         }
         bridge.start()
         try {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (bridge.port == 0 && System.nanoTime() < deadline) Thread.yield()
+            assertTrue(bridge.ready.await(5, TimeUnit.SECONDS))
             assertEquals("127.0.0.1", bridge.address.address.hostAddress)
             val first = client()
             assertTrue(first.connectBlocking(5, TimeUnit.SECONDS))
@@ -67,7 +66,7 @@ class G2ProtocolTest {
             try {
                 assertTrue(second.connectBlocking(5, TimeUnit.SECONDS))
                 assertTrue(closed.await(5, TimeUnit.SECONDS))
-            } finally { second.closeBlocking() }
+            } finally { second.close() }
         } finally { bridge.close() }
     }
 }
