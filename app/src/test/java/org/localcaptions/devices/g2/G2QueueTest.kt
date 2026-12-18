@@ -26,8 +26,10 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 class G2QueueTest {
     // WebSocketServer.stop can block before reaching its timed thread join.
-    private fun stop(bridge: G2Bridge) {
-        val shutdown = java.util.concurrent.FutureTask { bridge.close() }
+    private fun stop(bridge: G2Bridge, client: WebSocketClient? = null) {
+        val shutdown = java.util.concurrent.FutureTask {
+            try { client?.closeBlocking() } finally { bridge.close() }
+        }
         kotlin.concurrent.thread(isDaemon = true) { shutdown.run() }
         shutdown.get(5, TimeUnit.SECONDS)
     }
@@ -77,7 +79,7 @@ class G2QueueTest {
                     }
                 }
                 assertTrue(text.await(5, TimeUnit.SECONDS))
-            } finally { client.close() }
+            } finally { client.closeBlocking() }
         } finally { stop(bridge) }
     }
     @Test(timeout = 25_000) fun overflowDropsOldestAndMarksDiscontinuity() = runBlocking {
@@ -115,6 +117,6 @@ class G2QueueTest {
             val afterGap = withTimeout(5_000) { bridge.frames.take(2).toList() }
             assertFalse(afterGap[0].gapBefore)
             assertTrue(afterGap[1].gapBefore)
-        } finally { client.close(); stop(bridge) }
+        } finally { stop(bridge, client) }
     }
 }
