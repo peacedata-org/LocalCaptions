@@ -55,6 +55,7 @@ internal class G2Guests(private val session: String) {
     }
 
     private fun vote(window: Window): Vote {
+        if (centers.size == 1) return Vote(window.at, stableIds[0], window.weight.toDouble())
         val similarities = DoubleArray(centers.size) { cosine(window.x, centers[it]) }
         val best = similarities.indices.maxBy { similarities[it] }
         val margin = similarities[best] - similarities.indices.filter { it != best }.maxOf { similarities[it] }
@@ -84,7 +85,9 @@ internal class G2Guests(private val session: String) {
         }
         val offset = cosine(mean, axis)
         var groups = IntArray(training.size) { if (cosine(training[it].x, axis) > offset) 1 else 0 }
-        var chosen = emptyList<FloatArray>()
+        // A two-way fit also divides a monologue. Keep its dominant ID until
+        // the split is acoustically distinct, and keep admitting new speech.
+        var chosen = listOf(normalizeEmbedding(mean))
         for (k in 2..3) {
             var candidate = emptyList<FloatArray>()
             for (iteration in 0 until 20) {
@@ -104,7 +107,7 @@ internal class G2Guests(private val session: String) {
             }
             if (candidate.isEmpty()) break
             val separation = candidate.indices.maxOf { i -> (0 until i).maxOfOrNull { cosine(candidate[i], candidate[it]) } ?: -1.0 }
-            if (separation > (if (k == 2) .92 else .52)) break
+            if (separation > (if (k == 2) .78 else .52)) break
             if (candidate.indices.any { c -> groups.count { it == c } < (if (k == 2) 3 else training.size / 8) }) break
             chosen = candidate
             if (k == 2) {
@@ -117,7 +120,6 @@ internal class G2Guests(private val session: String) {
                 for (i in third) groups[i] = 2
             }
         }
-        if (chosen.isEmpty()) return
         val overlap = Array(3) { IntArray(3) }
         for ((i, old) in votes.withIndex()) if (windows[i].train) {
             val group = chosen.indices.maxBy { cosine(windows[i].x, chosen[it]) }
