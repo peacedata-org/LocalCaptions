@@ -6,6 +6,7 @@ open class LiveCaptionSession(
     private val liteTrace: ((MatchDecision) -> Unit)? = null,
     private val vetoTrace: ((MatchDecision) -> Unit)? = null,
     private val slotTrace: (String, Long?, String?, String?) -> Unit = { _, _, _, _ -> },
+    private val scoring: CaptionScoring = CaptionScoring.production,
 ) {
     protected var registry = SpeakerIdRegistry("")
     val store = SessionCaptionStore()
@@ -30,8 +31,58 @@ open class LiveCaptionSession(
     @Volatile protected var latestMs = 0L
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
+    private val captionVoices = CaptionVoices(scoring)
+    private val promotion = SlotPromotion()
+    protected fun clearLiteAudio() { liteWindow.clear(); captionVoices.clear(); promotion.clear() }
+
+    /** ASR and the speaker worker may finish in either order. Keep the unassigned card until PCM is ready. */
+    protected fun finishLite(extract: (FloatArray) -> FloatArray?) {
+        val ready = synchronized(lock) { results.values.filter { it.isFinal && it.endMs <= captionVoices.endMs } }
+        for (r in ready) {
+            val model = "campplus"
+            val version = "zh-en-16k-advanced-2023"
+            val matcher = ContactMatcher(MatchThresholds(ordinarySimilarity = scoring.matchFloor, minimumSpeechMs = 700))
+            val observations = mutableMapOf<Long, LiteWindow.Decision.Evidence>()
+            val identify = { v: FloatArray ->
+                matcher.identify(v, model, version, contacts, profiles, r.endMs - r.startMs, r.endMs,
+                    automaticRecognition = preferences.automaticRecognition)?.let { m ->
+                    if (scoring.top == 0) m else m.copy(acceptanceScore = scoring.score(v, m, profiles))
+                }
+            }
+            val candidates = mutableMapOf<Long, String>()
+            val cards = captionVoices.attribute(r, extract, identify, { start, id -> candidates[start] = id }) { evidence ->
+                val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
+                    val sample = VoiceProfile(contactId = "lite", modelId = model, modelVersion = version,
+                        embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))
+                    checkNotNull(registry.resolveEvidence("lite:${++liteNext}", sample))
+                }
+                if (id != null) observations[evidence.span.startMs] = evidence
+                if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, model, version)
+                id ?: evidence.verifiedContact?.let { registry.resolve("named:$it") }
+            }
+            synchronized(lock) {
+                if (results[r.segmentId] === r) {
+                    results.remove(r.segmentId)
+                    if (cards != null) synchronized(store) {
+                        store.replaceSegment(r.segmentId, cards)
+                        for (card in cards) {
+                            val observation = observations[card.startMs] ?: continue
+                            if (preferences.automaticRecognition)
+                                promotion.observe(card, observation.vector, candidates[card.startMs], store, identify)
+                        }
+                    }
+                }
+            }
+            if (cards != null) onChanged()
+        }
+    }
+
     protected fun advanceLite(chunk: AudioChunk, modelId: String?, modelVersion: String?,
         vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray?) {
+        if (modelId == "campplus" && modelVersion == "zh-en-16k-advanced-2023" && preferences.asrModel == "gigaam-v4") {
+            captionVoices.append(chunk)
+            return finishLite(extract)
+        }
         if (chunk.endMs - lastLiteEvidenceMs > 15_000) {
             liteMemory.id?.let { store.revokeAutomatic(it); liteSlots[it]?.interrupt() }
             liteMemory.deactivate()
@@ -150,9 +201,9 @@ open class LiveCaptionSession(
         .singleOrNull { it.span.startMs < end && it.span.endMs > start }
         ?.takeIf { it.span.startMs <= start && it.span.endMs >= end }?.contactId
 
-    // Require a full LITE window on either side before restoring a name without a live
-    // binding or trusting approximate word boundaries. Leave the edge words visible.
+    // Guard a full LITE window against competing voices and stale bindings.
     private val recoveryMarginMs = 2250L
+    private val interiorNameMarginMs = 1800L
 
     private fun recoverInterior(result: AsrResult, aligned: List<Caption>): List<Caption> {
         val words = result.words
@@ -166,7 +217,9 @@ open class LiveCaptionSession(
             val active = activities.filter { it.endMs > start && it.startMs < end }
             if (active.any { it.overlap }) return@map null
             val id = active.map { it.sessionSpeakerId }.distinct().singleOrNull() ?: return@map null
-            val contact = namedInside(id, start, end) ?: return@map null
+            // Keep the full competing-track veto, but allow a short gap in named
+            // evidence at the outer edges of the guard, never inside the word.
+            val contact = namedInside(id, edges[i] - interiorNameMarginMs, edges[i + 1] + interiorNameMarginMs) ?: return@map null
             val binding = store.binding(id)
             if (binding == null || binding.source == BindingSource.AUTOMATIC && binding.contactId == contact)
                 id to contact else null

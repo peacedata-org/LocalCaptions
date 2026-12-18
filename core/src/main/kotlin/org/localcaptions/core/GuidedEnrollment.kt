@@ -57,11 +57,11 @@ fun phraseRead(prompt: String, matches: Set<Int>) = matches.size * 4 >= tokens(p
 fun acceptsEnrollmentPhrase(report: EnrollmentReport) = report.usableForProfile && report.cleanSpeechMs >= 1500
 
 /** Largest mutually consistent majority, then longest clean duration. Cache pair scores once. */
-fun consistentTakes(samples: List<VoiceProfile>): List<Int> {
+fun consistentTakes(samples: List<VoiceProfile>, minimum: Double = .55): List<Int> {
     require(samples.size <= enrollmentPhrases.size)
     val compatible = IntArray(samples.size) { i -> samples.indices.fold(0) { mask, j ->
         val a = samples[i]; val b = samples[j]
-        if (a.quality.usable && a.contactId == b.contactId && (a.similarity(b) ?: -1.0) >= .55) mask or (1 shl j) else mask
+        if (a.quality.usable && a.contactId == b.contactId && (a.similarity(b) ?: -1.0) >= minimum) mask or (1 shl j) else mask
     } }
     var best = 0; var duration = 0L
     for (mask in 1 until (1 shl samples.size)) {

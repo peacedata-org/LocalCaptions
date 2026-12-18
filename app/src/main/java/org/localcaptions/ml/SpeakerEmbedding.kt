@@ -25,6 +25,17 @@ class SherpaEmbedding(
     override fun extract(samples: FloatArray, sampleRate: Int): FloatArray {
         check(!closed)
         require(sampleRate > 0 && samples.size >= sampleRate * 3 / 2) { "Нужно не менее 1,5 с чистой речи" }
+        return compute(samples, sampleRate)
+    }
+
+    /** Short probes for caption boundaries and corroboration, never enrollment. */
+    internal fun captionVector(samples: FloatArray): FloatArray {
+        check(!closed)
+        require(samples.size >= 11200)
+        return compute(samples, 16000)
+    }
+
+    private fun compute(samples: FloatArray, sampleRate: Int): FloatArray {
         require(samples.all { it.isFinite() }) { "Invalid PCM" }
         val stream = extractor.createStream()
         try {

@@ -122,7 +122,7 @@ class LiteWindow(private val betweenMin: Double = .55, private val withinMin: Do
     }
 }
 
-private fun cosine(a: FloatArray, b: FloatArray): Double =
+internal fun cosine(a: FloatArray, b: FloatArray): Double =
     if (a.size != b.size) -1.0 else a.indices.sumOf { (a[it] * b[it]).toDouble() }
 
 /** Bounded in-memory exemplars per session. Only clean, disjoint observations can add exemplars. */

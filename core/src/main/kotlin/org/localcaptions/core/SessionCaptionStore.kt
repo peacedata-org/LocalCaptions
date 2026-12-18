@@ -42,6 +42,16 @@ class SessionCaptionStore(
         bindings[speakerId] = SpeakerBinding(speakerId, contactId, BindingSource.MANUAL)
     }
 
+    /** Only cards selected by the track may change. Never overwrite independent segment matches. */
+    @Synchronized internal fun relabel(slot: String, ids: Set<String>, from: String?, to: String?) {
+        if (bindings[slot] != null) return
+        for (id in ids) {
+            val card = captions[id] ?: continue
+            if (card.speakerId == slot && card.contactId == from && !card.overlap && !card.uncertain)
+                captions[id] = card.copy(contactId = to)
+        }
+    }
+
     /** A manual choice, including an explicit unbinding, always wins. */
     @Synchronized fun bindAutomatic(speakerId: String, contactId: String, includePast: Boolean = true): Boolean {
         if (bindings[speakerId]?.source == BindingSource.MANUAL) return false
