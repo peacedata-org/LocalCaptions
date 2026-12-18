@@ -46,7 +46,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         output = null
         receiver?.cancelAndJoin()
         receiver = null
-        pipeline.stop()
+        if (bridge == null) pipeline.stop() else pipeline.stopExternal()
         pipeline.store.clear()
         summaryBuffer.clear()
         features.clear()

@@ -25,9 +25,12 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private var asrJob: Job? = null
     private var speakerJob: Job? = null
     private var refreshJob: Job? = null
-    private var asr: StreamingAsr? = null
-    private var embedding: SherpaEmbedding? = null
-    private var speechGate: SileroSpeechGate? = null
+    private val recognizer = SessionEngine<StreamingAsr>()
+    private val asr get() = recognizer.value
+    private val embedder = SessionEngine<SherpaEmbedding>()
+    private val embedding get() = embedder.value
+    private val gate = SessionEngine<SileroSpeechGate>()
+    private val speechGate get() = gate.value
     private var full: FullDiarizer? = null
     @Volatile private var currentMode = SpeakerMode.TEXT_ONLY
     val effectiveMode: SpeakerMode get() = currentMode
@@ -89,7 +92,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     suspend fun startExternal(vad: (Long, Float) -> Unit) = startSession(SpeakerMode.LITE, vad) {}
 
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
-        stop()
+        stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
@@ -106,15 +109,16 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         nemotronNs = 0; embeddingNs = 0; vadNs = 0
         onLoading(LoadStage.SPEECH)
         withContext(asrWorker) {
-            asr = when (preferences.asrModel) {
+            val model = preferences.asrModel
+            recognizer.start(model) { when (model) {
                 "t-one" -> TOneAsr(models.directory("tone"))
                 "gigaam-v4" -> GigaAMV4Asr(models.directory("gigaam-v4"))
                 else -> error("Неизвестная модель распознавания")
-            }.also { it.start(sessionId) }
+            } }.start(sessionId)
         }
         if (mode != SpeakerMode.TEXT_ONLY) onLoading(LoadStage.VOICES)
         try { withContext(speakerWorker) { configureSpeaker(mode) } }
-        catch (e: Exception) { withContext(asrWorker) { asr?.close(); asr = null }; throw e }
+        catch (e: Exception) { withContext(asrWorker) { recognizer.stop() }; throw e }
         active = true
         fun queue() = if (externalVad == null) Channel<Input>(12) else
             Channel<Input>(10, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
@@ -144,7 +148,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     aq.cancel(); sq.cancel()
                     onError("Распознавание остановлено. Остановите разговор и начните снова.")
                 }
-                runCatching { asr?.close() }.onFailure { logFailure("Pipeline.closeAsr", it) }; asr = null
+                runCatching { recognizer.stop() }.onFailure { logFailure("Pipeline.closeAsr", it) }
             }
         }
         speakerJob = scope.launch(speakerWorker) {
@@ -266,7 +270,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
     private fun configureSpeaker(mode: SpeakerMode) {
         // Close before loading the next engine to avoid double RAM use.
-        releaseSpeakerEngines()
+        if (externalVad == null || mode != SpeakerMode.LITE || full != null) releaseSpeakerEngines()
         fullBudget.reset()
         currentMode = SpeakerMode.TEXT_ONLY
         clearLiteAudio(); liteMemory.clear()
@@ -279,8 +283,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     ?: error("CAM++ не установлен")
                 val vadFile = models.directory("silero").listFiles()?.firstOrNull { it.extension == "onnx" }
                     ?: error("Silero VAD не установлен")
-                embedding = SherpaEmbedding(file)
-                speechGate = SileroSpeechGate(vadFile)
+                embedder.start(file.path) { SherpaEmbedding(file) }
+                gate.start(vadFile.path) { SileroSpeechGate(vadFile) }
             }
             if (mode == SpeakerMode.FULL) {
                 full = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon).also { it.start(sessionId, latestMs) }
@@ -293,8 +297,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
     private fun releaseSpeakerEngines() {
         runCatching { full?.close() }.onFailure { logFailure("Pipeline.close.full", it) }; full = null
-        runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
-        runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
+        runCatching { embedder.stop() }.onFailure { logFailure("Pipeline.close.embedding", it) }
+        runCatching { gate.stop() }.onFailure { logFailure("Pipeline.close.speechGate", it) }
     }
     private var externalVad: ((Long, Float) -> Unit)? = null
     private val vadWindow = FloatArray(8000)
@@ -535,21 +539,25 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }
-    suspend fun stop(beforeClear: () -> Unit = {}) {
+    suspend fun stop(beforeClear: () -> Unit = {}) = stopSession(false, beforeClear)
+    suspend fun stopExternal() = stopSession(keepEngines = externalVad != null)
+
+    private suspend fun stopSession(keepEngines: Boolean, beforeClear: () -> Unit = {}) {
         active = false
         asrQueue?.close(); speakerQueue?.close()
         withTimeoutOrNull(4000) { asrJob?.join(); speakerJob?.join() }
         asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin()
         asrQueue = null; speakerQueue = null
-        withContext(asrWorker) { asr?.close(); asr = null }
+        withContext(asrWorker) { recognizer.stop(keepEngines) }
         withContext(speakerWorker) {
             if (currentMode == SpeakerMode.LITE) runCatching { finishLite(::measuredEmbedding) }
                 .onFailure { logFailure("Pipeline.finishLite", it) }
-            releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY
+            if (!keepEngines) releaseSpeakerEngines()
+            currentMode = SpeakerMode.TEXT_ONLY
         }
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
         synchronized(lock) { results.clear(); activities.clear() }
-        externalVad = null
+        if (!keepEngines) externalVad = null
         vadWindow.fill(0f); vadOffset = 0
         clearLiteAudio()
         liteMemory.clear()
