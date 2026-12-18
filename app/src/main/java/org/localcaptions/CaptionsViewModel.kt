@@ -47,7 +47,6 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
         receiver?.cancelAndJoin()
         receiver = null
         pipeline.stop()
-        pipeline.externalVad = null
         pipeline.store.clear()
         summaryBuffer.clear()
         features.clear()
@@ -95,14 +94,14 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
                     endExternal()
                     if (control !is G2Control.Start) return@session
                     try {
-                        pipeline.start(SpeakerMode.LITE)
+                        pipeline.startExternal(features::vad)
                         if (device.generation != epoch) return@session
-                        pipeline.externalVad = features::vad
                         tracks = G2Snapshots()
                         output = device.sink(epoch)
                         update { it.copy(listening = true, activeMode = pipeline.effectiveMode,
                             dictation = control.mode == G2Mode.DICTATION, status = "Звук с очков Even G2") }
-                        val frames = device.frames
+                        val source: ExternalAudioSource = device
+                        val frames = source.frames
                         if (device.generation != epoch) return@session
                         receiver = viewModelScope.launch(Dispatchers.Default) {
                             frames.collect { frame -> features.add(frame); pipeline.acceptExternal(frame) }

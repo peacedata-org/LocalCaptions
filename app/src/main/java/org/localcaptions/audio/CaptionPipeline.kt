@@ -85,8 +85,12 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         onChanged()
     }
 
-    suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}): String {
+    suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}) = startSession(mode, null, onLoading)
+    suspend fun startExternal(vad: (Long, Float) -> Unit) = startSession(SpeakerMode.LITE, vad) {}
+
+    private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stop()
+        externalVad = vad
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
@@ -112,8 +116,10 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         try { withContext(speakerWorker) { configureSpeaker(mode) } }
         catch (e: Exception) { withContext(asrWorker) { asr?.close(); asr = null }; throw e }
         active = true
-        val aq = Channel<Input>(12).also { asrQueue = it }
-        val sq = Channel<Input>(12).also { speakerQueue = it }
+        fun queue() = if (externalVad == null) Channel<Input>(12) else
+            Channel<Input>(10, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
+        val aq = queue().also { asrQueue = it }
+        val sq = queue().also { speakerQueue = it }
         asrJob = scope.launch(asrWorker) {
             var expected: Long? = null
             try {
@@ -290,7 +296,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
         runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
     }
-    var externalVad: ((Long, Float) -> Unit)? = null
+    private var externalVad: ((Long, Float) -> Unit)? = null
     private val vadWindow = FloatArray(8000)
     private var vadOffset = 0
 
@@ -543,6 +549,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         }
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
         synchronized(lock) { results.clear(); activities.clear() }
+        externalVad = null
+        vadWindow.fill(0f); vadOffset = 0
         clearLiteAudio()
         liteMemory.clear()
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
