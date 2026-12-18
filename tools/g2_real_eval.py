@@ -239,11 +239,14 @@ def evaluate(wav, transcript, chunks, owner_labels=None):
     print("Reference turns/median s", len(lengths), median(lengths), "app cards", len(cards))
     report("LITE", ref, app, own)
     voiced = [x is not None for x in offline]
-    emitted = []
-    for line in wav.with_suffix(".roles").read_text().splitlines():
-        start, end, speaker, *_ = line.split()
-        emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
-    print("G2 app merge500+VAD", role_scores(ref, voiced, emitted))
+    for suffix in ("roles", "first"):
+        emitted = []
+        for line in wav.with_suffix("." + suffix).read_text().splitlines():
+            start, end, speaker, *_ = line.split()
+            emitted.append((round(int(start) / 50), round(int(end) / 50), 0 if speaker == "g2:self" else speaker))
+        print("G2 app merge500+VAD", suffix, role_scores(ref, voiced, emitted))
+    total, changed, events, stable = map(int, wav.with_suffix(".stats").read_text().split())
+    print("Changed cards", changed, "/", total, "events", events, "first stable guest ms", stable)
     print(
         "Reference speech share %, owner then other IDs:",
         [round(100 * ref.count(k) / sum(voiced), 1) for k in range(3)],
