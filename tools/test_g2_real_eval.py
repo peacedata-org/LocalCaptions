@@ -1,0 +1,28 @@
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+
+from g2_metrics import bridge, mapping, runs
+from g2_real_eval import align
+
+
+class G2EvaluationTest(unittest.TestCase):
+    def test_fragmentation_not_credited_as_identity(self):
+        ref = [0, 0, 0, 1, 1, 2, 2]
+        hyp = ["a", "a", "b", "c", "-", "d", None]
+        self.assertEqual(mapping(ref, hyp), {"a": 0, "c": 1, "d": 2})
+
+    def test_explicit_owner_cannot_be_permuted(self):
+        self.assertEqual(mapping([0, 0, 1, 2], [1, 1, 0, 2], True)[0], 0)
+
+    def test_bridge_only_short_same_id_gaps(self):
+        seq = [0, None, 0, None, 1, None, None, 1]
+        self.assertEqual(list(runs(bridge(seq, 1))), [(0, 3, 0), (4, 5, 1), (7, 8, 1)])
+
+    def test_chunk_timing_uses_words_not_overrun(self):
+        rows = [dict(text="один два", end=20), dict(text="три четыре", end=50)]
+        utterances = [dict(start=300, end=304, text="один два три четыре")]
+        with redirect_stdout(StringIO()):
+            self.assertEqual(align(rows, utterances, 300, 304), [6000, 6040, 6080])
+            with self.assertRaises(ValueError):
+                align(rows, [], 300, 304)
