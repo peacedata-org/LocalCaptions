@@ -171,7 +171,7 @@ internal fun CaptionReader(
                     val contact = state.contacts.firstOrNull { it.id == c.contactId }
                     if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
                         if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
-                }, onSpeaker)
+                }, onSpeaker, state.glasses, onSettings)
             HorizontalDivider()
             val foreground = MaterialTheme.colorScheme.onSurface
             val gray = MaterialTheme.colorScheme.onSurfaceVariant

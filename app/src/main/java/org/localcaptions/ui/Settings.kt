@@ -33,6 +33,26 @@ private fun RetentionChoice(title: String, value: org.localcaptions.core.Retenti
 internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: () -> Unit) {
     var installConsent by remember { mutableStateOf<UiModel?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Подключённые устройства", style = MaterialTheme.typography.titleLarge)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Очки Even G2", style = MaterialTheme.typography.titleMedium)
+                Text(state.glasses?.label ?: "Выключены")
+            }
+            Switch(state.g2Enabled, actions.onG2, enabled = !state.busy && state.enrollment == null,
+                modifier = Modifier.semantics { contentDescription = "Очки Even G2" })
+        }
+        state.glasses?.let { GlassesHint(it) }
+        Text("Очки заменят микрофон телефона. Пока они включены, другие приложения на телефоне могут получить субтитры и имена без пароля.",
+            style = MaterialTheme.typography.bodyMedium)
+        if (state.g2Enabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!state.dictation, { actions.onDictation(false) }, { Text("Разговор") })
+                FilterChip(state.dictation, { actions.onDictation(true) }, { Text("Диктовка") })
+            }
+            if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
+        }
+        HorizontalDivider()
         when (state.npu.status) {
             NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
             NpuStatus.READY -> Text("Нейропроцессор готов")

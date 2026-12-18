@@ -29,14 +29,15 @@ import org.localcaptions.R
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message: String?,
-    marker: (UiCaption) -> Color, menuClick: () -> Unit, muted: (UiCaption) -> Boolean, toggleMute: (UiCaption) -> Unit, speakerClick: (UiCaption) -> Unit) {
+    marker: (UiCaption) -> Color, menuClick: () -> Unit, muted: (UiCaption) -> Boolean, toggleMute: (UiCaption) -> Unit, speakerClick: (UiCaption) -> Unit,
+    glasses: GlassesStatus?, onSettings: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
         val d = LocalDensity.current
         val cutout = WindowInsets.displayCutout.getTop(d)
         val height = readerBandHeight(WindowInsets.statusBarsIgnoringVisibility.getTop(d), cutout, with(d) { 24.dp.roundToPx() })
         val hole = LocalView.current.rootWindowInsets?.displayCutout?.boundingRectTop
         val origin = safe.getLeft(d, LocalLayoutDirection.current) + with(d) { 6.dp.roundToPx() }
-        val menu = with(d) { 48.dp.roundToPx() }; val width = constraints.maxWidth
+        val menu = with(d) { (if (glasses == null) 48.dp else 88.dp).roundToPx() }; val width = constraints.maxWidth
         val flat = checkNotNull(readerBand(width, menu, 0, 0))
         val band = if (cutout > 0 && hole != null && !hole.isEmpty) readerBand(width, menu, hole.left-origin, hole.right-origin) else flat
         val slots = band ?: flat
@@ -56,6 +57,11 @@ internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message
             Box(Modifier.absoluteOffset(x = with(d) { slots.menu.toDp() }).width(48.dp).fillMaxHeight()
                 .clickable(role = Role.Button, onClick = menuClick).testTag("reader-menu"), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.reader_menu), "Открыть управление разговором", Modifier.size(18.dp))
+            }
+            if (glasses != null) Box(Modifier.absoluteOffset(x = with(d) { slots.menu.toDp() } + 48.dp)
+                .width(40.dp).fillMaxHeight().clickable(role = Role.Button, onClick = onSettings), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.reader_glasses), "Очки Even G2: "+glasses.label, Modifier.size(20.dp),
+                    tint = LocalContentColor.current.copy(alpha = if (glasses.audio) 1f else .45f))
             }
             slots.spaces.forEachIndexed { index, space ->
                 val available = with(d) { space.width.toDp() }

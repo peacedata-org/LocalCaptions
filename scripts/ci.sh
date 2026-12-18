@@ -28,9 +28,27 @@ check() {
   python3 tools/provision_models.py >/dev/null
   step "Voice benchmark scoring (no corpus required)"
   python3 -m unittest discover -s tools -p 'test_voice_bench.py'
+  step "Loopback-only device policy (bind address covered by G2ProtocolTest)"
+  if grep -REn --include='*.kt' --include='*.java' --exclude-dir=g2 \
+      'https?://|wss?://|OkHttp|Retrofit|HttpClient|URLConnection|java.net.URL|Socket(Channel)?\b|openConnection\(' \
+      app/src/main/java core/src/main asr/src/main; then
+    echo "Network code outside device bridge" >&2; exit 1
+  fi
   step "Unit tests, lint, APKs (Docker)"
   scripts/docker-gradle.sh :core:test :asr:test :eval:classes :app:testDebugUnitTest :app:lintDebug \
     :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2
+  step "Merged debug manifest"
+  python3 - <<'PY'
+import xml.etree.ElementTree as ET
+m = ET.parse('app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml')
+a = '{http://schemas.android.com/apk/res/android}'
+permissions = {p.get(a+'name') for p in m.findall('uses-permission')}
+for name in ('INTERNET', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE'):
+    assert 'android.permission.' + name in permissions, name
+assert 'android.permission.ACCESS_NETWORK_STATE' not in permissions
+service = next(s for s in m.findall('application/service') if s.get(a+'name') == 'org.localcaptions.CaptionService')
+assert service.get(a+'exported') == 'false' and service.get(a+'foregroundServiceType') == 'microphone'
+PY
 }
 
 install() {

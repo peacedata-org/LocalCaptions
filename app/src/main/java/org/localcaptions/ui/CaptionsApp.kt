@@ -80,6 +80,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         val sessionActive = state.listening || state.paused
         var highlight by rememberSaveable { mutableStateOf(SpeakerMode.FULL) }
         val reading = screen == 0
+        val glasses = if (state.g2Enabled) glassesStatus(resumed, actions) else null
         val currentState by rememberUpdatedState(state)
         val autoStart by rememberUpdatedState(onAutoStart)
         LaunchedEffect(reading, resumed) {
@@ -95,7 +96,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (reading) {
                 if (state.loading != null) ModelLoading()
-                else CaptionReader(state, actions,
+                else CaptionReader(state.copy(glasses = glasses), actions,
                     speaker = bindingSpeaker,
                     onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
                     onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
@@ -122,7 +123,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                     when (screen) {
                         1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
                             onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
-                        2 -> SettingsScreen(state, actions, onHistory = { screen = 3 })
+                        2 -> SettingsScreen(state.copy(glasses = glasses), actions, onHistory = { screen = 3 })
                         3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                     }
                 }

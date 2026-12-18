@@ -19,14 +19,18 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val asrWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-asr") }.asCoroutineDispatcher()
     private val speakerWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-speakers") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var asrQueue: Channel<AudioChunk>? = null
-    private var speakerQueue: Channel<AudioChunk>? = null
+    private data class Input(val chunk: AudioChunk, val gap: Boolean = false)
+    private var asrQueue: Channel<Input>? = null
+    private var speakerQueue: Channel<Input>? = null
     private var asrJob: Job? = null
     private var speakerJob: Job? = null
     private var refreshJob: Job? = null
-    private var asr: StreamingAsr? = null
-    private var embedding: SherpaEmbedding? = null
-    private var speechGate: SileroSpeechGate? = null
+    private val recognizer = SessionEngine<StreamingAsr>()
+    private val asr get() = recognizer.value
+    private val embedder = SessionEngine<SherpaEmbedding>()
+    private val embedding get() = embedder.value
+    private val gate = SessionEngine<SileroSpeechGate>()
+    private val speechGate get() = gate.value
     private var full: FullDiarizer? = null
     @Volatile private var currentMode = SpeakerMode.TEXT_ONLY
     val effectiveMode: SpeakerMode get() = currentMode
@@ -84,8 +88,12 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         onChanged()
     }
 
-    suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}): String {
-        stop()
+    suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}) = startSession(mode, null, onLoading)
+    suspend fun startExternal(vad: (Long, Float) -> Unit) = startSession(SpeakerMode.LITE, vad) {}
+
+    private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
+        stopSession(keepEngines = vad != null && externalVad != null)
+        externalVad = vad
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         registry = SpeakerIdRegistry(sessionId)
@@ -101,23 +109,26 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         nemotronNs = 0; embeddingNs = 0; vadNs = 0
         onLoading(LoadStage.SPEECH)
         withContext(asrWorker) {
-            asr = when (preferences.asrModel) {
+            val model = preferences.asrModel
+            recognizer.start(model) { when (model) {
                 "t-one" -> TOneAsr(models.directory("tone"))
                 "gigaam-v4" -> GigaAMV4Asr(models.directory("gigaam-v4"))
                 else -> error("Неизвестная модель распознавания")
-            }.also { it.start(sessionId) }
+            } }.start(sessionId)
         }
         if (mode != SpeakerMode.TEXT_ONLY) onLoading(LoadStage.VOICES)
         try { withContext(speakerWorker) { configureSpeaker(mode) } }
-        catch (e: Exception) { withContext(asrWorker) { asr?.close(); asr = null }; throw e }
+        catch (e: Exception) { withContext(asrWorker) { recognizer.stop() }; throw e }
         active = true
-        val aq = Channel<AudioChunk>(12).also { asrQueue = it }
-        val sq = Channel<AudioChunk>(12).also { speakerQueue = it }
+        fun queue() = if (externalVad == null) Channel<Input>(12) else
+            Channel<Input>(10, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
+        val aq = queue().also { asrQueue = it }
+        val sq = queue().also { speakerQueue = it }
         asrJob = scope.launch(asrWorker) {
             var expected: Long? = null
             try {
-                for (chunk in aq) {
-                    if (expected != null && expected != chunk.startSample) {
+                for ((chunk, gap) in aq) {
+                    if (gap || (expected != null && expected != chunk.startSample)) {
                         // A gap cannot be fed into a stateful stream as contiguous audio.
                         asr?.flush()?.forEach(::acceptResult)
                         asr?.reset()
@@ -137,15 +148,15 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     aq.cancel(); sq.cancel()
                     onError("Распознавание остановлено. Остановите разговор и начните снова.")
                 }
-                runCatching { asr?.close() }.onFailure { logFailure("Pipeline.closeAsr", it) }; asr = null
+                runCatching { recognizer.stop() }.onFailure { logFailure("Pipeline.closeAsr", it) }
             }
         }
         speakerJob = scope.launch(speakerWorker) {
             try {
-                for (chunk in sq) {
+                for ((chunk, gap) in sq) {
                     val t = System.nanoTime()
                     try {
-                        processSpeaker(chunk)
+                        processSpeaker(chunk, gap)
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
@@ -187,7 +198,15 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
 
     /** Called on the recording thread: never waits for ML or UI. */
-    fun accept(chunk: AudioChunk) {
+    fun accept(chunk: AudioChunk) = accept(chunk, false)
+
+    /** Called by one external source, never alongside microphone capture. */
+    fun acceptExternal(frame: ExternalFrame) {
+        val pcm = FloatArray(frame.pcm.size) { frame.pcm[it] / 32768f }
+        accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore)
+    }
+
+    private fun accept(chunk: AudioChunk, gap: Boolean) {
         if (!active) return
         latestMs = chunk.endMs
         capturedSamples += chunk.pcm.size
@@ -195,8 +214,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             recentAudio.addLast(chunk)
             while (recentAudio.isNotEmpty() && chunk.endMs - recentAudio.first().startMs > 30_000) recentAudio.removeFirst()
         }
-        if (asrQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
-        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(chunk)?.isSuccess != true) reportDrop()
+        if (asrQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
+        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
     }
     private fun reportDrop() = synchronized(audioLock) {
         if (!active) return@synchronized
@@ -251,7 +270,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
     private fun configureSpeaker(mode: SpeakerMode) {
         // Close before loading the next engine to avoid double RAM use.
-        releaseSpeakerEngines()
+        if (externalVad == null || mode != SpeakerMode.LITE || full != null) releaseSpeakerEngines()
         fullBudget.reset()
         currentMode = SpeakerMode.TEXT_ONLY
         clearLiteAudio(); liteMemory.clear()
@@ -264,8 +283,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     ?: error("CAM++ не установлен")
                 val vadFile = models.directory("silero").listFiles()?.firstOrNull { it.extension == "onnx" }
                     ?: error("Silero VAD не установлен")
-                embedding = SherpaEmbedding(file)
-                speechGate = SileroSpeechGate(vadFile)
+                embedder.start(file.path) { SherpaEmbedding(file) }
+                gate.start(vadFile.path) { SileroSpeechGate(vadFile) }
             }
             if (mode == SpeakerMode.FULL) {
                 full = NemotronFullDiarizer(models.directory("nemotron"), models.hexagon).also { it.start(sessionId, latestMs) }
@@ -278,18 +297,32 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     }
     private fun releaseSpeakerEngines() {
         runCatching { full?.close() }.onFailure { logFailure("Pipeline.close.full", it) }; full = null
-        runCatching { embedding?.close() }.onFailure { logFailure("Pipeline.close.embedding", it) }; embedding = null
-        runCatching { speechGate?.close() }.onFailure { logFailure("Pipeline.close.speechGate", it) }; speechGate = null
+        runCatching { embedder.stop() }.onFailure { logFailure("Pipeline.close.embedding", it) }
+        runCatching { gate.stop() }.onFailure { logFailure("Pipeline.close.speechGate", it) }
     }
-    private fun processSpeaker(chunk: AudioChunk) {
+    private var externalVad: ((Long, Float) -> Unit)? = null
+    private val vadWindow = FloatArray(8000)
+    private var vadOffset = 0
+
+    private fun processSpeaker(chunk: AudioChunk, gap: Boolean = false) {
         val expected = expectedSpeakerSample
-        if (expected != null && expected != chunk.startSample) {
+        if (gap || (expected != null && expected != chunk.startSample)) {
+            vadOffset = 0
             // Never compare engine-local slots across missing audio.
             registry.newEpoch(); clearLiteAudio(); liteMemory.clear(); matchers.clear(); liteSlots.clear()
             lastLiteEvidenceMs = 0; currentFullSpeakers.clear(); lastFullEmbedding.clear()
                 full?.start(sessionId, chunk.startMs)
         }
         expectedSpeakerSample = chunk.startSample + chunk.pcm.size
+        externalVad?.let { report ->
+            chunk.pcm.copyInto(vadWindow, vadOffset)
+            vadOffset += chunk.pcm.size
+            if (vadOffset == vadWindow.size) {
+                report(expectedSpeakerSample!!, measuredVad(vadWindow))
+                vadOffset = 0
+                vadWindow.fill(0f)
+            }
+        }
         when (currentMode) {
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)
@@ -506,20 +539,26 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     fun bind(id: String, contactId: String?) { store.bindManual(id, contactId); onChanged() }
     fun undo() { store.undoLastBinding(); onChanged() }
     fun deleteContact(id: String) { store.deleteContact(id); onChanged() }
-    suspend fun stop(beforeClear: () -> Unit = {}) {
+    suspend fun stop(beforeClear: () -> Unit = {}) = stopSession(false, beforeClear)
+    suspend fun stopExternal() = stopSession(keepEngines = externalVad != null)
+
+    private suspend fun stopSession(keepEngines: Boolean, beforeClear: () -> Unit = {}) {
         active = false
         asrQueue?.close(); speakerQueue?.close()
         withTimeoutOrNull(4000) { asrJob?.join(); speakerJob?.join() }
         asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin()
         asrQueue = null; speakerQueue = null
-        withContext(asrWorker) { asr?.close(); asr = null }
+        withContext(asrWorker) { recognizer.stop(keepEngines) }
         withContext(speakerWorker) {
             if (currentMode == SpeakerMode.LITE) runCatching { finishLite(::measuredEmbedding) }
                 .onFailure { logFailure("Pipeline.finishLite", it) }
-            releaseSpeakerEngines(); currentMode = SpeakerMode.TEXT_ONLY
+            if (!keepEngines) releaseSpeakerEngines()
+            currentMode = SpeakerMode.TEXT_ONLY
         }
         synchronized(audioLock) { recentAudio.forEach { it.pcm.fill(0f) }; recentAudio.clear() }
         synchronized(lock) { results.clear(); activities.clear() }
+        if (!keepEngines) externalVad = null
+        vadWindow.fill(0f); vadOffset = 0
         clearLiteAudio()
         liteMemory.clear()
         synchronized(lock) { liteVoiceEvidence.clear(); liteAutoEvidence.clear(); fullAutoEvidence.clear() }
