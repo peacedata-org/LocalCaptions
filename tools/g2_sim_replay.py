@@ -40,10 +40,11 @@ def norm(v: np.ndarray) -> np.ndarray:
     return v / max(n, 1e-8)
 
 
-def make_ort_options(threads: int) -> ort.SessionOptions:
+def make_ort_options(threads: int, arena: bool = True) -> ort.SessionOptions:
     so = ort.SessionOptions()
     so.intra_op_num_threads = max(1, threads)
     so.inter_op_num_threads = 1
+    so.enable_cpu_mem_arena = arena
     so.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return so
 
@@ -67,8 +68,8 @@ class GigaAmStreaming:
                 self.pieces.append(f.read(slen).decode("utf-8"))
                 struct.unpack(">I", f.read(4))
 
-        so_small = make_ort_options(1)
-        so_enc = make_ort_options(threads)
+        so_small = make_ort_options(1, arena=False)
+        so_enc = make_ort_options(threads, arena=True)
         self.front = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_frontend.onnx"), so_small, providers=["CPUExecutionProvider"])
         self.enc = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_step.onnx"), so_enc, providers=["CPUExecutionProvider"])
         self.dec = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_decoder.onnx"), so_small, providers=["CPUExecutionProvider"])
@@ -220,7 +221,13 @@ class LiveGuestTracker:
             return
 
         cut = self._adaptive_cut()
-        # Update 2.0 s tracks every 1.0 s (every 2nd hop); keep bounded sliding window per track.
+        # Fast wearer gate: if clearly loud wearer speech and wearer track exists, skip ReDimNet2 entirely.
+        if rms1_db >= cut + 2.5 and any(tr["wearer"] for tr in self.tracks):
+            self.current_is_wearer = True
+            return
+
+        # Update 2.0 s tracks every 1.0 s (every 2nd hop); reuse result on that tick to avoid double inference.
+        used_2s = False
         if self.filled >= 32_000 and (self.hop_count % 2 == 0 or len(self.tracks) < 2):
             w2 = self.buf
             rms2_db = 20.0 * np.log10(float(np.sqrt(np.mean(w2 * w2))) + 1e-8)
@@ -250,9 +257,18 @@ class LiveGuestTracker:
             for tr in self.tracks:
                 tr["wearer"] = float(np.median(tr["rms"])) >= cut
 
-        # Fast wearer gate: if clearly loud wearer speech and wearer track exists, skip 1s embedding.
-        if rms1_db >= cut + 2.5 and any(tr["wearer"] for tr in self.tracks):
-            self.current_is_wearer = True
+            if is_pure and best_i >= 0 and best_s >= 0.45:
+                tr = self.tracks[best_i]
+                self.current_is_wearer = tr["wearer"] or (rms1_db >= cut + 2.0)
+                if not self.current_is_wearer:
+                    if best_i not in self.guest_numbers:
+                        self.guest_numbers[best_i] = len(self.guest_numbers) + 1
+                    num = self.guest_numbers[best_i]
+                    self.current_id = f"g2:guest:{num}"
+                    self.current_label = f"Собеседник {num}"
+                used_2s = True
+
+        if used_2s:
             return
 
         v1 = self.embedder.embed(w1)
@@ -389,9 +405,29 @@ async def run_replay(args: argparse.Namespace) -> None:
     chunk_samples = 2560  # 160 ms
 
     t0 = time.monotonic()
+    was_wearer = False
     for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
+
+        # Skip GigaAM-v4 encoder completely during confirmed wearer speech when hiding wearer captions.
+        if tracker.hide_wearer and tracker.current_is_wearer:
+            hidden_chunks += 1
+            if not was_wearer:
+                asr.reset()
+                was_wearer = True
+            if cur_text:
+                turn_id += 1
+                cur_text = ""
+                cur_speaker_id = ""
+            if args.speed > 0 and not args.dry_run:
+                target = (offset + chunk_samples) / 16_000.0 / args.speed
+                delay = target - (time.monotonic() - t0)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            continue
+        was_wearer = False
+
         pieces = asr.accept(chunk)
 
         if pieces:
