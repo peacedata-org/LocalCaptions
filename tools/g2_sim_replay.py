@@ -516,9 +516,11 @@ async def run_replay(args: argparse.Namespace) -> None:
     cur_text = ""
     cur_speaker_id = ""
     turn_id = 0
+    turn_start_sample = 0
     silent_chunks = 0
     hidden_chunks = 0
     shown_updates = 0
+    relabels = 0
     chunk_samples = 2560  # 160 ms
 
     player: subprocess.Popen[bytes] | None = None
@@ -557,11 +559,23 @@ async def run_replay(args: argparse.Namespace) -> None:
 
         pieces = asr.accept(chunk)
 
-        if pieces:
-            silent_chunks = 0
-            if cur_text and cur_speaker_id and cur_speaker_id != tracker.current_id:
+        # Retroactively relabel a just-started turn (<= 1.8 s old) when the tracker switches speakers
+        # instead of chopping the opening words onto the previous speaker.
+        if cur_text and cur_speaker_id and cur_speaker_id != tracker.current_id:
+            turn_age_s = (offset - turn_start_sample) / 16_000.0
+            if turn_age_s <= 1.8 and captions and captions[-1]["turnId"] == f"sim:{turn_id}":
+                captions[-1]["speakerName"] = tracker.current_label
+                captions[-1]["speaker"] = {"id": tracker.current_id, "kind": "voice"}
+                cur_speaker_id = tracker.current_id
+                relabels += 1
+                if not pieces and not args.dry_run:
+                    await hub.broadcast({"version": 1, "captions": list(captions)})
+            elif pieces:
                 turn_id += 1
                 cur_text = ""
+
+        if pieces:
+            silent_chunks = 0
             cur_speaker_id = tracker.current_id
             for _, piece in pieces:
                 # Never start a brand-new turn with bare punctuation (e.g. "." or ",").
@@ -575,6 +589,8 @@ async def run_replay(args: argparse.Namespace) -> None:
                         captions[-1]["isFinal"] = True
                     turn_id += 1
                     cur_text = ""
+                if not cur_text.strip():
+                    turn_start_sample = offset
                 cur_text += piece
                 clean = cur_text.strip()
                 if not clean:
@@ -626,7 +642,7 @@ async def run_replay(args: argparse.Namespace) -> None:
     dur_s = len(pcm) / 16_000.0
     print(
         f"Replay finished: {dur_s:.1f}s audio in {elapsed:.1f}s (RTF={elapsed/max(dur_s,0.1):.2f}) | "
-        f"caption_updates={shown_updates}, turns={turn_id}, wearer_chunks_hidden={hidden_chunks}, "
+        f"caption_updates={shown_updates}, turns={turn_id}, relabels={relabels}, wearer_chunks_hidden={hidden_chunks}, "
         f"guests_detected={len(tracker.guest_numbers)}"
     )
     if server is not None:
