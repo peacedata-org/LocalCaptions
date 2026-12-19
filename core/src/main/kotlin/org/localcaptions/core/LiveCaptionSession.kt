@@ -73,8 +73,12 @@ open class LiveCaptionSession(
         }
     }
 
-    private fun card(r: AsrResult, g: Group) = Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
-        g.name?.let { registry.resolve("named:$it") }, g.name, isFinal = r.isFinal, uncertain = g.name == null)
+    private fun card(r: AsrResult, g: Group): Caption {
+        val speakerId = g.name?.let { registry.resolve("named:$it") }
+            ?: voiceTrack.guestNumber(g.start, g.end)?.let { registry.resolve("guest:$it") }
+        return Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
+            speakerId, g.name, isFinal = r.isFinal, uncertain = g.name == null)
+    }
 
     private fun text(r: AsrResult, g: Group) = if (g.words.last + 1 >= r.words.size && g.words.first == 0) r.text
         else r.words.slice(g.words).joinToString(" ") { it.text }
@@ -365,6 +369,10 @@ open class LiveCaptionSession(
     /** Feed an external 160 ms wearer log-odds hint (e.g. from GigaAM Layer 1 or G2 hardware). */
     fun offerWearerHint(timeMs: Long, logOdds: Double) = voiceTrack.offerWearerHint(timeMs, logOdds)
 
+    /** Export purity-gated 2.0 s embeddings for a promoted anonymous guest to save into Contacts. */
+    fun exportGuestProfiles(guestNumber: Int, maxSamples: Int = 5): List<FloatArray> =
+        voiceTrack.exportGuestProfiles(guestNumber, maxSamples)
+
     @Volatile var g2Owner: G2Owner? = null
     fun visibleCaptions(): List<Caption> {
         val cards = store.visibleCaptions(contacts)
@@ -375,11 +383,15 @@ open class LiveCaptionSession(
             if (manual != null && contacts.any { it.id == manual.contactId && !it.isSelf })
                 card.copy(contactId = manual.contactId) else card
         }
-        if (!namingConfig.hideWearer) return out
-        return out.filterNot { card ->
+        val filtered = if (!namingConfig.hideWearer) out else out.filterNot { card ->
             card.speakerId == G2Owner.SELF ||
                 (self != null && card.contactId == self && !card.uncertain && !card.overlap) ||
                 voiceTrack.isWearer(card.startMs, card.endMs)
+        }
+        val holdMs = namingConfig.uncertainHoldMs
+        if (holdMs <= 0L) return filtered
+        return filtered.filterNot { card ->
+            !card.isFinal && card.uncertain && card.contactId == null && latestMs - card.startMs < holdMs
         }
     }
 

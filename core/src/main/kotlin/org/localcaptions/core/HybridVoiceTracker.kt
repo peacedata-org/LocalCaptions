@@ -23,17 +23,20 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private class WStep(val filtered: DoubleArray, val evidence: DoubleArray)
 
     private class Track(
-        val vecs: MutableList<FloatArray>,
-        val times: MutableList<Long>,
+        val vecs: ArrayDeque<FloatArray>,
+        val times: ArrayDeque<Long>,
         var cent: FloatArray,
-        val rmsDbs: MutableList<Double>,
+        val rmsDbs: ArrayDeque<Double>,
+        var hits: Int = 1,
         var bound: Int = -1,
         var isWearer: Boolean = false,
+        var guestNum: Int? = null,
     )
 
     private val audio2s = FloatArray(WINDOW_2S)
     private var filled = 0
     private var sinceReading = 0
+    private var hopCount = 0
     private var people = emptyList<String>()
     private var ownerIdx = -1
     private var contactCentroids = emptyList<FloatArray>()
@@ -46,6 +49,13 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private var firstLabel = 0L
     private var last: DoubleArray? = null
 
+    private val guestLabels = ArrayDeque<Int?>()
+    private var guestFirstLabel = 0L
+    private var currentGuestTrack: Track? = null
+    private var pendingGuestTrack: Track? = null
+    private var pendingGuestStreak = 0
+    private var afterPause = true
+
     private val wOpen = ArrayDeque<WStep>()
     private val wLabels = ArrayDeque<Boolean>()
     private var wFirstLabel = 0L
@@ -54,11 +64,13 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private var endMs = 0L
 
     @Synchronized override fun clear() {
-        audio2s.fill(0f); filled = 0; sinceReading = 0
+        audio2s.fill(0f); filled = 0; sinceReading = 0; hopCount = 0
         people = emptyList(); ownerIdx = -1; contactCentroids = emptyList()
         prev2sVec = null; prev2sCentre = -100L
         tracks.clear()
         open.clear(); labels.clear(); firstLabel = 0L; last = null
+        guestLabels.clear(); guestFirstLabel = 0L
+        currentGuestTrack = null; pendingGuestTrack = null; pendingGuestStreak = 0; afterPause = true
         wOpen.clear(); wLabels.clear(); wFirstLabel = 0L; wLast = null; wHints.clear()
         endMs = 0L
     }
@@ -104,17 +116,20 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             offset += n; filled += n; sinceReading += n
             if (sinceReading < HOP) continue
             sinceReading = 0
+            hopCount++
             if (filled < WINDOW_1S) continue
 
             val win1 = audio2s.copyOfRange(WINDOW_2S - WINDOW_1S, WINDOW_2S)
             val rms1 = rms(win1)
             val rms1Db = 20.0 * log10(rms1 + 1e-8)
             val audible1 = rms1 >= MIN_RMS
-            val vec1 = if (audible1) extract(win1)?.let(::normalizeEmbedding) else null
+            if (!audible1) synchronized(this) { afterPause = true }
 
+            val promotedGuests = synchronized(this) { tracks.count { it.guestNum != null } }
+            val runLong = filled >= WINDOW_2S && (promotedGuests < 2 || hopCount % 2 == 0)
             val vec2: FloatArray?
             val rms2Db: Double
-            if (filled >= WINDOW_2S) {
+            if (runLong) {
                 val win2 = audio2s.copyOf()
                 val r2 = rms(win2)
                 rms2Db = 20.0 * log10(r2 + 1e-8)
@@ -122,6 +137,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             } else {
                 vec2 = null; rms2Db = -80.0
             }
+            val vec1 = if (audible1) extract(win1)?.let(::normalizeEmbedding) else null
 
             val endNowMs = chunk.startMs + offset / 16
             val centre1 = (endNowMs - WINDOW_1S / 32) / STEP_MS
@@ -181,6 +197,11 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             }
             scores = eff
             val (_, wRmsMid) = adaptiveWearerThresholds()
+            val cal = tuning.wearerCalibration
+            if (cal != null && cal.embedding.size == vec1.size) {
+                val calSim = cosine(vec1, cal.embedding).toFloat()
+                if (calSim > wTrMax) wTrMax = calSim
+            }
             wLlr = if (tuning.glassesMode) {
                 val eEv = ((rms1Db - wRmsMid) * 0.35).coerceIn(-3.0, 3.0)
                 val vEv = if (wTrMax > -0.5f) {
@@ -193,16 +214,20 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             wLlr = 0.0
         }
 
-        val gap = if (labels.isEmpty() && open.isEmpty()) WINDOW_1S / 32 / STEP_MS.toInt()
+        val activeGuest = if (vec1 != null && rms1Db >= GUEST_SPEECH_FLOOR_DB) resolveGuest(vec1, rms1Db) else null
+
+        val gap = if (labels.isEmpty() && open.isEmpty() && guestLabels.isEmpty()) WINDOW_1S / 32 / STEP_MS.toInt()
         else HOP / 16 / STEP_MS.toInt() - 1
-        if (labels.isEmpty() && open.isEmpty()) {
+        if (labels.isEmpty() && open.isEmpty() && guestLabels.isEmpty()) {
             firstLabel = centre1 - gap
             wFirstLabel = firstLabel
+            guestFirstLabel = firstLabel
         }
         val startStep = centre1 - gap
         repeat(gap) { i ->
             if (people.isNotEmpty()) push(null)
             if (tuning.glassesMode) pushWearer(wHints.remove(startStep + i) ?: 0.0)
+            pushGuest(activeGuest)
         }
         if (people.isNotEmpty()) {
             push(scores)
@@ -212,6 +237,56 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             pushWearer(wLlr + (wHints.remove(centre1) ?: 0.0))
             while (wOpen.size > W_LAG) decideWearer()
         }
+        pushGuest(activeGuest)
+    }
+
+    private fun pushGuest(num: Int?) {
+        guestLabels.addLast(num)
+        if (guestLabels.size > 600) { guestLabels.removeFirst(); guestFirstLabel++ }
+    }
+
+    private fun resolveGuest(vec: FloatArray, rms1Db: Double): Int? {
+        val promoted = tracks.filter { !it.isWearer && it.guestNum != null }
+        if (promoted.isEmpty()) return null
+        val (wTrackCut, _) = adaptiveWearerThresholds()
+        if (tuning.glassesMode && rms1Db >= wTrackCut + 2.0) return null
+
+        var bestTr: Track? = null
+        var bestS = -1.0
+        for (tr in promoted) {
+            val s = cosine(vec, tr.cent)
+            if (s > bestS) { bestS = s; bestTr = tr }
+        }
+        if (bestTr == null || bestS < GUEST_MATCH_FLOOR) return currentGuestTrack?.guestNum
+
+        val cur = currentGuestTrack
+        if (cur == null || promoted.none { it === cur }) {
+            currentGuestTrack = bestTr
+            pendingGuestTrack = null
+            pendingGuestStreak = 0
+        } else if (bestTr === cur) {
+            pendingGuestTrack = null
+            pendingGuestStreak = 0
+        } else {
+            val curS = cosine(vec, cur.cent)
+            val margin = if (afterPause) GUEST_SWITCH_PAUSE else GUEST_SWITCH_MARGIN
+            if (bestS >= curS + margin) {
+                if (pendingGuestTrack === bestTr) pendingGuestStreak++ else {
+                    pendingGuestTrack = bestTr; pendingGuestStreak = 1
+                }
+                val needed = if (afterPause || bestS >= curS + GUEST_FAST_MARGIN) 1 else 2
+                if (pendingGuestStreak >= needed) {
+                    currentGuestTrack = bestTr
+                    pendingGuestTrack = null
+                    pendingGuestStreak = 0
+                }
+            } else {
+                pendingGuestTrack = null
+                pendingGuestStreak = 0
+            }
+        }
+        afterPause = false
+        return currentGuestTrack?.guestNum
     }
 
     private fun updateTracks(
@@ -220,6 +295,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         rms2Db: Double,
         profiles: Map<String, List<FloatArray>>,
     ) {
+        if (rms2Db < GUEST_SPEECH_FLOOR_DB) return
         val isPure = prev2sVec == null || centre2 - prev2sCentre > 5 ||
             cosine(v2, prev2sVec!!) >= TRACK_PURE
         prev2sVec = v2
@@ -234,32 +310,71 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         val trId = when {
             bestTr >= 0 && bestSim >= TRACK_JOIN -> {
                 val tr = tracks[bestTr]
+                tr.hits++
                 if (isPure && (tr.times.isEmpty() || centre2 - tr.times.last() >= 15)) {
-                    tr.vecs.add(v2); tr.times.add(centre2); tr.rmsDbs.add(rms2Db)
+                    tr.vecs.addLast(v2); tr.times.addLast(centre2); tr.rmsDbs.addLast(rms2Db)
+                    if (tr.vecs.size > MAX_TRACK_VECS) {
+                        tr.vecs.removeFirst(); tr.times.removeFirst(); tr.rmsDbs.removeFirst()
+                    }
                     tr.cent = meanNorm(tr.vecs)
                 }
                 bestTr
             }
-            isPure && tracks.size < MAX_TRACKS -> {
-                tracks.add(Track(mutableListOf(v2), mutableListOf(centre2), v2.copyOf(), mutableListOf(rms2Db)))
-                tracks.lastIndex
+            // Dead-zone [TRACK_NEW_MAX .. TRACK_JOIN]: neither corrupts centroids nor spawns phantom speakers.
+            bestSim < TRACK_NEW_MAX && (isPure || tracks.size < 2) -> {
+                if (tracks.size >= MAX_TRACKS) {
+                    val stale = tracks.indexOfFirst { it.guestNum == null && it.bound < 0 && it.hits == 1 }
+                    if (stale >= 0) tracks.removeAt(stale)
+                }
+                if (tracks.size < MAX_TRACKS) {
+                    tracks.add(Track(
+                        ArrayDeque<FloatArray>().apply { addLast(v2) },
+                        ArrayDeque<Long>().apply { addLast(centre2) },
+                        v2.copyOf(),
+                        ArrayDeque<Double>().apply { addLast(rms2Db) },
+                    ))
+                    tracks.lastIndex
+                } else -1
             }
             else -> -1
         }
 
+        val cal = tuning.wearerCalibration
         if (tuning.glassesMode) {
             val (wTrackCut, _) = adaptiveWearerThresholds()
             for (tr in tracks) {
                 val medRms = median(tr.rmsDbs)
                 val ownerMatch = ownerIdx >= 0 && tr.vecs.size >= 2 &&
                     contactScore(tr.cent, ownerIdx, profiles) >= 0.50
-                tr.isWearer = medRms >= wTrackCut || (medRms >= wTrackCut - 4.0 && ownerMatch)
+                val calMatch = cal != null && cal.embedding.size == tr.cent.size &&
+                    cosine(tr.cent, cal.embedding) >= 0.52
+                tr.isWearer = medRms >= wTrackCut ||
+                    (medRms >= wTrackCut - 4.0 && (ownerMatch || calMatch)) ||
+                    (calMatch && medRms >= cal.rmsDb - 8.0)
+                if (tr.isWearer) tr.guestNum = null
             }
         }
 
+        // Promote clean non-wearer tracks to neutral guest numbers (1, 2, ...).
+        val usedNums = tracks.mapNotNullTo(mutableSetOf()) { it.guestNum }
+        for (tr in tracks) {
+            if (tr.isWearer || tr.guestNum != null) continue
+            val medRms = median(tr.rmsDbs)
+            val neededHits = if (tuning.glassesMode && medRms in GUEST_SPEECH_FLOOR_DB..-22.0 && usedNums.size < 2) 2 else 3
+            if (tr.hits < neededHits) continue
+            if (tuning.glassesMode && medRms >= -21.0 && tracks.size < 2 && cal == null) continue
+            var num = 1
+            while (num in usedNums) num++
+            tr.guestNum = num
+            usedNums.add(num)
+        }
+
+        mergeTracks()
+
         val k = people.size
-        if (trId >= 0 && !tracks[trId].isWearer && k > 0) {
-            val tr = tracks[trId]
+        val activeTr = if (trId in tracks.indices) tracks[trId] else null
+        if (activeTr != null && !activeTr.isWearer && k > 0) {
+            val tr = activeTr
             if (tr.bound < 0 && tr.vecs.size >= VERIFY_MIN_SEGS) {
                 val sc = DoubleArray(k) { ci -> contactScore(tr.cent, ci, profiles) }
                 val top = sc.indices.maxBy { sc[it] }
@@ -271,9 +386,8 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                     }
                     val segMed = median(segScores.map { it[top] })
                     val segAgree = segScores.count { it.indices.maxBy { j -> it[j] } == top }.toDouble() / segScores.size
-                    val otherSc = tracks.withIndex()
-                        .filter { (oi, o) -> oi != trId && o.vecs.size >= 2 && !o.isWearer }
-                        .maxOfOrNull { (_, o) -> contactScore(o.cent, top, profiles) } ?: 0.0
+                    val otherSc = tracks.filter { o -> o !== tr && o.vecs.size >= 2 && !o.isWearer }
+                        .maxOfOrNull { o -> contactScore(o.cent, top, profiles) } ?: 0.0
                     if (topSc >= VERIFY_POOL_TH && segMed >= VERIFY_SEG_TH && segAgree >= 0.80 &&
                         topSc - secSc >= VERIFY_MARGIN && topSc - otherSc >= COHORT_MARGIN
                     ) {
@@ -284,10 +398,40 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         }
     }
 
+    private fun mergeTracks() {
+        var i = 0
+        while (i < tracks.size) {
+            var j = i + 1
+            while (j < tracks.size) {
+                var a = tracks[i]
+                var b = tracks[j]
+                if (a.isWearer == b.isWearer && cosine(a.cent, b.cent) >= TRACK_MERGE) {
+                    if (a.guestNum == null && b.guestNum != null) {
+                        tracks[i] = b; tracks[j] = a; a = b; b = tracks[j]
+                    }
+                    for (k in b.vecs.indices) {
+                        a.vecs.addLast(b.vecs[k]); a.times.addLast(b.times[k]); a.rmsDbs.addLast(b.rmsDbs[k])
+                        if (a.vecs.size > MAX_TRACK_VECS) {
+                            a.vecs.removeFirst(); a.times.removeFirst(); a.rmsDbs.removeFirst()
+                        }
+                    }
+                    a.hits += b.hits
+                    if (a.bound < 0) a.bound = b.bound
+                    a.cent = meanNorm(a.vecs)
+                    if (currentGuestTrack === b) currentGuestTrack = a
+                    if (pendingGuestTrack === b) pendingGuestTrack = a
+                    tracks.removeAt(j)
+                } else j++
+            }
+            i++
+        }
+    }
+
     private fun adaptiveWearerThresholds(): Pair<Double, Double> {
+        val cal = tuning.wearerCalibration
         val meds = tracks.filter { it.vecs.size >= 2 }.map { median(it.rmsDbs) }
-        if (meds.size >= 2) {
-            val hi = meds.max()
+        val hi = maxOf(meds.maxOrNull() ?: Double.NEGATIVE_INFINITY, cal?.rmsDb ?: Double.NEGATIVE_INFINITY)
+        if (hi.isFinite()) {
             val far = meds.filter { it < hi - 6.0 }
             if (far.isNotEmpty()) {
                 val lo = median(far)
@@ -295,6 +439,10 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                     val mid = 0.65 * hi + 0.35 * lo
                     return (mid + 0.5).coerceIn(-20.0, -15.5) to mid.coerceIn(-20.0, -16.0)
                 }
+            }
+            if (cal != null) {
+                val mid = (cal.rmsDb - 5.0).coerceIn(-21.0, -15.5)
+                return (mid + 0.5) to mid
             }
         }
         return WEARER_TRACK_RMS to WEARER_RMS_MID
@@ -335,6 +483,30 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         var hits = 0
         for (i in first..lastIdx) if (wLabels[i]) hits++
         return hits * 2 > (lastIdx - first + 1)
+    }
+
+    @Synchronized override fun guestNumber(start: Long, end: Long): Int? {
+        if (guestLabels.isEmpty()) return null
+        val a = (start - tuning.emissionLagMs).coerceAtLeast(0)
+        val b = (end - tuning.emissionLagMs).coerceAtLeast(a + 1)
+        val first = (a / STEP_MS - guestFirstLabel).toInt().coerceAtLeast(0)
+        val lastIdx = ((b - 1) / STEP_MS - guestFirstLabel).toInt().coerceAtMost(guestLabels.size - 1)
+        if (lastIdx < first) return null
+        val counts = mutableMapOf<Int, Int>()
+        for (i in first..lastIdx) guestLabels[i]?.let { counts[it] = (counts[it] ?: 0) + 1 }
+        val top = counts.maxByOrNull { it.value } ?: return null
+        return top.key.takeIf { top.value * 2 >= (lastIdx - first + 1) }
+    }
+
+    @Synchronized override fun exportGuestProfiles(guestNumber: Int, maxSamples: Int): List<FloatArray> {
+        if (maxSamples <= 0) return emptyList()
+        val tr = tracks.firstOrNull { !it.isWearer && it.guestNum == guestNumber } ?: return emptyList()
+        if (tr.vecs.size < EXPORT_MIN_SEGS) return emptyList()
+        if (tr.vecs.size <= maxSamples) return tr.vecs.map { it.copyOf() }
+        return List(maxSamples) { i ->
+            val idx = i * (tr.vecs.size - 1) / (maxSamples - 1).coerceAtLeast(1)
+            tr.vecs[idx].copyOf()
+        }
     }
 
     @Synchronized private fun over(start: Long, end: Long, earlyCommit: Boolean, value: (Label) -> String?): String? {
@@ -446,9 +618,18 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         private const val STAY = 0.995
         private const val SHARPNESS = 20.0
         private const val EARLY_SURE = 0.997
-        private const val TRACK_JOIN = 0.45
+        private const val TRACK_JOIN = 0.48
+        private const val TRACK_NEW_MAX = 0.34
+        private const val TRACK_MERGE = 0.56
         private const val TRACK_PURE = 0.40
-        private const val MAX_TRACKS = 16
+        private const val MAX_TRACKS = 10
+        private const val MAX_TRACK_VECS = 40
+        private const val GUEST_SPEECH_FLOOR_DB = -36.0
+        private const val GUEST_MATCH_FLOOR = 0.36
+        private const val GUEST_SWITCH_MARGIN = 0.11
+        private const val GUEST_SWITCH_PAUSE = 0.07
+        private const val GUEST_FAST_MARGIN = 0.22
+        private const val EXPORT_MIN_SEGS = 6
         private const val VERIFY_MIN_SEGS = 3
         private const val VERIFY_POOL_TH = 0.68
         private const val VERIFY_SEG_TH = 0.48

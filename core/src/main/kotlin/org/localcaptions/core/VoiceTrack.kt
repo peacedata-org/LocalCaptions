@@ -2,6 +2,13 @@ package org.localcaptions.core
 
 import kotlin.math.exp
 
+/** Optional one-time wearer calibration anchor (frozen embedding + close-talk RMS baseline). */
+data class WearerCalibration(val embedding: FloatArray, val rmsDb: Double) {
+    override fun equals(other: Any?): Boolean = other is WearerCalibration &&
+        rmsDb == other.rmsDb && embedding.contentEquals(other.embedding)
+    override fun hashCode(): Int = 31 * embedding.contentHashCode() + rmsDb.hashCode()
+}
+
 /** [floor]: a stranger's expected similarity. [sure]: posterior needed to show a name. */
 data class NameTracking(
     val floor: Float = .45f,
@@ -11,6 +18,8 @@ data class NameTracking(
     val glassesMode: Boolean = false,
     val hideWearer: Boolean = false,
     val emissionLagMs: Long = 0,
+    val uncertainHoldMs: Long = 0,
+    val wearerCalibration: WearerCalibration? = null,
 )
 
 /**

@@ -116,4 +116,60 @@ class HybridVoiceTrackerTest {
         tracker.flush()
         assertTrue(tracker.isWearer(1_000, 2_500))
     }
+
+    @Test
+    fun unknownStrangersReceiveDistinctNeutralGuestNumbersAndCanExportProfiles() {
+        val tracker = HybridVoiceTracker(NameTracking(useHybrid = true, glassesMode = true))
+        val guest1 = basis(0)
+        val guest2 = basis(1)
+
+        // 0..12 s: Stranger 1 speaks at far-field amplitude (-26 dB ~ 0.07) -> >= 6 clean 2s segments
+        for (sec in 0 until 12) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.07f)), emptyList(), emptyMap(), null) { guest1 }
+        }
+        // 12..18 s: Stranger 2 speaks at far-field amplitude
+        for (sec in 12 until 18) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.07f)), emptyList(), emptyMap(), null) { guest2 }
+        }
+        tracker.flush()
+
+        assertEquals(1, tracker.guestNumber(4_000, 10_000))
+        assertEquals(2, tracker.guestNumber(15_000, 17_000))
+        val exported = tracker.exportGuestProfiles(1, maxSamples = 5)
+        assertEquals(5, exported.size)
+        assertTrue(exported.all { cosine(it, guest1) > 0.99 })
+        // Guest 2 spoke only 6s (< 6 clean spaced 2s segments), so export returns empty until enough clean speech accumulates.
+        assertTrue(tracker.exportGuestProfiles(2).isEmpty())
+    }
+
+    @Test
+    fun wearerCalibrationHidesWearerFromSecondZero() {
+        val wearerVec = basis(0)
+        val cal = WearerCalibration(embedding = wearerVec, rmsDb = -13.0)
+        val tracker = HybridVoiceTracker(NameTracking(useHybrid = true, glassesMode = true, wearerCalibration = cal))
+        // Even moderate-volume wearer speech (-17 dB ~ amplitude 0.20) with no guest contrast yet is detected immediately.
+        for (sec in 0 until 3) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.20f)), emptyList(), emptyMap(), null) { wearerVec }
+        }
+        tracker.flush()
+        assertTrue(tracker.isWearer(1_000, 2_500))
+    }
+
+    @Test
+    fun uncertainHoldMsSuppressesFreshUncertainCardsUntilElapsed() {
+        val session = object : LiveCaptionSession(
+            naming = NameTracking(useHybrid = true, glassesMode = true, uncertainHoldMs = 550L),
+        ) {
+            fun setClock(ms: Long) { latestMs = ms }
+            fun push(r: AsrResult) = acceptResult(r)
+        }
+        session.setClock(1_200L)
+        session.push(AsrResult("seg-1", 1_000L, 1_200L, "Привет", isFinal = false))
+        // Only 200 ms elapsed (< 550 ms) and uncertain -> held back!
+        assertTrue(session.visibleCaptions().isEmpty())
+
+        session.setClock(1_600L)
+        // 600 ms elapsed (>= 550 ms) -> now visible!
+        assertEquals(listOf("Привет"), session.visibleCaptions().map { it.text })
+    }
 }
