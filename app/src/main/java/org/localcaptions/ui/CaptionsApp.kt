@@ -93,38 +93,40 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         BackHandler(enabled = screen != 0) { screen = 0 }
         LaunchedEffect(sessionActive) { if (!sessionActive) bindingSpeaker = null }
 
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            if (reading) {
-                if (state.loading != null) ModelLoading()
-                else CaptionReader(state.copy(glasses = glasses), actions,
-                    speaker = bindingSpeaker,
-                    onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
-                    onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
-                    onHistory = { bindingSpeaker = null; screen = 3 },
-                    onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark, highlight = highlight, onHighlight = { highlight = it })
-            } else Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing,
-                topBar = {
-                    if (screen != 3) Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
-                        TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
-                    }
-                },
-            ) { inset ->
-                Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
-                    state.error?.let { error ->
-                        Surface(color = MaterialTheme.colorScheme.errorContainer) {
-                            Column(Modifier.fillMaxWidth().heightIn(max = if (compactChrome) 100.dp else 200.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                                Text(error, color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                                TextButton(onClick = actions.onDismissError) { Text("Понятно") }
+        Column(Modifier.fillMaxSize()) {
+            if (state.reportRecording) ReportBanner(actions)
+            Surface(Modifier.fillMaxWidth().weight(1f), color = MaterialTheme.colorScheme.background) {
+                if (reading) {
+                    if (state.loading != null) ModelLoading()
+                    else CaptionReader(state.copy(glasses = glasses), actions,
+                        speaker = bindingSpeaker,
+                        onSpeaker = { bindingSpeaker = it.speakerId }, onCloseSpeaker = { bindingSpeaker = null },
+                        onSettings = { bindingSpeaker = null; screen = 2 }, onContacts = { bindingSpeaker = null; screen = 1 },
+                        onMicrophone = { actions.onRefreshInputs(); microphoneVisible = true }, dark = dark, highlight = highlight, onHighlight = { highlight = it })
+                } else Scaffold(
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    topBar = {
+                        if (screen != 3) Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(horizontal = 20.dp, vertical = if (compactChrome) 6.dp else 12.dp)) {
+                            TextButton(onClick = { screen = 0 }) { Text("← К чтению") }
+                        }
+                    },
+                ) { inset ->
+                    Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
+                        state.error?.let { error ->
+                            Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                                Column(Modifier.fillMaxWidth().heightIn(max = if (compactChrome) 100.dp else 200.dp).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                                    Text(error, color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                    TextButton(onClick = actions.onDismissError) { Text("Понятно") }
+                                }
                             }
                         }
-                    }
-                    when (screen) {
-                        1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
-                            onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
-                        2 -> SettingsScreen(state.copy(glasses = glasses), actions, onHistory = { screen = 3 })
-                        3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
+                        when (screen) {
+                            1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
+                                onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
+                            2 -> SettingsScreen(state.copy(glasses = glasses), actions, onHistory = { screen = 3 })
+                            3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
+                        }
                     }
                 }
             }
@@ -140,7 +142,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
 
         if (microphoneVisible) MicrophoneSheet(state, actions) { microphoneVisible = false }
 
-        state.enrollment?.let { EnrollmentDialog(it, state.contacts.firstOrNull { c -> c.id == it.contactId }, actions) }
+        state.enrollment?.let { EnrollmentDialog(it, state.contacts.firstOrNull { c -> c.id == it.contactId }, actions, state.reportRecording) }
         LaunchedEffect(reading, state.error) {
             if (reading && state.error != null) {
                 kotlinx.coroutines.delay(8_000)

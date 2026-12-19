@@ -29,7 +29,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val uiDirty = Channel<Unit>(Channel.CONFLATED)
     private val recognizer = SessionEngine<StreamingAsr>()
     private val asr get() = recognizer.value
-    private val embedder = SessionEngine<SherpaEmbedding>()
+    private val embedder = SessionEngine<SpeakerEmbedding>()
     private val embedding get() = embedder.value
     private val gate = SessionEngine<SileroSpeechGate>()
     private val speechGate get() = gate.value
@@ -82,12 +82,21 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             (matchers.keys + liteSlots.keys).forEach(store::revokeAutomatic)
             matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); clearLiteAudio()
         }
+        val calibrationChanged = preferences.wearerProfileId?.let { id ->
+            profiles.firstOrNull { it.id == id }?.contactId != vectors.firstOrNull { it.id == id }?.contactId
+        } == true
         contacts = value; profiles = vectors
+        if (externalVad != null && calibrationChanged) resetTracking()
         onChanged()
     }
     fun takeHistorySamples() = historySamples.take()
     fun updatePreferences(value: AppPreferences) {
+        val old = preferences
         preferences = value
+        if (old.wearerProfileId != value.wearerProfileId || old.wearerContactId != value.wearerContactId ||
+            old.automaticRecognition != value.automaticRecognition) scope.launch(speakerWorker) {
+            if (externalVad != null) resetTracking()
+        }
         if (!value.saveSummaries) takeHistorySamples()
         onChanged()
     }
@@ -95,27 +104,19 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}) = startSession(mode, null, onLoading)
     suspend fun startExternal(mode: SpeakerMode, vad: (Long, Float) -> Unit) = startSession(mode, vad) {}
 
+    private fun resetTracking() {
+        wearerMismatchReported = false
+        val glasses = externalVad != null
+        val calibration = if (glasses && preferences.automaticRecognition) {
+            preferences.glassesCalibration(profiles)
+        } else null
+        configureTracking(NameTracking(useHybrid = true, glassesMode = glasses, wearerCalibration = calibration))
+    }
+
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
-        wearerMismatchReported = false
-        val isGlasses = vad != null
-        val ownerId = preferences.wearerContactId ?: contacts.firstOrNull { it.isSelf }?.id
-        val wearerCal = if (isGlasses && ownerId != null && preferences.wearerRmsDb != null) {
-            val ownerVecs = profiles.filter { it.contactId == ownerId && it.quality.usable }.map { it.embedding }
-            if (ownerVecs.isNotEmpty()) {
-                val sum = FloatArray(ownerVecs.first().size)
-                for (v in ownerVecs) if (v.size == sum.size) for (i in sum.indices) sum[i] += v[i]
-                WearerCalibration(normalizeEmbedding(sum), preferences.wearerRmsDb!!.toDouble())
-            } else null
-        } else null
-        configureTracking(NameTracking(
-            useHybrid = true,
-            glassesMode = isGlasses,
-            hideWearer = isGlasses,
-            uncertainHoldMs = if (isGlasses) 550L else 0L,
-            wearerCalibration = wearerCal,
-        ))
+        resetTracking()
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         g2Owner = null
@@ -236,7 +237,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     val rtf = metricsSnapshot().rtf
                     val audioNs = capturedSamples * (1e9 / 16000)
                     onMetrics(("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d" +
-                        " · ASR: %.2f · Nemotron: %.2f · CAM++: %.2f · VAD: %.2f").format(
+                        " · ASR: %.2f · Nemotron: %.2f · Голос: %.2f · VAD: %.2f").format(
                         rtf, dropped, store.allCaptions().size, asrComputeNs / audioNs,
                         nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs))
                 }
@@ -251,6 +252,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     /** Called by one external source, never alongside microphone capture. */
     fun acceptExternal(frame: ExternalFrame) {
         g2Owner?.add(frame)
+        frame.role?.let { role -> offerWearerHint(frame.startSample / 16, if (role == SpeakerRole.SELF) 1.0 else -1.0) }
         val pcm = FloatArray(frame.pcm.size) { frame.pcm[it] / 32768f }
         accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore)
     }
@@ -328,11 +330,11 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         registry.newEpoch()
         try {
             if (mode != SpeakerMode.TEXT_ONLY) {
-                val file = models.directory("campplus").listFiles()?.firstOrNull { it.extension == "onnx" }
-                    ?: error("CAM++ не установлен")
+                val glasses = externalVad != null
                 val vadFile = models.directory("silero").listFiles()?.firstOrNull { it.extension == "onnx" }
                     ?: error("Silero VAD не установлен")
-                embedder.start(file.path) { SherpaEmbedding(file) }
+                val voiceModel = preferences.voiceModel(glasses)
+                embedder.start(voiceModel.id) { models.openSpeaker(voiceModel) }
                 gate.start(vadFile.path) { SileroSpeechGate(vadFile) }
             }
             if (mode == SpeakerMode.FULL) {
@@ -341,9 +343,11 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             if (externalVad != null) {
                 vadOffset = 0
                 g2Owner = if (mode == SpeakerMode.TEXT_ONLY) null else (g2Owner ?: G2Owner(sessionId)).apply {
-                    clusterGuests = mode == SpeakerMode.LITE
+                    // Hybrid supplies neutral guest numbers. Do not recluster with a second identity system.
+                    clusterGuests = false
                 }
             }
+            setOwnerOnly(mode == SpeakerMode.OWNER)
             currentMode = mode
         } catch (failure: Exception) {
             releaseSpeakerEngines()
@@ -383,6 +387,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         when (currentMode) {
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)
+            SpeakerMode.OWNER -> embedding?.let { advanceOwner(chunk, it.modelId, it.modelVersion, ::measuredEmbedding) }
             SpeakerMode.FULL -> {
                 val start = System.nanoTime()
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
@@ -402,6 +407,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                 val confirmed = raw.mapNotNull { a -> registry.known(a.sessionSpeakerId)?.let { a.copy(sessionSpeakerId = it) } }
                 currentFullSpeakers.addAll(confirmed.map { it.sessionSpeakerId })
                 identifyFull(confirmed, chunk.endMs)
+                embedding?.let { advanceNames(chunk, it.modelId, it.modelVersion, ::measuredEmbedding) }
                 realign()
             }
         }
@@ -607,6 +613,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { recognizer.stop(keepEngines) }
         withContext(speakerWorker) {
+            if (currentMode == SpeakerMode.OWNER) finishOwner()
             if (currentMode == SpeakerMode.LITE) runCatching { finishLite(::measuredEmbedding) }
                 .onFailure { logFailure("Pipeline.finishLite", it) }
             if (!keepEngines) releaseSpeakerEngines()

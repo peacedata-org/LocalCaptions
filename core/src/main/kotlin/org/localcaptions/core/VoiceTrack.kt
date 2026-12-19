@@ -95,6 +95,24 @@ internal class VoiceTrack(private val tuning: NameTracking) : VoiceTracker {
     override fun name(start: Long, end: Long) = over(start - tuning.guardMs, end + tuning.guardMs) { it.name }
     override fun leaning(start: Long, end: Long) = over(start, end) { it.leaning }
 
+    /** A single Nemotron turn may include pauses. Require a majority of settled, high-confidence
+     * steps and reject even a weak preference for a different contact anywhere in the turn. */
+    @Synchronized override fun fullName(start: Long, end: Long): String? {
+        val first = (start / STEP_MS - firstLabel).toInt()
+        val last = ((end - 1) / STEP_MS - firstLabel).toInt()
+        if (first < 0 || last >= labels.size || last < first) return null
+        var candidate: String? = null
+        var votes = 0
+        for (i in first..last) {
+            val step = labels[i]
+            val person = step.leaning ?: continue
+            if (candidate != null && candidate != person) return null
+            candidate = person
+            if (step.name != null) votes++
+        }
+        return candidate?.takeIf { votes * STEP_MS >= 500 && votes * 2 > last - first + 1 }
+    }
+
     @Synchronized private fun over(start: Long, end: Long, value: (Label) -> String?): String? {
         val first = (start / STEP_MS - firstLabel).toInt()
         val last = ((end - 1) / STEP_MS - firstLabel).toInt()

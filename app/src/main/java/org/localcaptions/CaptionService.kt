@@ -25,8 +25,8 @@ class CaptionService : Service() {
         val stop = PendingIntent.getService(this, 0, Intent(this, CaptionService::class.java).setAction("stop"),
             PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Пара слов слушает").setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Остановить", stop).build()).build()
+            .setContentTitle("Пара слов · Even G2").setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Отключить очки", stop).build()).build()
         startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         if (session == null) {
             val runtime = captions.acquire { CaptionRuntime(application) }

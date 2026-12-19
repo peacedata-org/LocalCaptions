@@ -68,9 +68,64 @@ internal class CaptionRuntime(private val app: Application) {
         @Volatile var output: CaptionSink? = null
         var tracks = G2Snapshots()
         val features = G2Features()
+        val input = G2Input { frame -> reports.frame(frame); features.add(frame); pipeline.acceptExternal(frame) }
+
+        fun pause(value: Boolean) {
+            input.pause(value)
+            update { it.copy(listening = !value && output != null, paused = value,
+                status = when {
+                    value -> "Субтитры на паузе · очки подключены"
+                    output == null -> "Ожидание подключения очков"
+                    else -> "Звук с очков Even G2"
+                }) }
+        }
+
+        suspend fun endConversation() {
+            input.pause(true)
+            synchronized(this@CaptionRuntime) {
+                update { it.copy(g2Stopped = true, listening = false, paused = false, busy = true) }
+                device.clear()
+            }
+            try {
+                pipeline.stopExternal()
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                logFailure("G2.stop", failure)
+                showError("Не удалось полностью остановить распознавание. Переподключите очки.")
+            } finally {
+                pipeline.store.clear(); pipeline.takeHistorySamples()
+                features.clear(); summaryBuffer.clear()
+                update { it.copy(captions = emptyList(), mutedVoices = emptySet(), canUndoBinding = false,
+                    busy = false, status = "Разговор завершён") }
+            }
+        }
+
+        suspend fun resume() {
+            if (output == null) { showError("Откройте плагин в Even"); return }
+            if (state.value.g2Stopped) {
+                update { it.copy(busy = true) }
+                try {
+                    startRecognition(state.value.dictation)
+                    update { it.copy(g2Stopped = false) }
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    showError("Не удалось запустить распознавание для очков")
+                    return
+                } finally { update { it.copy(busy = false) } }
+            }
+            pause(false)
+        }
+
+        private suspend fun startRecognition(dictation: Boolean) {
+            val ready = state.value
+            pipeline.startExternal(ready.preferences.g2StartMode(ready.fullModeAvailable, dictation), features::vad)
+            tracks = G2Snapshots()
+            update { it.copy(loading = it.loading.settled(), activeMode = pipeline.effectiveMode, dictation = dictation) }
+        }
 
         private suspend fun endExternal() {
             output = null
+            if (sampleWatch != null) lostSampleLocked()
             receiver?.cancelAndJoin()
             receiver = null
             if (session == null) pipeline.stop() else pipeline.stopExternal()
@@ -92,26 +147,25 @@ internal class CaptionRuntime(private val app: Application) {
                 device.onFailure = { sessionScope.launch {
                     if (session === this@G2Session) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
                 } }
+                device.onSent = reports::sent
                 device.onControl = { control ->
+                    if (control !is G2Control.Head) reports.log("G2 control=${control.javaClass.simpleName}")
                     val epoch = device.generation
                     if (control != G2Control.Gap) sessionScope.launch { operations.withLock session@{
                         if (session !== this@G2Session || device.generation != epoch) return@session
                         endExternal()
                         if (control !is G2Control.Start) return@session
                         try {
-                            val ready = state.value
-                            val mode = ready.preferences.g2StartMode(ready.fullModeAvailable, control.mode == G2Mode.DICTATION)
-                            pipeline.startExternal(mode, features::vad)
+                            val stopped = state.value.g2Stopped
+                            if (!stopped) startRecognition(control.mode == G2Mode.DICTATION)
                             if (device.generation != epoch) return@session
-                            tracks = G2Snapshots()
                             output = device.sink(epoch)
-                            update { it.copy(listening = true, loading = it.loading.settled(), activeMode = pipeline.effectiveMode,
-                                dictation = control.mode == G2Mode.DICTATION, status = "Звук с очков Even G2") }
+                            if (!stopped) pause(input.paused)
                             val source: ExternalAudioSource = device
                             val frames = source.frames
                             if (device.generation != epoch) return@session
                             receiver = sessionScope.launch(Dispatchers.Default) {
-                                frames.collect { frame -> features.add(frame); pipeline.acceptExternal(frame) }
+                                frames.collect(input::accept)
                             }
                         } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) {
                             endExternal()
@@ -119,7 +173,7 @@ internal class CaptionRuntime(private val app: Application) {
                         }
                     } }
                 }
-                update { it.copy(g2Enabled = true, loading = it.loading.settled(), status = "Ожидание подключения очков") }
+                update { it.copy(g2Enabled = true, profileCounts = profileCounts(true), loading = it.loading.settled(), status = "Ожидание подключения очков") }
                 device.start()
             }
         }
@@ -132,10 +186,11 @@ internal class CaptionRuntime(private val app: Application) {
                         starting = false
                         if (disable) settings.update { it.copy(g2Enabled = false) }
                         if (session === this@G2Session) {
+                            if (sampleWatch != null) lostSampleLocked()
                             session = null
                             withContext(Dispatchers.IO) { device.close() }
                             endExternal()
-                            update { it.copy(g2Enabled = false, status = "Очки отключены") }
+                            update { it.copy(g2Enabled = false, profileCounts = profileCounts(false), g2Stopped = false, paused = false, status = "Очки отключены") }
                         }
                     }
                 } finally { done() }
@@ -145,6 +200,7 @@ internal class CaptionRuntime(private val app: Application) {
     private val contactRefresh = Mutex()
     private val mutable = MutableStateFlow(AppUiState(busy = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
     val state: StateFlow<AppUiState> = mutable.asStateFlow()
+    private val reports = SupportReports(app) { showError("Не удалось записать отчёт. Проверьте свободное место.") }
     @Volatile private var contacts = emptyList<Contact>()
     @Volatile private var profiles = emptyList<VoiceProfile>()
     @Volatile private var enrollment: EnrollmentRecorder? = null
@@ -192,6 +248,19 @@ internal class CaptionRuntime(private val app: Application) {
     fun cancelNpu() { preparation?.cancel() }
 
     init {
+        failureReports = reports
+        update { it.copy(reportRecording = reports.enabled) }
+        scope.launch {
+            state.map { ui ->
+                "listening=${ui.listening} paused=${ui.paused} g2=${ui.g2Enabled} mode=${ui.activeMode} " +
+                    "voice=${ui.preferences.voiceModel(ui.g2Enabled).id} asr=${ui.preferences.asrModel} npu=${ui.npu.status} " +
+                    "dictation=${ui.dictation} calibrated=${ui.preferences.wearerProfileId != null} error=${ui.error != null}"
+            }.distinctUntilChanged().collect { reports.log(it) }
+        }
+        scope.launch { while (isActive) {
+            delay(1000)
+            if (state.value.reportRecording != reports.enabled) update { it.copy(reportRecording = reports.enabled) }
+        } }
         val npuProbe = scope.launch {
             val status = withContext(Dispatchers.IO) {
                 models.jitKey?.let { key ->
@@ -213,13 +282,13 @@ internal class CaptionRuntime(private val app: Application) {
         }
         capture.onLevel = { level -> update { it.copy(signalLevel = level,
             enrollment = it.enrollment?.takeIf { e -> e.recording && e.isProbe }?.copy(signalLevel = level) ?: it.enrollment) } }
-        capture.onError = { message -> update { it.copy(error = message) } }
+        capture.onError = { message -> reports.log("audio capture error", true); update { it.copy(error = message) } }
         capture.onBluetoothFallback = { preference { it.copy(preferredInputId = capture.builtInId(), preferBuiltInInput = true) } }
         capture.onInterrupted = { message ->
             if (state.value.listening) pause(message)
             else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
         }
-        pipeline.onError = { message -> update { it.copy(error = message) } }
+        pipeline.onError = { message -> reports.log("pipeline error", true); update { it.copy(error = message) } }
         pipeline.onModeChanged = { mode ->
             update { it.copy(activeMode = mode) }
             if (session == null) preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
@@ -229,7 +298,13 @@ internal class CaptionRuntime(private val app: Application) {
             if (session == null) preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
         }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
-        pipeline.onMetrics = { metrics -> update { it.copy(diagnosticSummary = metrics + " · thermal: ${power.currentThermalStatus}") } }
+        pipeline.onMetrics = { metrics ->
+            val summary = metrics + " · thermal: ${power.currentThermalStatus}"
+            val last = state.value.captions.lastOrNull()
+            reports.log("$summary g2AgeMs=${session?.device?.frameAgeMs()} endMs=${last?.endMs} " +
+                "self=${last?.isSelf} known=${last?.contactId != null} uncertain=${last?.uncertain} overlap=${last?.overlap}")
+            update { it.copy(diagnosticSummary = summary) }
+        }
         val changes = Channel<Unit>(Channel.CONFLATED)
         pipeline.onChanged = { changes.trySend(Unit) }
         scope.launch(Dispatchers.Default) {
@@ -246,8 +321,9 @@ internal class CaptionRuntime(private val app: Application) {
                 setSummaryEnabled(prefs.saveSummaries)
                 // Persisted Android device IDs may change after reconnect/reboot. Revalidate each launch.
                 val actualPrefs = if (prefs.preferBuiltInInput) prefs.copy(preferredInputId = capture.builtInId()) else prefs
-                update { it.copy(preferences = actualPrefs, preferencesLoaded = true) }
                 pipeline.updatePreferences(actualPrefs)
+                update { it.copy(preferences = actualPrefs, preferencesLoaded = true,
+                    profileCounts = profileCounts(it.g2Enabled, actualPrefs)) }
             }
         }
         scope.launch {
@@ -283,12 +359,54 @@ internal class CaptionRuntime(private val app: Application) {
         val (c, p) = repository.snapshot()
         pipeline.updateContacts(c, p)
         contacts = c; profiles = p
-        update { it.copy(contacts = c, profileCounts = p.groupingBy { it.contactId }.eachCount()) }
+        update { it.copy(contacts = c, profileCounts = profileCounts(it.g2Enabled)) }
     }
+    private fun profileCounts(glasses: Boolean, prefs: AppPreferences = state.value.preferences): Map<String, Int> {
+        val model = prefs.voiceModel(glasses)
+        return profiles.filter { it.modelId == model.id && it.modelVersion == model.version }
+            .groupingBy { it.contactId }.eachCount()
+    }
+
+    private fun selectG2VoiceModel(model: VoiceModel) { scope.launch { operations.withLock {
+        val current = state.value
+        if (!current.canChooseG2VoiceModel || current.preferences.g2VoiceModel == model) return@withLock
+        if (!models.isInstalled(model.id)) { showError("Модель ${model.label} не установлена"); return@withLock }
+        try {
+            settings.selectG2Model(model)
+            // Do not let a queued start use the previous engine or calibration.
+            withTimeoutOrNull(5_000) { state.first { it.preferences.g2VoiceModel == model } }
+                ?: showError("Не удалось подтвердить смену модели. Проверьте настройки.")
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            showError("Не удалось сохранить выбор модели голоса")
+        }
+    } } }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
+    suspend fun report(minutes: Int, parts: Set<ReportPart>): android.content.Intent? {
+        if (state.value.reportBusy || parts.isEmpty()) return null
+        update { it.copy(reportBusy = true) }
+        return try {
+            reports.share(minutes, parts).also { if (it == null) showError("За это время нет выбранных записей.") }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            logFailure("Report.export", e); showError("Не удалось собрать отчёт. Выберите меньший период."); null
+        } finally { update { it.copy(reportBusy = false) } }
+    }
+
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
+        onReportRecording = { enabled ->
+            reports.enable(enabled); update { it.copy(reportRecording = reports.enabled) }
+        },
+        onClearReport = { scope.launch {
+            if (state.value.reportBusy) return@launch
+            update { it.copy(reportBusy = true, reportRecording = false) }
+            try { reports.clear() } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                showError("Не удалось удалить записи отчёта.")
+            } finally { update { it.copy(reportBusy = false) } }
+        } },
         g2FrameAgeMs = { session?.device?.frameAgeMs() },
         onG2 = { enabled -> if (enabled) requestMicrophone { setG2(true) } else setG2(false) },
         onDictation = { enabled -> update { it.copy(dictation = enabled) }; refreshCaptions() },
@@ -329,6 +447,7 @@ internal class CaptionRuntime(private val app: Application) {
                 .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
         onCreateSpeakerContact = { speaker, contact, remember -> scope.launch {
+            if (isOwnVoice(speaker)) return@launch
             runCatching {
                 val id = repository.upsert(contact)
                 bindSpeaker(speaker, id)
@@ -341,7 +460,10 @@ internal class CaptionRuntime(private val app: Application) {
         } } },
         onDeleteContact = { id -> scope.launch { operations.withLock {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
-            runCatching { repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id) }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
+            runCatching {
+                repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id)
+                settings.forgetWearer(id)
+            }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
         } } },
         onSaveAndEnroll = { contact -> scope.launch {
             runCatching { repository.upsert(contact) }
@@ -354,9 +476,16 @@ internal class CaptionRuntime(private val app: Application) {
         onRetryPhrase = { scope.launch { operations.withLock { enrollment?.retryPhrase() } } },
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
-        onWearerContact = { id -> preference { it.copy(wearerContactId = id) } },
-        onCalibrateWearer = { requestMicrophone { calibrateWearer() } },
-        onClearWearerCalibration = { preference { it.copy(wearerRmsDb = null) } },
+        onG2VoiceModel = ::selectG2VoiceModel,
+        onWearerContact = { id -> preference { it.selectWearer(id) } },
+        onCalibrateWearer = { startEnrollment(null) },
+        onClearWearerCalibration = { scope.launch { operations.withLock {
+            val id = state.value.preferences.wearerProfileId
+            runCatching {
+                if (id?.startsWith("g2:") == true) repository.deleteProfile(id)
+                settings.update { it.copy(wearerRmsDb = null, wearerProfileId = null) }
+            }.onFailure { showError("Не удалось сбросить калибровку") }
+        } } },
         onBindSpeaker = ::bindSpeaker,
         onRememberSpeaker = { speaker, contact -> rememberSpeaker(speaker, contact) },
         onUndoBinding = { summaryBuffer.undoBinding(); pipeline.undo() },
@@ -367,8 +496,12 @@ internal class CaptionRuntime(private val app: Application) {
     private fun refreshModels() {
         val tone = models.isInstalled("tone"); val camp = models.isInstalled("campplus"); val full = models.isInstalled("nemotron")
         val giga = models.isInstalled("gigaam-v4")
+        val redim = UiModel(ReDimNet2Embedding.MODEL_ID, "ReDimNet2-B3 · G2",
+            "Проверка голосов с очков", "Отдельные образцы для очков. На телефоне используется CAM++.",
+            models.isInstalled(ReDimNet2Embedding.MODEL_ID))
         update { it.copy(liteModeAvailable = camp, fullModeAvailable = full,
             models = listOf(
+                redim,
                 UiModel("t-one", "T-one · русский", "Потоковые субтитры", "Локальная ONNX-модель, 8 кГц. Входит в APK; сегментные отметки времени приблизительные.", tone, selectableAsr = true),
                 UiModel("campplus", "CAM++", "Знакомые голоса", "Голосовые векторы локально. Пороги требуют проверки на ваших голосах.", camp),
                 UiModel("nemotron", "Nemotron · FULL", "До 8 собеседников", "LiteRT GPU FP32, low-latency, AOSC/FIFO. Совместимость и скорость проверяются на телефоне.", full),
@@ -396,27 +529,33 @@ internal class CaptionRuntime(private val app: Application) {
         if (!models.isInstalled(catalogId)) { showError("Сначала установите и проверьте выбранную модель распознавания"); return@withLock }
         settings.update { it.copy(asrModel = id) }
     } } }
+    private fun isOwnVoice(speaker: String) = speaker == G2Owner.SELF ||
+        state.value.captions.lastOrNull { it.speakerId == speaker }?.isSelf == true
+
     private fun bindSpeaker(speaker: String, contact: String?) {
+        if (isOwnVoice(speaker)) return
         summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact)
     }
-    private fun refreshCaptions() {
+    @Synchronized private fun refreshCaptions() {
         recordSummaryCaptions()
         val byId = contacts.associateBy { it.id }
-        val captions = pipeline.visibleCaptions().map { caption ->
+        val glasses = session
+        val current = state.value
+        val dictation = glasses != null && current.dictation
+        if (glasses != null && (current.paused || current.g2Stopped)) return
+        val visible = pipeline.visibleCaptions(conversation = glasses != null && !dictation).mapNotNull { caption ->
             val contact = byId[caption.contactId]
-            val owner = caption.speakerId == org.localcaptions.core.G2Owner.SELF
+            if (glasses != null && dictation &&
+                (caption.speakerId != G2Owner.SELF || !hasCaptionSpeaker(caption.speakerId, caption.uncertain, caption.overlap) ||
+                    caption.detectedSpeakerIds.size > 1 || caption.speakerId?.let(pipeline.store::binding)?.source == BindingSource.MANUAL ||
+                    !glasses.features.voiced(caption.startMs, caption.endMs))) return@mapNotNull null
+            val owner = if (glasses != null) caption.speakerId == G2Owner.SELF else contact?.isSelf == true
             val name = if (owner) "Я" else contact?.name ?: caption.speakerId?.let(pipeline::speakerName)
-                ?: if (session != null) "Собеседник" else "Речь"
+                ?: if (glasses != null) "Собеседник" else "Речь"
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
-                startMs = caption.startMs, endMs = caption.endMs, isSelf = owner || contact?.isSelf == true)
+                startMs = caption.startMs, endMs = caption.endMs, isSelf = owner)
         }
-        val glasses = session
-        val visible = if (glasses != null && state.value.dictation) captions.filter {
-            it.isSelf && !it.uncertain && !it.overlap &&
-                it.speakerId?.let(pipeline.store::binding)?.source != BindingSource.MANUAL &&
-                glasses.features.voiced(it.startMs, it.endMs)
-        } else captions
         glasses?.output?.let { sink ->
             val muted = visible.mapNotNull { caption ->
                 val contact = byId[caption.contactId]
@@ -424,7 +563,9 @@ internal class CaptionRuntime(private val app: Application) {
                     if (contact != null) contact.type == ContactType.EXCLUDED else id in state.value.mutedVoices
                 }
             }.toSet()
-            sink.publish(glasses.tracks.build(visible, muted) { glasses.features.direction(it.startMs, it.endMs) })
+            sink.publish(glasses.tracks.build(visible, muted, ownerOnly = current.activeMode == SpeakerMode.OWNER) {
+                glasses.features.direction(it.startMs, it.endMs)
+            })
         }
         update { it.copy(captions = visible, canUndoBinding = pipeline.store.canUndo) }
     }
@@ -438,7 +579,7 @@ internal class CaptionRuntime(private val app: Application) {
     fun autoStart() { if (state.value.preferences.g2Enabled) setG2(true) else if (!manuallyPaused) start(automatic = true) }
     private fun start(automatic: Boolean = false) { scope.launch { operations.withLock {
         if (glassesActive) {
-            if (!automatic) showError("Начните разговор в плагине «Пара слов» в Even")
+            if (!automatic && state.value.enrollment == null) session?.resume()
             return@withLock
         }
         if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
@@ -466,6 +607,7 @@ internal class CaptionRuntime(private val app: Application) {
             }
             val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
+                reports.samples(chunk, ReportPart.TALK, false)
                 pipeline.accept(chunk)
             }
             val wav = if (BuildConfig.DEBUG) debugInputWav else null
@@ -510,7 +652,10 @@ internal class CaptionRuntime(private val app: Application) {
         } else id
     }
     fun stop() {
-        if (glassesActive) { setG2(false); return }
+        if (glassesActive) {
+            scope.launch { operations.withLock { if (state.value.enrollment == null) session?.endConversation() } }
+            return
+        }
         if (stopping) return; stopping = true
         val endedAt = System.currentTimeMillis()
         capture.requestStop()
@@ -597,17 +742,77 @@ internal class CaptionRuntime(private val app: Application) {
             bluetoothInputAccepted = it.bluetoothInputAccepted || bluetooth) }
         // Engine epoch resets on the next verified route if needed.
     } } }
-    private fun startEnrollment(id: String) { scope.launch { operations.withLock {
-        if (glassesActive) return@withLock
-        if (state.value.busy) return@withLock
+    private var sampleWatch: Job? = null
+    private fun sampleReady(): Boolean {
+        if (!glassesActive) return true
+        val g2 = session
+        if (g2?.output != null && (g2.device.frameAgeMs() ?: Long.MAX_VALUE) < 1500) return true
+        showError("Нет звука с очков. Откройте плагин в Even и проверьте микрофон.")
+        return false
+    }
+
+    private fun startSampleLocked(part: ReportPart, accept: (AudioChunk) -> Unit) {
+        check(screenVisible)
+        val g2 = session
+        fun deliver(chunk: AudioChunk) {
+            reports.samples(chunk, part, g2 != null)
+            accept(chunk)
+        }
+        reports.log("sample start $part glasses=${g2 != null}", true)
+        if (g2 == null) {
+            check(!starting)
+            capture.start("sample-${java.util.UUID.randomUUID()}", validInput()) { chunk ->
+                try { deliver(chunk) } finally { chunk.pcm.fill(0f) }
+            }
+            return
+        }
+        g2.input.sample(::deliver)
+        sampleWatch = scope.launch {
+            while (isActive) {
+                delay(500)
+                if ((g2.device.frameAgeMs() ?: Long.MAX_VALUE) > 2000) {
+                    operations.withLock {
+                        if (sampleWatch === coroutineContext.job) {
+                            sampleWatch = null
+                            lostSampleLocked()
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private suspend fun lostSampleLocked() {
+        discardEnrollmentLocked()
+        showError("Запись прервана: пропал звук с очков. Проверьте подключение и повторите запись.")
+    }
+
+    private suspend fun stopSampleLocked() {
+        sampleWatch?.cancel(); sampleWatch = null
+        reports.log("sample stop", true)
+        val g2 = session
+        if (g2 != null) g2.input.sample(null) else withContext(Dispatchers.IO) { capture.stop() }
+    }
+
+    /** A null contact requests a short calibration for the selected glasses wearer. */
+    private fun startEnrollment(id: String?) { scope.launch { operations.withLock {
+        if (!sampleReady()) return@withLock
+        val owner = if (id == null) {
+            if (session == null) { showError("Подключите очки и откройте плагин в Even"); return@withLock }
+            val selected = state.value.preferences.wearerContactId
+            if (selected == null) contacts.firstOrNull { it.isSelf } ?: Contact.self("Я")
+            else contacts.firstOrNull { it.id == selected } ?: run { showError("Выберите владельца очков"); return@withLock }
+        } else null
+        if (state.value.busy) { showError("Дождитесь окончания подготовки"); return@withLock }
         if (state.value.enrollment?.recording == true) { showError("Сначала остановите текущую запись"); return@withLock }
         update { it.copy(busy = true, error = null) }
         try {
-            if (state.value.listening) {
+            if (state.value.listening && !glassesActive) {
                 pauseLocked(null); resumeAfterEnrollment = true
             }
             enrollment?.close()
-            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker).also { enrollment = it }
+            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker, state.value.preferences.voiceModel(glassesActive)).also { enrollment = it }
             recorder.onUpdate = progressUpdate@{ progress ->
                 if (enrollment !== recorder) return@progressUpdate
                 val wasRecording = state.value.enrollment?.recording == true
@@ -615,10 +820,20 @@ internal class CaptionRuntime(private val app: Application) {
                 if (wasRecording && !progress.recording) scope.launch {
                     operations.withLock {
                         if (enrollment === recorder && !progress.recording && probeTarget == null) {
-                            withContext(Dispatchers.IO) { capture.stop() }
+                            stopSampleLocked()
                             if (progress.canSave) try { recorder.save { vectors ->
-                                repository.saveProfiles(vectors, consent = true)
-                                refreshContacts()
+                                if (owner == null) {
+                                    repository.saveProfiles(vectors, consent = true)
+                                    refreshContacts()
+                                } else {
+                                    val profile = vectors.single()
+                                    val db = checkNotNull(recorder.calibrationRmsDb)
+                                    if (contacts.none { it.id == owner.id }) check(repository.upsert(owner) == owner.id)
+                                    repository.saveCalibration(profile, consent = true)
+                                    refreshContacts()
+                                    check(profiles.any { it.id == profile.id })
+                                    settings.update { it.copy(wearerContactId = owner.id, wearerRmsDb = db, wearerProfileId = profile.id) }
+                                }
                             } }
                             catch (failure: Exception) {
                                 logFailure("VM.saveEnrollment", failure)
@@ -630,14 +845,13 @@ internal class CaptionRuntime(private val app: Application) {
                 }
             }
             recorder.onError = ::showError
-            recorder.start(id)
-            val session = "enroll-${java.util.UUID.randomUUID()}"
-            check(screenVisible) { "Откройте экран приложения перед записью профиля" }
-            capture.start(session, validInput()) { chunk ->
-                try { recorder.accept(chunk) } finally { chunk.pcm.fill(0f) }
-            }
+            recorder.onQuality = { reports.log(it) }
+            val external = glassesActive
+            if (external) startSampleLocked(if (owner != null) ReportPart.CALIBRATION else ReportPart.CONTACT, recorder::accept)
+            recorder.start(id ?: checkNotNull(owner).id, calibrating = owner != null)
+            if (!external) startSampleLocked(ReportPart.CONTACT, recorder::accept)
         } catch (failure: Exception) { logFailure("VM.startEnrollment", failure);
-            withContext(Dispatchers.IO) { capture.stop() }
+            stopSampleLocked()
             val failed = enrollment
             enrollment = null
             runCatching { failed?.stop() }.onFailure { logFailure("VM.stopFailedEnrollment", it) }; failed?.close()
@@ -652,7 +866,7 @@ internal class CaptionRuntime(private val app: Application) {
         val recorder = enrollment ?: return
         scope.launch { operations.withLock {
             if (enrollment !== recorder) return@withLock
-            withContext(Dispatchers.IO) { capture.stop() }
+            stopSampleLocked()
             recorder.stop()
         } }
     }
@@ -660,7 +874,7 @@ internal class CaptionRuntime(private val app: Application) {
     private fun cancelEnrollment() { scope.launch { operations.withLock { if (state.value.enrollment != null) discardEnrollmentLocked() } } }
     private suspend fun discardEnrollmentLocked() {
         probeTimer?.cancel(); probeTimer = null; probeTarget = null
-        withContext(Dispatchers.IO) { capture.stop() }
+        stopSampleLocked()
         probeRing.clear(); probeEvaluator?.close(); probeEvaluator = null
         val old = enrollment; enrollment = null
         runCatching { old?.stop() }.onFailure { logFailure("VM.discardEnrollment", it) }; old?.close()
@@ -671,95 +885,42 @@ internal class CaptionRuntime(private val app: Application) {
         if (resumeAfterEnrollment) { resumeAfterEnrollment = false; if (screenVisible && state.value.paused) start() }
     }
     private fun testVoice(id: String) { scope.launch { operations.withLock {
-        if (glassesActive) return@withLock
-        if (state.value.listening || state.value.paused || state.value.busy || state.value.enrollment?.recording == true) {
+        if (!sampleReady()) return@withLock
+        if ((!glassesActive && (state.value.listening || state.value.paused)) || state.value.busy || state.value.enrollment?.recording == true) {
             showError("Сначала остановите запись или разговор"); return@withLock
         }
-        if (profiles.none { it.contactId == id }) {
-            showError("У контакта ещё нет голосового профиля. Нажмите «Записать голос»."); return@withLock
+        val model = state.value.preferences.voiceModel(glassesActive)
+        if (profiles.none { it.contactId == id && it.modelId == model.id && it.modelVersion == model.version }) {
+            showError("Нет образца для ${model.label}. Нажмите «Записать голос»."); return@withLock
         }
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
-        update { it.copy(enrollment = UiEnrollment(id, recording = true,
-            qualityMessage = "Произнесите новую естественную фразу в течение шести секунд. Запись используется только для проверки и не сохраняется.", isProbe = true)) }
+        update { it.copy(error = null, enrollment = UiEnrollment(id, recording = true, isProbe = true,
+            qualityMessage = "Говорите обычным голосом шесть секунд. Эта проверка не изменяет голосовой профиль.")) }
         try {
-            check(screenVisible) { "Откройте экран приложения перед проверкой голоса" }
-            capture.start("probe-${java.util.UUID.randomUUID()}", validInput()) { chunk ->
+            startSampleLocked(ReportPart.CONTACT) { chunk ->
                 probeRing.append(chunk)
-                update { old -> old.copy(enrollment = old.enrollment?.copy(elapsedSeconds = (probeRing.durationMs / 1000).toInt(), signalLevel = old.signalLevel)) }
+                update { old -> old.copy(enrollment = old.enrollment?.copy(elapsedSeconds = (probeRing.durationMs / 1000).toInt(), signalLevel = enrollmentLevel(chunk.pcm))) }
             }
             probeTimer = scope.launch { delay(6000); finishProbe() }
         } catch (failure: Exception) { logFailure("VM.testVoice", failure);
+            stopSampleLocked()
             probeTarget = null; probeRing.clear()
             update { it.copy(enrollment = null, error = "Не удалось записать проверочную фразу") }
-        }
-    } } }
-    private fun calibrateWearer() { scope.launch { operations.withLock {
-        if (glassesActive) { showError("Сначала выключите режим очков, чтобы записать калибровку"); return@withLock }
-        if (state.value.listening || state.value.paused || state.value.busy || state.value.enrollment?.recording == true) {
-            showError("Сначала остановите запись или разговор"); return@withLock
-        }
-        enrollment?.close(); enrollment = null
-        probeTarget = CALIBRATE_WEARER_TARGET; probeRing.clear()
-        update { it.copy(enrollment = UiEnrollment(CALIBRATE_WEARER_TARGET, recording = true,
-            qualityMessage = "Говорите обычным голосом 6 секунд. Сохранятся только числовой профиль и уровень громкости, без записи аудио.", isProbe = true)) }
-        try {
-            check(screenVisible) { "Откройте экран приложения перед калибровкой" }
-            capture.start("cal-${java.util.UUID.randomUUID()}", validInput()) { chunk ->
-                probeRing.append(chunk)
-                update { old -> old.copy(enrollment = old.enrollment?.copy(elapsedSeconds = (probeRing.durationMs / 1000).toInt(), signalLevel = old.signalLevel)) }
-            }
-            probeTimer = scope.launch { delay(6000); finishProbe() }
-        } catch (failure: Exception) { logFailure("VM.calibrateWearer", failure);
-            probeTarget = null; probeRing.clear()
-            update { it.copy(enrollment = null, error = "Не удалось записать калибровку голоса") }
         }
     } } }
     private fun finishProbe() { scope.launch { operations.withLock {
         val id = probeTarget ?: return@withLock
         probeTarget = null; probeTimer?.cancel(); probeTimer = null
-        withContext(Dispatchers.IO) { capture.stop() }
+        stopSampleLocked()
         val audio = probeRing.snapshot()
         probeRing.clear()
-        if (id == CALIBRATE_WEARER_TARGET) {
-            update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
-                qualityMessage = "Сохраняем калибровку голоса владельца…")) }
-            var embedder: SherpaEmbedding? = null
-            try {
-                check(audio != null && audio.pcm.size >= 24_000) { "Слишком короткая запись" }
-                val rms = kotlin.math.sqrt(audio.pcm.sumOf { (it * it).toDouble() } / audio.pcm.size)
-                val rmsDb = 20.0 * kotlin.math.log10(rms + 1e-8)
-                val file = models.directory("campplus").listFiles()?.firstOrNull { it.extension == "onnx" }
-                    ?: error("CAM++ не установлен")
-                embedder = SherpaEmbedding(file)
-                val vec = withContext(Dispatchers.IO) { embedder.extract(audio.pcm) }
-                val selectedId = state.value.preferences.wearerContactId
-                val owner = contacts.firstOrNull { it.id == selectedId }
-                    ?: contacts.firstOrNull { it.isSelf }
-                    ?: Contact.self("Я").let { c -> c.copy(id = repository.upsert(c)) }
-                val profile = VoiceProfile(
-                    contactId = owner.id,
-                    modelId = embedder.modelId,
-                    modelVersion = embedder.modelVersion,
-                    embedding = vec,
-                    quality = ProfileQuality(cleanSpeechMs = (audio.pcm.size / 16L).coerceAtLeast(1500L), clippingFraction = 0f, overlap = false),
-                )
-                repository.saveProfiles(listOf(profile), consent = true)
-                settings.update { it.copy(wearerContactId = owner.id, wearerRmsDb = rmsDb.toFloat()) }
-                update { it.copy(enrollment = it.enrollment?.copy(busy = false,
-                    qualityMessage = "Калибровка готова для «${owner.name}» (%.1f дБ). Реплики владельца в очках будут скрываться с первой секунды.".format(rmsDb))) }
-            } catch (failure: Exception) { logFailure("VM.finishCalibration", failure)
-                update { it.copy(enrollment = it.enrollment?.copy(busy = false,
-                    qualityMessage = "Не удалось откалибровать голос. Повторите запись в спокойном месте.")) }
-            } finally { audio?.pcm?.fill(0f); runCatching { embedder?.close() } }
-            return@withLock
-        }
         update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
             qualityMessage = "Сравниваем новую фразу с защищёнными профилями…")) }
         try {
             val target = contacts.firstOrNull { it.id == id } ?: throw IllegalStateException("Контакт удалён")
             check(audio != null)
-            val probe = VoiceProbe(models).also { probeEvaluator = it }
+            val probe = VoiceProbe(models, state.value.preferences.voiceModel(glassesActive)).also { probeEvaluator = it }
             val result = probe.evaluate(audio, target, contacts, profiles)
             update { it.copy(enrollment = it.enrollment?.copy(busy = false, qualityMessage = result)) }
         } catch (failure: Exception) { logFailure("VM.finishProbe", failure);
@@ -767,6 +928,7 @@ internal class CaptionRuntime(private val app: Application) {
         } finally { audio?.pcm?.fill(0f); probeEvaluator?.close(); probeEvaluator = null }
     } } }
     private fun rememberSpeaker(speaker: String, contact: String) { scope.launch { operations.withLock {
+        if (isOwnVoice(speaker)) return@withLock
         runCatching {
             val voices = pipeline.rememberSpeaker(speaker, contact)
             repository.saveProfiles(voices, consent = true)
@@ -774,7 +936,7 @@ internal class CaptionRuntime(private val app: Application) {
         }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
     } } }
     private fun pause(message: String?) {
-        if (glassesActive) { setG2(false); return }
+        if (glassesActive) { session?.pause(true); return }
         capture.requestStop()
         scope.launch { operations.withLock { if (state.value.listening) pauseLocked(message) } }
     }
@@ -787,6 +949,7 @@ internal class CaptionRuntime(private val app: Application) {
     /** Foreground-only capture; a paused conversation remains volatile until ended or process death. */
     fun onForeground(owner: Any) {
         foreground.resume(owner)
+        reports.foreground = true; reports.log("foreground")
         scope.launch {
             val ready = state.first { it.preferencesLoaded && !it.busy }
             if (screenVisible && ready.preferences.g2Enabled && !glassesActive &&
@@ -796,7 +959,11 @@ internal class CaptionRuntime(private val app: Application) {
     }
     fun onBackground(owner: Any) {
         if (!foreground.stop(owner)) return
-        if (glassesActive) return
+        reports.foreground = false; reports.log("background", true)
+        if (glassesActive) {
+            if (state.value.enrollment?.recording == true) cancelEnrollment()
+            return
+        }
         // AudioRecord must stop now, even when operations is occupied compiling a GPU graph.
         // Serialized cleanup below can finish later; it cannot start another capture in the background.
         capture.requestStop()
@@ -804,6 +971,8 @@ internal class CaptionRuntime(private val app: Application) {
         if (state.value.listening) pause(null)
     }
     fun close() {
+        if (failureReports === reports) failureReports = null
+        reports.close()
         scope.cancel()
         power.removeThermalStatusListener(thermalListener)
         capture.requestStop()
@@ -816,9 +985,5 @@ internal class CaptionRuntime(private val app: Application) {
             finally { try { pipeline.stop() }
                 finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() } }
         }
-    }
-
-    private companion object {
-        const val CALIBRATE_WEARER_TARGET = "__wearer_calibration__"
     }
 }

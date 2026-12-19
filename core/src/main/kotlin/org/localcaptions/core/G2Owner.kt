@@ -23,6 +23,7 @@ class G2Owner(session: String? = null) {
     private var lastUnknown = -1L
     private val frames = sortedMapOf<Long, Pair<Boolean, Boolean>>()
     private val turns = java.util.TreeMap<Long, Boolean>()
+    private val missingRole = java.util.TreeMap<Long, Boolean>()
     private var next = 0L
     private var state: Boolean? = null
     private var pending = false
@@ -32,6 +33,7 @@ class G2Owner(session: String? = null) {
         val at = frame.startSample / 16
         if (frame.gapBefore) lastGap = at
         if (frame.role == null) lastUnknown = at
+        if (missingRole.lastEntry()?.value != (frame.role == null)) missingRole[at] = frame.role == null
         if (frame.gapBefore || turns.isEmpty()) {
             frames.clear()
             next = at
@@ -67,14 +69,21 @@ class G2Owner(session: String? = null) {
         frames.headMap(next - 500).clear()
     }
 
-    @Synchronized fun split(c: Caption, selfContact: String?): List<Caption> {
+    @Synchronized fun split(c: Caption, selfContact: String?, conversation: Boolean = false, wearer: Boolean = false): List<Caption> {
         val guests = this.guests
-        fun owner(ms: Long) = turns.floorEntry(ms)?.value == true
+        fun owner(ms: Long) = if (missingRole.floorEntry(ms)?.value == true) wearer else turns.floorEntry(ms)?.value == true
         fun label(part: Caption, self: Boolean): Caption {
+            if (conversation && part.overlap) return part.copy(speakerId = null, contactId = null, uncertain = true)
+            if (conversation && !part.uncertain && part.contactId != null) {
+                val mine = part.contactId == selfContact
+                val missing = missingRole.floorEntry((part.startMs + part.endMs) / 2)?.value == true
+                if (mine && missing) return part.copy(speakerId = SELF)
+                if (mine != self) return part.copy(speakerId = null, contactId = null, uncertain = true)
+            }
             val id = guests?.label(part, self)
             return when {
                 id == SELF || (guests == null && self) -> part.copy(speakerId = SELF, contactId = part.contactId?.takeIf { it == selfContact && !part.uncertain && !part.overlap },
-                    uncertain = false, overlap = false)
+                    uncertain = false)
                 guests != null -> {
                     val contact = part.contactId?.takeIf { it != selfContact && !part.uncertain && !part.overlap }
                     part.copy(speakerId = id ?: part.speakerId?.takeIf { contact != null }, contactId = contact,

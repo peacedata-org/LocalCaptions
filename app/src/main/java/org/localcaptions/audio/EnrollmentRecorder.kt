@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.acceptsEnrollmentPhrase
 import org.localcaptions.core.consistentTakes
 import org.localcaptions.core.enrollmentViews
@@ -29,9 +30,10 @@ import org.localcaptions.core.PcmRingBuffer
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
 import org.localcaptions.ml.ModelRepository
-import org.localcaptions.ml.SherpaEmbedding
+import org.localcaptions.ml.SpeakerEmbedding
 import org.localcaptions.ml.SileroSpeechGate
 import org.localcaptions.ui.UiEnrollment
+import org.localcaptions.ui.readingPrompt
 
 /**
  * One consenting speaker, no other conversation. The host owns the only AudioCapture and feeds
@@ -40,9 +42,11 @@ import org.localcaptions.ui.UiEnrollment
  */
 class EnrollmentRecorder(private val models: ModelRepository,
     private val singleSpeaker: suspend (AudioChunk) -> Boolean? = { null },
+    private val voiceModel: VoiceModel = VoiceModel.CAM,
 ) : AutoCloseable {
     var onUpdate: (UiEnrollment) -> Unit = {}
     var onError: (String) -> Unit = {}
+    var onQuality: (String) -> Unit = {}
 
     private sealed interface Command {
         class Pcm(val chunk: AudioChunk, val step: Int) : Command
@@ -66,13 +70,15 @@ class EnrollmentRecorder(private val models: ModelRepository,
     private var gate: SileroSpeechGate? = null
     private var state: UiEnrollment? = null
     private val epoch = AtomicInteger()
-    private var engine: SherpaEmbedding? = null
+    private var engine: SpeakerEmbedding? = null
     private val profiles = mutableListOf<VoiceProfile>()
     private val takes = mutableListOf<FloatArray>()
     private var asr: GigaAMV4Asr? = null
     private val heard = linkedMapOf<String, String>()
     private var accepted = emptyList<Int>()
     private var result: List<VoiceProfile>? = null
+    var calibrationRmsDb: Float? = null
+        private set
     private var recording = false
     private var lastAnalysisMs = 0L
     private var previousEnd: Long? = null
@@ -103,19 +109,22 @@ class EnrollmentRecorder(private val models: ModelRepository,
     }
 
     /** Only an explicit recording action starts enrollment, never saving a name alone. */
-    suspend fun start(contactId: String) = onWorker {
+    suspend fun start(contactId: String, calibrating: Boolean = false) = onWorker {
         require(contactId.isNotBlank())
         accepting.set(false)
         recording = false
         clearModels(); resetPhrase(); clearTakes(); result = null
-        state = UiEnrollment(contactId, busy = true, qualityMessage = "Подготовка записи…")
+        calibrationRmsDb = null
+        state = UiEnrollment(contactId, busy = true, isProbe = calibrating, calibrating = calibrating,
+            qualityMessage = "Подготовка записи…")
         publish()
         try {
             gate = SileroSpeechGate(File(models.directory("silero"), "silero_vad.onnx"))
-            engine = SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx"))
+            engine = models.openSpeaker(voiceModel)
             asr = GigaAMV4Asr(models.directory("gigaam-v4"))
             recording = true
-            state = UiEnrollment(contactId, recording = true, qualityMessage = "Прочитайте вслух. Остальные пусть помолчат.")
+            state = state!!.copy(recording = true, busy = false, qualityMessage = if (calibrating)
+                "Для калибровки определим громкость и запомним голос." else "Прочитайте вслух. Остальные пусть помолчат.")
             accepting.set(true)
             publish()
         } catch (error: Exception) {
@@ -149,7 +158,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
 
     suspend fun retryPhrase() = onWorker {
         if (recording && state?.retry == true) {
-            resetPhrase(); state = state?.copy(retry = false, qualityMessage = "Прочитайте эту фразу ещё раз.")
+            resetPhrase(); state = state?.copy(retry = false, elapsedSeconds = 0, qualityMessage = "Прочитайте текст ещё раз.")
             publish(); accepting.set(true)
         }
     }
@@ -162,7 +171,8 @@ class EnrollmentRecorder(private val models: ModelRepository,
     suspend fun save(persist: suspend (List<VoiceProfile>) -> Unit): Int = onWorker {
         val profile = checkNotNull(result); result = null
         persist(profile)
-        state = state?.copy(canSave = false, qualityMessage = "Голос запомнен", saved = true, busy = false)
+        state = state?.copy(canSave = false, qualityMessage = if (calibrationRmsDb != null)
+            "Голос владельца откалиброван по микрофону очков." else "Голос запомнен", saved = true, busy = false)
         publish(); profile.size
     }
 
@@ -187,31 +197,52 @@ class EnrollmentRecorder(private val models: ModelRepository,
         if (previousEnd == null) asr!!.start(chunk.sessionId)
         previousEnd = chunk.startSample + chunk.pcm.size; sourceSession = chunk.sessionId
         ring.append(chunk)
-        val prompt = enrollmentPhrases[state!!.phraseIndex]
+        val prompt = state!!.readingPrompt
         val results = asr!!.acceptAudio(chunk)
         results.forEach { heard[it.segmentId] = it.text }
         val matched = if (results.isEmpty()) state!!.matched else matchedWords(prompt, heard.values.joinToString(" "))
         val level = enrollmentLevel(chunk.pcm)
-        state = state?.let { it.copy(signalLevel = .55f * it.signalLevel + .45f * level, matched = matched) }; publish()
         val duration = ring.durationMs
+        state = state?.let { it.copy(signalLevel = .55f * it.signalLevel + .45f * level, matched = matched,
+            elapsedSeconds = (duration / 1000).toInt()) }; publish()
+        val calibrating = state!!.calibrating
+        if (calibrating && duration < 6000) return
         if (duration < 2250 || duration - lastAnalysisMs < 500) return
         lastAnalysisMs = duration
         val audio = ring.snapshot() ?: return
         try {
             val spans = gate!!.speechSpans(audio.pcm, audio.startMs)
-            val quality = evaluator.evaluate(audio, spans)
-            if (EnrollmentIssue.CLIPPING in quality.issues) { retry("Слишком громко. Отодвиньте телефон немного дальше."); return }
-            if (!phraseRead(prompt, matched) || !acceptsEnrollmentPhrase(quality) || audio.endMs - spans.last().endMs < 250) {
-                if (duration >= 11000) retry(if (!phraseRead(prompt, matched)) "Не расслышали всю фразу. Прочитайте слова на экране." else "Мало чёткой речи. Поднесите телефон ближе.")
+            val quality = (if (calibrating) EnrollmentQualityEvaluator() else evaluator).evaluate(audio, spans)
+            onQuality("sample calibration=$calibrating phrase=${state!!.phraseIndex} matched=${matched.size} " +
+                "ms=$duration speechMs=${quality.cleanSpeechMs} rms=${quality.rms} issues=${quality.issues}")
+            if (EnrollmentIssue.CLIPPING in quality.issues) { retry("Слишком громко. Говорите чуть тише."); return }
+            if (calibrating) {
+                if (!quality.usableForProfile || quality.cleanSpeechMs < 3000) {
+                    retry("Мало чёткой речи. Прочитайте обе фразы обычным голосом."); return
+                }
+            } else if (!phraseRead(prompt, matched) || !acceptsEnrollmentPhrase(quality) || audio.endMs - spans.last().endMs < 250) {
+                if (duration >= 11000) retry(if (!phraseRead(prompt, matched)) "Не расслышали всю фразу. Прочитайте слова на экране." else "Мало чёткой речи. Говорите ближе к микрофону.")
                 return
             }
             accepting.set(false)
             if (singleSpeaker(audio) == false) {
                 retry("Не удалось выделить один голос. Пусть говорит только один человек."); return
             }
+            val extractor = checkNotNull(engine)
+            if (calibrating) {
+                // Preserve original microphone gain; contact enrollment normalizes its takes.
+                calibrationRmsDb = 20f * kotlin.math.log10(quality.rms)
+                val vector = extractor.extract(audio.pcm)
+                try {
+                    result = listOf(VoiceProfile(id = "g2:${java.util.UUID.randomUUID()}", contactId = state!!.contactId,
+                        modelId = extractor.modelId, modelVersion = extractor.modelVersion,
+                        embedding = vector, quality = quality.quality))
+                } finally { vector.fill(0f) }
+                end("Сохраняем калибровку голоса владельца…")
+                return
+            }
             val speech = speechOnly(audio, spans)
             normalizeTake(speech)
-            val extractor = checkNotNull(engine)
             try {
                 val vector = extractor.extract(speech)
                 try { profiles += VoiceProfile(contactId = state!!.contactId, modelId = extractor.modelId,

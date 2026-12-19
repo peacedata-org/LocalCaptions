@@ -18,6 +18,7 @@ internal interface VoiceTracker {
     fun flush()
     fun name(start: Long, end: Long): String?
     fun leaning(start: Long, end: Long): String?
+    fun fullName(start: Long, end: Long): String? = name(start, end)
     fun isWearer(start: Long, end: Long): Boolean = false
     /** True when sustained loud close-talk speech does not match the calibrated wearer profile. */
     fun wearerMismatch(): Boolean = false

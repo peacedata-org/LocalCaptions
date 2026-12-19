@@ -92,14 +92,16 @@ class SummarySessionBuffer(private val maxCharacters: Int = 1_000_000, private v
         val values = captions.values.sortedWith(compareBy<Caption> { it.startMs }.thenBy { it.id }).mapNotNull { caption ->
             val contactId = if (caption.speakerId != null && manual.containsKey(caption.speakerId)) manual[caption.speakerId] else caption.contactId
             val contact = byId[contactId]
+            val own = caption.speakerId == G2Owner.SELF || contact?.isSelf == true
             val name = when {
                 caption.overlap -> "Говорят одновременно"
                 caption.uncertain || caption.speakerId == null -> null
+                own -> "Я"
                 contact != null -> contact.name
                 else -> labels[caption.speakerId]
             }
             SummaryUtterance(caption.id, caption.startMs, caption.endMs, caption.text, name, caption.isFinal,
-                caption.speakerId?.takeUnless { caption.overlap })
+                caption.speakerId?.takeUnless { caption.overlap || own })
         }
         val notes = listOfNotNull(
             if (trimmed) "Достигнут лимит памяти: использованы только доступные последние реплики разговора." else null,

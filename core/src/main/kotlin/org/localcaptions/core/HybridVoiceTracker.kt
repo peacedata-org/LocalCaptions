@@ -172,7 +172,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             }
             val trScores = FloatArray(k) { -1f }
             var otherTrMax = -1f
-            var wTrMax = -1f
+            var wTrMax = if (tuning.glassesMode) direct.getOrNull(ownerIdx) ?: -1f else -1f
             var gTrMax = -1f
             for (tr in tracks) {
                 if (tr.vecs.size < 2) continue
@@ -475,6 +475,9 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         val b = (end - tuning.emissionLagMs + tuning.guardMs).coerceAtLeast(a + 1)
         return over(a, b, earlyCommit = true) { it.name }
     }
+
+    override fun fullName(start: Long, end: Long): String? =
+        if (end - start < 500) null else over(start, end, earlyCommit = false) { it.name }
 
     override fun leaning(start: Long, end: Long): String? {
         val a = (start - tuning.emissionLagMs).coerceAtLeast(0)

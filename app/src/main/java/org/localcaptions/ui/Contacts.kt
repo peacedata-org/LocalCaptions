@@ -40,6 +40,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onOwner: () ->
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Голосовые контакты", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            if (state.g2Enabled) Text("Запись и проверка идут с очков. На это время субтитры приостановятся.")
             Text("Имена и голоса остаются на этом телефоне. Доступ к системным контактам не нужен.",
                 modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = onOwner, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Мой голос") }
@@ -79,7 +80,7 @@ internal fun ContactsScreen(state: AppUiState, onAdd: () -> Unit, onOwner: () ->
                         }
                     }
                     if (samples > 0) TextButton(onClick = { onProbe(contact.id) },
-                        enabled = !state.listening && !state.paused && !state.busy) { Text("Проверить новой фразой") }
+                        enabled = (state.g2Enabled || (!state.listening && !state.paused)) && !state.busy) { Text("Проверить новой фразой") }
                 }
             }
         }
@@ -166,13 +167,33 @@ internal fun ContactEditor(
 
 
 @Composable
-internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
+private fun ReadingPrompt(enrollment: UiEnrollment) {
+    val done = MaterialTheme.colorScheme.onSurfaceVariant
+    Text(buildAnnotatedString {
+        enrollment.readingPrompt.split(' ').forEachIndexed { index, word ->
+            if (index > 0) append(' ')
+            if (index in enrollment.matched) withStyle(SpanStyle(color = done, textDecoration = TextDecoration.Underline)) { append(word) }
+            else append(word)
+        }
+    }, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+}
+
+@Composable
+internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions, reportRecording: Boolean = false) {
     Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
-                if (enrollment.isProbe) {
+                if (reportRecording) ReportBanner(actions)
+                if (!enrollment.calibrating) Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
+                if (enrollment.calibrating) {
+                    Text("Калибровка с очков", style = MaterialTheme.typography.headlineMedium)
+                    if (enrollment.recording) {
+                        Text("Читайте вслух обычным голосом:", style = MaterialTheme.typography.titleLarge)
+                        ReadingPrompt(enrollment)
+                        Text("${enrollment.elapsedSeconds} из 6 секунд · говорит только владелец")
+                    }
+                } else if (enrollment.isProbe) {
                     Text("Проверка голоса новой фразой", style = MaterialTheme.typography.headlineMedium)
                     Text("${enrollment.elapsedSeconds} из 6 секунд")
                     Text("Скажите новую фразу, которой не было в образце. Эта проверка не изменяет голосовой профиль.")
@@ -186,14 +207,7 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                                 style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
                     }
-                    val done = MaterialTheme.colorScheme.onSurfaceVariant
-                    Text(buildAnnotatedString {
-                        enrollmentPhrases[enrollment.phraseIndex].split(' ').forEachIndexed { index, word ->
-                            if (index > 0) append(' ')
-                            if (index in enrollment.matched) withStyle(SpanStyle(color = done, textDecoration = TextDecoration.Underline)) { append(word) }
-                            else append(word)
-                        }
-                    }, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    ReadingPrompt(enrollment)
                     Text("Чистой речи: ${enrollment.usableSeconds} с · минимум 20 с")
                 }
                 if (enrollment.recording && !enrollment.retry && !enrollment.busy) {
@@ -208,7 +222,7 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                 if (!enrollment.isProbe && !enrollment.busy && !enrollment.recording && !enrollment.saved && contact != null)
                     Button(onClick = { actions.onStartEnrollment(contact.id) }) { Text("Записать заново") }
                 TextButton(onClick = actions.onCancelEnrollment, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (enrollment.saved || enrollment.isProbe) "Готово" else "Закрыть")
+                    Text(if (enrollment.recording) "Отмена" else if (enrollment.saved || enrollment.isProbe) "Готово" else "Закрыть")
                 }
             }
         }

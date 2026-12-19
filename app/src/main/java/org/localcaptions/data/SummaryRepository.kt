@@ -60,11 +60,13 @@ class SummaryRepository private constructor(private val contacts: ContactReposit
         val available = voices.filter { it.vector != null }.mapTo(attached.toHashSet()) { it.speaker }
         rows.map { row ->
             val json = JSONArray(unprotect(row.payload, id, "line:${row.position}"))
+            if (row.speaker == G2Owner.SELF) return@map SummaryUtterance(row.position.toString(), 0, 0, json.getString(0), "Я")
             SummaryUtterance(row.position.toString(), 0, 0, json.getString(0), json.getString(1).ifBlank { null }, speakerId = row.speaker, hasVoice = row.speaker in available)
         }.withHistoryLabels(names)
     }.flowOn(Dispatchers.IO)
 
     suspend fun bind(id: String, speaker: String, contact: Contact, create: Boolean, prefs: AppPreferences) = withContext(Dispatchers.IO) {
+        if (speaker == G2Owner.SELF) return@withContext
         database.withTransaction {
             purge(prefs)
             val voice = history.voice(id, speaker) ?: return@withTransaction

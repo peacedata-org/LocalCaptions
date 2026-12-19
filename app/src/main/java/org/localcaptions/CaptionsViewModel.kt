@@ -41,6 +41,7 @@ internal val captions = SharedRuntime(CaptionRuntime::close)
 class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     private val runtime = captions.acquire { CaptionRuntime(app) }
     val state = runtime.state
+    suspend fun report(minutes: Int, parts: Set<org.localcaptions.data.ReportPart>) = runtime.report(minutes, parts)
     var debugInputWav by runtime::debugInputWav
     fun actions(requestMicrophone: (() -> Unit) -> Unit) = runtime.actions(requestMicrophone)
     fun showError(message: String) = runtime.showError(message)

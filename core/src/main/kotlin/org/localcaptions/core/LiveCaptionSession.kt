@@ -35,6 +35,22 @@ open class LiveCaptionSession(
     private val captionVoices = CaptionVoices()
     @Volatile private var voiceTrack: VoiceTracker = if (naming.useHybrid) HybridVoiceTracker(naming) else VoiceTrack(naming)
     private var tracking = false
+    @Volatile private var ownerOnly = false
+
+    protected fun setOwnerOnly(enabled: Boolean) = synchronized(lock) {
+        if (ownerOnly != enabled) {
+            // Do not rewrite finalized turns from the previous mode or lose manual assignments.
+            results.entries.removeAll { it.value.isFinal }
+            ownerOnly = enabled
+        }
+    }
+
+    protected fun advanceOwner(chunk: AudioChunk, modelId: String = MODEL, modelVersion: String = VERSION,
+        extract: (FloatArray) -> FloatArray?) {
+        if (advanceNames(chunk, modelId, modelVersion, extract)) realign() else if (g2Owner != null) onChanged()
+    }
+
+    protected fun finishOwner() { voiceTrack.flush(); realign() }
 
     protected fun configureTracking(config: NameTracking) {
         namingConfig = config
@@ -53,17 +69,27 @@ open class LiveCaptionSession(
         settle(Long.MAX_VALUE, extract)
     }
 
+    /** One stream of readings shared by all modes. Never mix embeddings from different models. */
+    protected fun advanceNames(chunk: AudioChunk, modelId: String = MODEL, modelVersion: String = VERSION,
+        extract: (FloatArray) -> FloatArray?): Boolean {
+        val ownerId = wearerId()
+        val ids = contacts.filter { !ownerOnly || it.id == ownerId }.mapTo(hashSetOf()) { it.id }
+        val known = if (!preferences.automaticRecognition) emptyMap() else profiles.filter {
+            it.contactId in ids && it.quality.usable && it.modelId == modelId && it.modelVersion == modelVersion
+        }.groupBy({ it.contactId }, { it.embedding })
+        return voiceTrack.accept(chunk, known.keys.sorted(), known, ownerId, extract)
+    }
+
+    private fun wearerId() = preferences.wearerContactId?.takeIf { g2Owner != null }
+        ?: contacts.firstOrNull { it.isSelf }?.id
+
+    private var liteModel = MODEL
+    private var liteVersion = VERSION
     private fun track(chunk: AudioChunk, modelId: String, modelVersion: String, extract: (FloatArray) -> FloatArray?) {
+        liteModel = modelId; liteVersion = modelVersion
         captionVoices.append(chunk)
-        val known = if (!preferences.automaticRecognition) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
-            profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == modelId && it.modelVersion == modelVersion }
-                .groupBy({ it.contactId }, { it.embedding })
-        }
         synchronized(lock) { tracking = true }
-        val people = known.keys.sorted()
-        val ownerId = preferences.wearerContactId ?: contacts.firstOrNull { it.isSelf }?.id
-        val changed = voiceTrack.accept(chunk, people, known, ownerId, extract)
-        if (changed) showNames()
+        if (advanceNames(chunk, modelId, modelVersion, extract)) showNames()
         settle(chunk.endMs - voiceTrack.settleMs, extract)
     }
 
@@ -83,7 +109,7 @@ open class LiveCaptionSession(
         val speakerId = g.name?.let { registry.resolve("named:$it") }
             ?: voiceTrack.guestNumber(g.start, g.end)?.let { registry.resolve("guest:$it") }
         return Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
-            speakerId, g.name, isFinal = r.isFinal, uncertain = g.name == null)
+            speakerId, g.name, isFinal = r.isFinal, uncertain = speakerId == null)
     }
 
     private fun text(r: AsrResult, g: Group) = if (g.words.last + 1 >= r.words.size && g.words.first == 0) r.text
@@ -102,6 +128,7 @@ open class LiveCaptionSession(
             val cards = groups(r).flatMap { g ->
                 val shown = card(r, g)
                 if (g.name != null) { remember(shown, extract); return@flatMap listOf(shown) }
+                if (shown.speakerId != null) return@flatMap listOf(shown)
                 val unsure = voiceTrack.leaning(g.start, g.end) != null
                 val part = r.copy(segmentId = shown.id, startMs = g.start, endMs = g.end, text = shown.text,
                     words = if (r.validWordTimes()) r.words.slice(g.words) else emptyList())
@@ -118,15 +145,15 @@ open class LiveCaptionSession(
         val id = c.speakerId ?: return
         val ms = minOf(c.endMs - c.startMs, 5000)
         if (!preferences.saveSummaries || ms < 1500 || !historySamples.improves(id, ms)) return
-        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, MODEL, VERSION) }
+        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, liteModel, liteVersion) }
     }
 
     private fun anonymous(evidence: LiteWindow.Decision.Evidence): String? {
         val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
-            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = MODEL,
-                modelVersion = VERSION, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
+            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = liteModel,
+                modelVersion = liteVersion, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
         }
-        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, MODEL, VERSION)
+        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, liteModel, liteVersion)
         return id
     }
 
@@ -307,12 +334,25 @@ open class LiveCaptionSession(
         val id = caption.speakerId ?: return caption
         val binding = store.binding(id)
         if (binding?.source == BindingSource.MANUAL) return caption
-        val contact = caption.contactId ?: binding?.contactId ?: return caption
+        val contact = caption.contactId ?: binding?.contactId
+        val tracked = if (!tracking && preferences.automaticRecognition && !caption.uncertain && !caption.overlap)
+            voiceTrack.fullName(caption.startMs, caption.endMs) else null
+        if (contact == null && tracked == null) return caption
         val relevant = activities.filter { it.endMs > caption.startMs && it.startMs < caption.endMs }
         val clean = relevant.filter { it.sessionSpeakerId == id && !it.overlap && (it.score ?: 0f) >= .8f }
             .map { SpeechSpan(it.startMs, it.endMs) }
-        val competing = relevant.any { it.sessionSpeakerId != id || it.overlap || (it.score ?: 0f) < .8f }
-        val confidentCoverage = !competing && coveredBy(clean, caption.startMs, caption.endMs)
+        val single = relevant.none { it.sessionSpeakerId != id || it.overlap }
+        // A track may name this interval, never bind the entire slot or suppress a new voice.
+        if (tracked != null && single && clean.sumOf {
+                minOf(it.endMs, caption.endMs) - maxOf(it.startMs, caption.startMs)
+            } * 2 > caption.endMs - caption.startMs) {
+            if ((contact != null && contact != tracked) || binding?.contactId?.let { it != tracked } == true)
+                return caption.copy(contactId = null, uncertain = true)
+            if (contacts.any { it.id == tracked && it.type == ContactType.NORMAL })
+                return caption.copy(contactId = tracked)
+        }
+        if (contact == null) return caption
+        val confidentCoverage = single && clean.size == relevant.size && coveredBy(clean, caption.startMs, caption.endMs)
         val freshIdentity = fullAutoEvidence[id].orEmpty().any { evidence ->
             evidence.contactId == contact && evidence.span.startMs <= caption.endMs &&
                 evidence.span.endMs <= caption.endMs + 3000 && caption.endMs <= evidence.validUntilMs &&
@@ -331,6 +371,13 @@ open class LiveCaptionSession(
     protected fun realign() {
         synchronized(lock) {
             for (result in results.values) {
+                if (ownerOnly) {
+                    val mine = voiceTrack.fullName(result.startMs, result.endMs)
+                    val card = Caption(result.segmentId, result.startMs, result.endMs, result.text,
+                        mine?.let { registry.resolve("named:$it") }, mine, isFinal = result.isFinal, uncertain = mine == null)
+                    replaceCards(result, listOf(card))
+                    continue
+                }
                 val previous = store.segmentCaptions(result.segmentId)
                 val hasLiteEvidence = liteVoiceEvidence.values.any { spans -> spans.any { it.endMs > result.startMs && it.startMs < result.endMs } }
                 val aligned = (if (hasLiteEvidence) liteAligner else aligner).align(result, activities).map { fresh ->
@@ -366,9 +413,11 @@ open class LiveCaptionSession(
         fullAutoEvidence.entries.removeAll { it.value.isEmpty() }
     }
     private fun replaceCards(result: AsrResult, cards: List<Caption>) {
-        store.replaceSegment(result.segmentId, if (g2Owner == null || !result.validWordTimes()) cards else cards.map { card ->
+        store.replaceSegment(result.segmentId, if (g2Owner == null) cards else cards.map { card ->
             val words = result.words.filter { it.startMs >= card.startMs && it.endMs <= card.endMs }
-            if (words.joinToString(" ") { it.text } == card.text) card.copy(roleWords = words) else card
+            card.copy(phraseId = result.segmentId, roleWords = words.takeIf {
+                result.validWordTimes() && it.joinToString(" ") { word -> word.text } == card.text
+            }.orEmpty())
         })
     }
 
@@ -383,15 +432,23 @@ open class LiveCaptionSession(
         voiceTrack.exportGuestProfiles(guestNumber, maxSamples)
 
     @Volatile var g2Owner: G2Owner? = null
-    fun visibleCaptions(): List<Caption> {
-        val cards = store.visibleCaptions(contacts)
+    fun visibleCaptions(conversation: Boolean = false): List<Caption> {
+        val self = wearerId()
+        val stored = store.visibleCaptions(contacts)
+        val cards = if (!ownerOnly) stored else stored.map { card ->
+            if (self != null && card.contactId == self) card
+            else card.copy(speakerId = null, contactId = null, uncertain = true, detectedSpeakerIds = emptyList())
+        }
         val roles = g2Owner
-        val self = contacts.firstOrNull { it.isSelf }?.id
-        val out = if (roles == null) cards else cards.flatMap { roles.split(it, self) }.map { card ->
+        val labeled = if (roles == null) cards else cards.flatMap { card ->
+            val manual = card.speakerId?.let(store::binding)?.source == BindingSource.MANUAL
+            if (conversation && manual) listOf(card) else roles.split(card, self, conversation, voiceTrack.isWearer(card.startMs, card.endMs))
+        }.map { card ->
             val manual = card.speakerId?.let(store::binding)?.takeIf { it.source == BindingSource.MANUAL }
             if (manual != null && contacts.any { it.id == manual.contactId && !it.isSelf })
                 card.copy(contactId = manual.contactId) else card
         }
+        val out = if (conversation && roles != null) labeled.g2Phrases(latestMs) else labeled
         val filtered = if (!namingConfig.hideWearer) out else out.filterNot { card ->
             card.speakerId == G2Owner.SELF ||
                 (self != null && card.contactId == self && !card.uncertain && !card.overlap) ||

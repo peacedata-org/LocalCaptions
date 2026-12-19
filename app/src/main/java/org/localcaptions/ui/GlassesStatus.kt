@@ -32,8 +32,9 @@ data class GlassesStatus(val status: G2Status, val unchecked: Boolean) {
 
 internal fun Context.openEven() {
     try {
-        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage("com.even.sg"))
-    } catch (_: ActivityNotFoundException) {
+        // Use the system launcher entry point, even when Even isn't visible to package queries.
+        packageManager.getLaunchIntentSenderForPackage("com.even.sg").sendIntent(this, 0, null, null, null)
+    } catch (_: IntentSender.SendIntentException) {
         android.widget.Toast.makeText(this, "Не удалось открыть Even. Проверьте, что приложение установлено.", android.widget.Toast.LENGTH_LONG).show()
     }
 }

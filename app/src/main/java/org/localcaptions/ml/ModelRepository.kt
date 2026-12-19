@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
 import org.localcaptions.BuildConfig
+import org.localcaptions.core.VoiceModel
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -55,8 +56,18 @@ class ModelRepository(private val context: Context) {
             return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
         }
 
+    fun openSpeaker(model: VoiceModel): SpeakerEmbedding {
+        val id = model.id
+        check(isInstalled(id)) { "Модель голоса $id не установлена" }
+        val file = File(directory(id), models.single { it.id == id }.artifacts.single { it.path.endsWith(".onnx") }.path.substringAfterLast('/'))
+        return when (model) {
+            VoiceModel.CAM -> SherpaEmbedding(file)
+            VoiceModel.B3 -> ReDimNet2Embedding(file)
+        }
+    }
+
     fun directory(id: String): File {
-        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }
+        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4", ReDimNet2Embedding.MODEL_ID)) { "Unknown model: $id" }
         return File(context.noBackupFilesDir, "models/$id")
     }
 
