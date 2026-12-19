@@ -344,7 +344,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             if (externalVad != null) {
                 vadOffset = 0
                 g2Owner = if (mode == SpeakerMode.TEXT_ONLY) null else (g2Owner ?: G2Owner(sessionId)).apply {
-                    clusterGuests = mode == SpeakerMode.LITE
+                    clusterGuests = mode == SpeakerMode.LITE && preferences.asrModel != "gigaam-v4"
                 }
             }
             currentMode = mode

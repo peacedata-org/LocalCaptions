@@ -83,10 +83,11 @@ open class LiveCaptionSession(
     }
 
     private fun card(r: AsrResult, g: Group): Caption {
+        val guest = if (g.name == null) voiceTrack.guestNumber(g.start, g.end) else null
         val speakerId = g.name?.let { registry.resolve("named:$it") }
-            ?: voiceTrack.guestNumber(g.start, g.end)?.let { registry.resolve("guest:$it") }
+            ?: guest?.let { registry.resolve("guest:$it") }
         return Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
-            speakerId, g.name, isFinal = r.isFinal, uncertain = g.name == null)
+            speakerId, g.name, isFinal = r.isFinal, uncertain = g.name == null && guest == null)
     }
 
     private fun text(r: AsrResult, g: Group) = if (g.words.last + 1 >= r.words.size && g.words.first == 0) r.text

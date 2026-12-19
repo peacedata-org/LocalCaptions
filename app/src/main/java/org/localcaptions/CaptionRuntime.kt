@@ -366,11 +366,16 @@ internal class CaptionRuntime(private val app: Application) {
     )
     private fun refreshModels() {
         val tone = models.isInstalled("tone"); val camp = models.isInstalled("campplus"); val full = models.isInstalled("nemotron")
-        val giga = models.isInstalled("gigaam-v4")
-        update { it.copy(liteModeAvailable = camp, fullModeAvailable = full,
+        val giga = models.isInstalled("gigaam-v4"); val redim = models.optionalSpeakerModel() != null
+        val speakerUi = if (redim) {
+            UiModel("redimnet2-b3", "ReDimNet2-B3", "Знакомые голоса (активна)", "Локальная модель для дальней речи и очков Even G2; профили не смешиваются с CAM++.", true)
+        } else {
+            UiModel("campplus", "CAM++", "Знакомые голоса", "Голосовые векторы локально. Пороги требуют проверки на ваших голосах.", camp)
+        }
+        update { it.copy(liteModeAvailable = camp || redim, fullModeAvailable = full,
             models = listOf(
                 UiModel("t-one", "T-one · русский", "Потоковые субтитры", "Локальная ONNX-модель, 8 кГц. Входит в APK; сегментные отметки времени приблизительные.", tone, selectableAsr = true),
-                UiModel("campplus", "CAM++", "Знакомые голоса", "Голосовые векторы локально. Пороги требуют проверки на ваших голосах.", camp),
+                speakerUi,
                 UiModel("nemotron", "Nemotron · FULL", "До 8 собеседников", "LiteRT GPU FP32, low-latency, AOSC/FIFO. Совместимость и скорость проверяются на телефоне.", full),
                 UiModel("gigaam-v4", "GigaAM-v4 · русский/английский", "Потоковое распознавание речи",
                     "ONNX CPU · шаг 160 мс. Проверка на этом телефоне продолжается; сравнение качества с T-one пока не завершено.",

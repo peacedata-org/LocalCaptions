@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
+import org.localcaptions.core.EnrollmentAugment
 import org.localcaptions.core.acceptsEnrollmentPhrase
 import org.localcaptions.core.consistentTakes
 import org.localcaptions.core.consistentTakesMinimum
@@ -234,7 +235,25 @@ class EnrollmentRecorder(private val models: ModelRepository,
         accepting.set(false)
         if (state!!.usableSeconds < 20) { end("Не набралось 20 секунд похожей речи одного человека. Попробуйте ещё раз."); return }
         state = state?.copy(busy = true, qualityMessage = "Запись окончена. Запоминаем голос…"); publish()
-        result = enrollmentViews(profiles, takes, accepted, checkNotNull(engine)::extract)
+        val extractor = checkNotNull(engine)
+        val views = enrollmentViews(profiles, takes, accepted, extractor::extract).toMutableList()
+        val longestIdx = accepted.maxByOrNull { takes[it].size }
+        if (longestIdx != null && takes[longestIdx].size >= 24_000) {
+            val aug = EnrollmentAugment.farFieldGlasses(takes[longestIdx])
+            try {
+                val vec = extractor.extract(aug)
+                try {
+                    views += VoiceProfile(
+                        contactId = profiles[longestIdx].contactId,
+                        modelId = extractor.modelId,
+                        modelVersion = extractor.modelVersion,
+                        embedding = vec,
+                        quality = profiles[longestIdx].quality,
+                    )
+                } finally { vec.fill(0f) }
+            } finally { aug.fill(0f) }
+        }
+        result = views
         end("Сохраняем голос…")
     }
     private fun end(message: String) {
