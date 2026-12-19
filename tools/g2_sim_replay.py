@@ -396,12 +396,11 @@ async def run_replay(args: argparse.Namespace) -> None:
     wav_path = pathlib.Path(args.wav)
     with wave.open(str(wav_path)) as w:
         assert w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000
-        raw_i16 = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+        pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
 
     start_idx = int(args.start * 16_000)
-    end_idx = len(raw_i16) if args.duration <= 0 else min(len(raw_i16), start_idx + int(args.duration * 16_000))
-    raw_i16 = raw_i16[start_idx:end_idx]
-    pcm = raw_i16.astype(np.float32) / 32768.0
+    end_idx = len(pcm) if args.duration <= 0 else min(len(pcm), start_idx + int(args.duration * 16_000))
+    pcm = pcm[start_idx:end_idx]
 
     asr = GigaAmStreaming(ROOT / "app/src/main/assets/models/gigaam-v4", threads=args.threads)
     emb = ReDimNet2(ROOT / "eval-data/models/redimnet2-b3-vox2-lm.onnx", threads=args.threads)
@@ -426,24 +425,17 @@ async def run_replay(args: argparse.Namespace) -> None:
 
     player: subprocess.Popen[bytes] | None = None
     if args.play_audio and not args.dry_run:
-        if shutil.which("pw-play"):
-            cmd = ["pw-play", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"]
-        elif shutil.which("paplay"):
-            cmd = ["paplay", "--raw", "--rate=16000", "--channels=1", "--format=s16le"]
-        else:
-            cmd = ["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"]
-        player = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        if shutil.which("ffplay"):
+            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", "-ss", str(args.start)]
+            if args.duration > 0:
+                cmd += ["-t", str(args.duration)]
+            cmd.append(str(wav_path))
+            player = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     t0 = time.monotonic()
     wearer_streak = 0
     try:
       for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
-        if player is not None and player.stdin is not None:
-            try:
-                player.stdin.write(raw_i16[offset : offset + chunk_samples].tobytes())
-                player.stdin.flush()
-            except BrokenPipeError:
-                player = None
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
 
@@ -527,11 +519,6 @@ async def run_replay(args: argparse.Namespace) -> None:
                 await asyncio.sleep(delay)
     finally:
         if player is not None:
-            if player.stdin is not None:
-                try:
-                    player.stdin.close()
-                except Exception:
-                    pass
             try:
                 player.terminate()
             except Exception:
