@@ -25,6 +25,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private var asrJob: Job? = null
     private var speakerJob: Job? = null
     private var refreshJob: Job? = null
+    private var metricsJob: Job? = null
+    private val uiDirty = Channel<Unit>(Channel.CONFLATED)
     private val recognizer = SessionEngine<StreamingAsr>()
     private val asr get() = recognizer.value
     private val embedder = SessionEngine<SherpaEmbedding>()
@@ -146,11 +148,15 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     }
                     expected = chunk.startSample + chunk.pcm.size
                     val t = System.nanoTime()
-                    asr?.acceptAudio(chunk)?.forEach(::acceptResult)
+                    val emitted = asr?.acceptAudio(chunk).orEmpty()
+                    emitted.forEach(::acceptResult)
+                    if (emitted.isNotEmpty()) uiDirty.trySend(Unit)
                     asrEndMs = chunk.endMs
                     asrComputeNs += System.nanoTime() - t
                 }
-                asr?.flush()?.forEach(::acceptResult)
+                val flushed = asr?.flush().orEmpty()
+                flushed.forEach(::acceptResult)
+                if (flushed.isNotEmpty()) uiDirty.trySend(Unit)
             } catch (_: CancellationException) { }
             catch (failure: Exception) {
                 logFailure("Pipeline.asr", failure)
@@ -168,6 +174,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     val t = System.nanoTime()
                     try {
                         processSpeaker(chunk, gap)
+                        uiDirty.trySend(Unit)
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
@@ -192,9 +199,14 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             } catch (_: CancellationException) { }
         }
         refreshJob = scope.launch {
-            while (isActive) {
-                delay(250)
+            for (signal in uiDirty) {
                 onChanged()
+                delay(50)
+            }
+        }
+        metricsJob = scope.launch {
+            while (isActive) {
+                delay(1000)
                 if (capturedSamples > 0) {
                     val rtf = metricsSnapshot().rtf
                     val audioNs = capturedSamples * (1e9 / 16000)
@@ -566,7 +578,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         active = false
         asrQueue?.close(); speakerQueue?.close()
         withTimeoutOrNull(4000) { asrJob?.join(); speakerJob?.join() }
-        asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin()
+        asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin(); metricsJob?.cancelAndJoin()
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { recognizer.stop(keepEngines) }
         withContext(speakerWorker) {
