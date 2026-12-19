@@ -14,12 +14,15 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 
+/** 2 s of 50 ms frames. */
+internal const val G2_AUDIO_FRAMES = 40
+
 /** WebSocket exists only while explicitly enabled. Never binds a wildcard interface. */
 internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink, Closeable {
     val ready = java.util.concurrent.CountDownLatch(1)
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var audio = Channel<ExternalFrame>(10)
+    @Volatile private var audio = Channel<ExternalFrame>(G2_AUDIO_FRAMES)
     private var nextSample: Long? = null
     override val frames: Flow<ExternalFrame> get() {
         val input = audio
@@ -52,7 +55,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         generation++
         nextSample = null
         audio.cancel()
-        audio = Channel(10)
+        audio = Channel(G2_AUDIO_FRAMES)
         snapshot = snapshotJson(CaptionSnapshot(emptyList()))
     }
     fun sink(epoch: Long) = object : CaptionSink {

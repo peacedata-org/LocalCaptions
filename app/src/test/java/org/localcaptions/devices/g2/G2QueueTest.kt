@@ -104,16 +104,17 @@ class G2QueueTest {
             assertTrue(client.connectBlocking(5, TimeUnit.SECONDS))
             client.send("{\"type\":\"start\",\"mode\":\"conversation\"}")
             assertTrue(started.await(5, TimeUnit.SECONDS))
-            repeat(12) { client.send(frame(it)) }
+            val sent = G2_AUDIO_FRAMES + 2
+            repeat(sent) { client.send(frame(it)) }
             client.sendPing()
             assertTrue(pong.await(5, TimeUnit.SECONDS))
             assertEquals(1L, invalid.count)
-            val received = withTimeout(5_000) { bridge.frames.take(10).toList() }
+            val received = withTimeout(5_000) { bridge.frames.take(G2_AUDIO_FRAMES).toList() }
             assertEquals(2 * 800L, received.first().startSample)
-            assertEquals(11 * 800L, received.last().startSample)
+            assertEquals((sent - 1) * 800L, received.last().startSample)
             assertTrue(received.first().gapBefore)
             assertFalse(received.last().gapBefore)
-            client.send(frame(12)); client.send(frame(14))
+            client.send(frame(sent)); client.send(frame(sent + 2))
             val afterGap = withTimeout(5_000) { bridge.frames.take(2).toList() }
             assertFalse(afterGap[0].gapBefore)
             assertTrue(afterGap[1].gapBefore)

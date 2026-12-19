@@ -164,17 +164,23 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             var expected: Long? = null
             try {
                 for ((chunk, gap) in aq) {
-                    if (gap || (expected != null && expected != chunk.startSample)) {
+                    var current = chunk
+                    if (gap || (expected != null && expected != current.startSample)) {
                         // A gap cannot be fed into a stateful stream as contiguous audio.
+                        // Drain stale backlog so DROP_OLDEST cannot trap ASR in a per-frame reset spiral.
+                        while (true) {
+                            val newer = aq.tryReceive().getOrNull() ?: break
+                            current = newer.chunk
+                        }
                         asr?.flush()?.forEach(::acceptResult)
                         asr?.reset()
                     }
-                    expected = chunk.startSample + chunk.pcm.size
+                    expected = current.startSample + current.pcm.size
                     val t = System.nanoTime()
-                    val emitted = asr?.acceptAudio(chunk).orEmpty()
+                    val emitted = asr?.acceptAudio(current).orEmpty()
                     emitted.forEach(::acceptResult)
                     if (emitted.isNotEmpty()) uiDirty.trySend(Unit)
-                    asrEndMs = chunk.endMs
+                    asrEndMs = current.endMs
                     asrComputeNs += System.nanoTime() - t
                 }
                 val flushed = asr?.flush().orEmpty()
