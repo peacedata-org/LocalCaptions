@@ -35,6 +35,7 @@ fun main(args: Array<String>) {
     val data = File("eval-data/speaker")
     val models = File("app/src/main/assets/models")
     val model = args.first()
+    if (model == "g2-compare") return compareGlasses(File(args[1]), args.drop(2))
     val modelFile = when (model) {
         "campplus" -> File(models, "campplus.onnx")
         "redimnet" -> File(data, "redimnet2-plus.onnx")
