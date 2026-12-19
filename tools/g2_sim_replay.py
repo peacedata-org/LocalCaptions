@@ -637,8 +637,8 @@ async def run_replay(args: argparse.Namespace) -> None:
                     if captions and captions[-1]["speaker"]["id"] == tracker.current_id:
                         captions[-1]["text"] = (captions[-1]["text"] + piece).strip()
                     continue
-                # Split long turns only on SentencePiece word boundaries (leading space), never mid-word.
-                if cur_text.strip() and len(cur_text.strip()) >= 75 and piece.startswith(" "):
+                # Keep turns bounded only for very long monologues (the G2 2-line HUD handles rolling).
+                if cur_text.strip() and len(cur_text.strip()) >= 240 and piece.startswith(" "):
                     if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
                         captions[-1]["isFinal"] = True
                     turn_id += 1
