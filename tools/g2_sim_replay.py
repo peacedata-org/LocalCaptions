@@ -323,9 +323,10 @@ class LiveGuestTracker:
             self.current_is_wearer = True
             return
 
-        # Update tracks every 1.0 s using a clean 2.0 s (or 1.5 s fallback for short turns) window.
+        # Update tracks every 0.5 s during fast bootstrap (<2 guests), then every 1.0 s.
+        promoted_count = sum(1 for tr in self.tracks if tr["guest_num"] is not None)
         used_long = False
-        if self.filled >= 24_000 and (self.hop_count % 2 == 0 or len(self.tracks) < 2):
+        if self.filled >= 24_000 and (promoted_count < 2 or self.hop_count % 2 == 0):
             w_long = self.buf if self.filled >= 32_000 else self.buf[-24_000:]
             # If the older 0.5 s tail is silent or wearer-loud, trim to the clean 1.5 s window.
             if len(w_long) == 32_000:
@@ -333,7 +334,7 @@ class LiveGuestTracker:
                 if head_db < -45.0 or (rms1_db < cut and head_db >= cut + 1.0):
                     w_long = self.buf[-24_000:]
             rms_long_db = 20.0 * np.log10(float(np.sqrt(np.mean(w_long * w_long))) + 1e-8)
-            if rms_long_db < -38.0:
+            if rms_long_db < -36.0:
                 return
             v2 = self.embedder.embed(w_long)
             is_pure = self.prev2 is None or float(v2 @ self.prev2) >= 0.38
@@ -375,9 +376,11 @@ class LiveGuestTracker:
                     tr["guest_num"] = None
             used_nums = {tr["guest_num"] for tr in self.tracks if tr["guest_num"] is not None}
             for tr in self.tracks:
-                if not tr["wearer"] and tr["guest_num"] is None and tr["hits"] >= 3:
+                med_rms = float(np.median(tr["rms"]))
+                needed_hits = 2 if (-36.0 <= med_rms < -22.0 and len(used_nums) < 2) else 3
+                if not tr["wearer"] and tr["guest_num"] is None and tr["hits"] >= needed_hits:
                     # Wait until adaptive cut has seen at least 2 tracks before numbering borderline loud speech.
-                    if float(np.median(tr["rms"])) >= -21.0 and len(self.tracks) < 2:
+                    if med_rms >= -21.0 and len(self.tracks) < 2:
                         continue
                     num = 1
                     while num in used_nums:
@@ -533,18 +536,18 @@ async def run_replay(args: argparse.Namespace) -> None:
             player = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     t0 = time.monotonic()
-    wearer_streak = 0
     try:
       for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
 
-        # Skip GigaAM-v4 encoder during confirmed wearer speech when hiding wearer captions.
+        # Keep GigaAM-v4 warm continuously (matches CaptionPipeline.kt) so sentence-starting words
+        # are never lost to cold-start resets; simply hide emitted pieces during wearer speech.
+        pieces = asr.accept(chunk)
+
         if tracker.hide_wearer and tracker.current_is_wearer:
-            hidden_chunks += 1
-            wearer_streak += 1
-            if wearer_streak == 3:
-                asr.reset()
+            if pieces:
+                hidden_chunks += 1
             if cur_text:
                 turn_id += 1
                 cur_text = ""
@@ -555,9 +558,6 @@ async def run_replay(args: argparse.Namespace) -> None:
                 if delay > 0:
                     await asyncio.sleep(delay)
             continue
-        wearer_streak = 0
-
-        pieces = asr.accept(chunk)
 
         # Retroactively relabel a just-started turn (<= 1.8 s old) when the tracker switches speakers
         # instead of chopping the opening words onto the previous speaker.
