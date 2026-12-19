@@ -524,11 +524,53 @@ class WsHub:
             self.clients.discard(w)
 
 
+def load_direction_sidecar(wav_path: pathlib.Path, explicit_path: str | None) -> list[tuple[int, int]]:
+    """Load (startSample, direction_deg) entries from a .direction.jsonl sidecar if present."""
+    p = pathlib.Path(explicit_path) if explicit_path else wav_path.with_suffix(".direction.jsonl")
+    if not p.exists():
+        return []
+    out: list[tuple[int, int]] = []
+    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            d = obj.get("direction")
+            s = obj.get("startSample")
+            if isinstance(d, (int, float)) and -90 <= d <= 90 and isinstance(s, int):
+                out.append((s, int(round(d))))
+        except Exception:
+            continue
+    return out
+
+
+def lookup_direction(sidecar: list[tuple[int, int]], abs_sample: int) -> int | None:
+    if not sidecar:
+        return None
+    # Binary search for latest entry <= abs_sample within 1.0 s.
+    lo, hi = 0, len(sidecar) - 1
+    best = -1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if sidecar[mid][0] <= abs_sample:
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best >= 0 and abs_sample - sidecar[best][0] <= 16_000:
+        return sidecar[best][1]
+    return None
+
+
 async def run_replay(args: argparse.Namespace) -> None:
     wav_path = pathlib.Path(args.wav)
     with wave.open(str(wav_path)) as w:
         assert w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000
         pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
+
+    sidecar = load_direction_sidecar(wav_path, args.direction_file)
+    demo_angles = {"g2:guest:1": -40, "g2:guest:2": 40, "g2:guest:3": 0}
 
     start_idx = int(args.start * 16_000)
     end_idx = len(pcm) if args.duration <= 0 else min(len(pcm), start_idx + int(args.duration * 16_000))
@@ -672,6 +714,9 @@ async def run_replay(args: argparse.Namespace) -> None:
                 if not clean:
                     continue
                 is_final = any(p in piece for p in (".", "!", "?")) and len(clean) >= 6
+                dir_deg = lookup_direction(sidecar, start_idx + offset)
+                if dir_deg is None and args.demo_directions:
+                    dir_deg = demo_angles.get(tracker.current_id)
                 row = {
                     "turnId": f"sim:{turn_id}",
                     "speakerName": tracker.current_label,
@@ -683,6 +728,8 @@ async def run_replay(args: argparse.Namespace) -> None:
                     "speakerChange": False,
                     "muted": False,
                 }
+                if dir_deg is not None:
+                    row["direction"] = dir_deg
                 if captions and captions[-1]["turnId"] == row["turnId"]:
                     captions[-1] = row
                 else:
@@ -789,6 +836,8 @@ def main() -> None:
     p.add_argument("--wait", type=float, default=0.0, help="Seconds to wait before starting stream")
     p.add_argument("--threads", type=int, default=2, help="ONNX Runtime CPU threads")
     p.add_argument("--hold-ms", type=int, default=550, help="Hold uncertain new turns before displaying (ms, 0=off)")
+    p.add_argument("--direction-file", default=None, help="Optional .direction.jsonl sidecar (auto-detected next to WAV)")
+    p.add_argument("--demo-directions", action="store_true", help="Assign demo azimuth angles (-40/40/0 deg) to preview G2 arrows")
     p.add_argument("--show-wearer", action="store_true", help="Do not hide wearer captions")
     p.add_argument("--play-audio", action="store_true", help="Play audio through PipeWire/PulseAudio in sync with model input")
     p.add_argument("--dry-run", action="store_true", help="Run pipeline without opening WebSocket")
