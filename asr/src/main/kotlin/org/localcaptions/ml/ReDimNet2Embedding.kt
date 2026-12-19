@@ -28,7 +28,10 @@ class ReDimNet2Embedding(
 
     init {
         require(modelFile.isFile) { "ReDimNet2 model not found: ${modelFile.path}" }
-        val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(numThreads) }
+        val opts = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(numThreads)
+            addConfigEntry("session.intra_op.allow_spinning", "0")
+        }
         session = opts.use { env.createSession(modelFile.absolutePath, it) }
         inputName = session.inputNames.first()
         outputName = session.outputNames.first()

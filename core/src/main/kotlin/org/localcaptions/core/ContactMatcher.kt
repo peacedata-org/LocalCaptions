@@ -15,6 +15,12 @@ data class MatchThresholds(
         require(ordinaryObservations > 0)
         require(minimumSpeechMs > 0 && minimumObservationSeparationMs > 0 && maximumGapMs > 0)
     }
+
+    companion object {
+        fun forModel(modelId: String): MatchThresholds =
+            if (modelId == NameTracking.REDIMNET_MODEL) MatchThresholds(ordinarySimilarity = 0.50f)
+            else MatchThresholds()
+    }
 }
 
 data class ContactMatch(val contactId: String, val cosineSimilarity: Float, val margin: Float, val stable: Boolean,

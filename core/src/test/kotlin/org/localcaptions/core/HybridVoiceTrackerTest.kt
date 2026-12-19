@@ -189,4 +189,36 @@ class HybridVoiceTrackerTest {
         // 600 ms elapsed (>= 550 ms) -> now visible!
         assertEquals(listOf("Привет"), session.visibleCaptions().map { it.text })
     }
+
+    @Test
+    fun redimnet2PresetUsesLowerCosineThresholdsAndAcceptsFarFieldMatches() {
+        val redim = NameTracking.forModel(NameTracking.REDIMNET_MODEL, glassesMode = true)
+        assertEquals(0.40f, redim.floor)
+        assertEquals(0.65, redim.verifyPoolTh, 1e-6)
+        assertEquals(0.45, redim.verifySegTh, 1e-6)
+        assertEquals(0.30f, redim.directVeto)
+        assertEquals(0.45, redim.trackJoin, 1e-6)
+        assertEquals(0.42, consistentTakesMinimum(NameTracking.REDIMNET_MODEL), 1e-6)
+        assertEquals(0.50f, MatchThresholds.forModel(NameTracking.REDIMNET_MODEL).ordinarySimilarity)
+
+        // With ReDimNet2-B3 thresholds, a far-field guest at cosine ~0.48 is reliably named
+        // while a stranger at cosine ~0.25 stays unnamed.
+        val tracker = HybridVoiceTracker(redim)
+        val guest = basis(0)
+        val stranger = basis(1)
+        val profiles = mapOf("guest" to listOf(guest))
+        val farGuest = mix(guest, 0.48f, basis(2), 0.877f)
+        val farStranger = mix(guest, 0.25f, stranger, 0.968f)
+
+        for (sec in 0 until 6) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.05f)), listOf("guest"), profiles, ownerId = null) { farGuest }
+        }
+        for (sec in 6 until 12) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.05f)), listOf("guest"), profiles, ownerId = null) { farStranger }
+        }
+        tracker.flush()
+
+        assertEquals("guest", tracker.name(2_000, 4_000))
+        assertNull(tracker.name(8_000, 10_000))
+    }
 }

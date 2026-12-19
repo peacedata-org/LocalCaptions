@@ -56,6 +56,9 @@ fun matchedWords(prompt: String, heard: String): Set<Int> {
 fun phraseRead(prompt: String, matches: Set<Int>) = matches.size * 4 >= tokens(prompt).size * 3
 fun acceptsEnrollmentPhrase(report: EnrollmentReport) = report.usableForProfile && report.cleanSpeechMs >= 1500
 
+/** Minimum pairwise cosine for enrollment consistency; ReDimNet2-B3 sits ~0.10 below CAM++. */
+fun consistentTakesMinimum(modelId: String): Double = if (modelId == NameTracking.REDIMNET_MODEL) 0.42 else 0.55
+
 /** Largest mutually consistent majority, then longest clean duration. Cache pair scores once. */
 fun consistentTakes(samples: List<VoiceProfile>, minimum: Double = .55): List<Int> {
     require(samples.size <= enrollmentPhrases.size)

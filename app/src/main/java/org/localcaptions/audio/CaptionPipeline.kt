@@ -29,7 +29,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val uiDirty = Channel<Unit>(Channel.CONFLATED)
     private val recognizer = SessionEngine<StreamingAsr>()
     private val asr get() = recognizer.value
-    private val embedder = SessionEngine<SherpaEmbedding>()
+    private val embedder = SessionEngine<SpeakerEmbedding>()
     private val embedding get() = embedder.value
     private val gate = SessionEngine<SileroSpeechGate>()
     private val speechGate get() = gate.value
@@ -100,16 +100,20 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         externalVad = vad
         wearerMismatchReported = false
         val isGlasses = vad != null
+        val activeModelId = activeSpeakerModelId(models)
         val ownerId = preferences.wearerContactId ?: contacts.firstOrNull { it.isSelf }?.id
         val wearerCal = if (isGlasses && ownerId != null && preferences.wearerRmsDb != null) {
-            val ownerVecs = profiles.filter { it.contactId == ownerId && it.quality.usable }.map { it.embedding }
+            val ownerVecs = profiles.filter {
+                it.contactId == ownerId && it.quality.usable && it.modelId == activeModelId
+            }.map { it.embedding }
             if (ownerVecs.isNotEmpty()) {
                 val sum = FloatArray(ownerVecs.first().size)
                 for (v in ownerVecs) if (v.size == sum.size) for (i in sum.indices) sum[i] += v[i]
                 WearerCalibration(normalizeEmbedding(sum), preferences.wearerRmsDb!!.toDouble())
             } else null
         } else null
-        configureTracking(NameTracking(
+        configureTracking(NameTracking.forModel(
+            modelId = activeModelId,
             useHybrid = true,
             glassesMode = isGlasses,
             hideWearer = isGlasses,
@@ -328,11 +332,10 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         registry.newEpoch()
         try {
             if (mode != SpeakerMode.TEXT_ONLY) {
-                val file = models.directory("campplus").listFiles()?.firstOrNull { it.extension == "onnx" }
-                    ?: error("CAM++ не установлен")
+                val file = activeSpeakerModelFile(models)
                 val vadFile = models.directory("silero").listFiles()?.firstOrNull { it.extension == "onnx" }
                     ?: error("Silero VAD не установлен")
-                embedder.start(file.path) { SherpaEmbedding(file) }
+                embedder.start(file.path) { openSpeakerEmbedding(models) }
                 gate.start(vadFile.path) { SileroSpeechGate(vadFile) }
             }
             if (mode == SpeakerMode.FULL) {
@@ -453,7 +456,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             val match = try {
                 val duration = ((run.endMs - start) * speechFraction).toLong()
                 embedding?.takeIf { preferences.saveSummaries }?.let { historySamples.offer(id, vector, duration, it.modelId, it.modelVersion) }
-                if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
+                if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher(MatchThresholds.forModel(embedding?.modelId ?: "campplus")) }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
                     automaticRecognition = preferences.automaticRecognition, trace = MatchLog.full)

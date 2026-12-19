@@ -17,6 +17,7 @@ import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.acceptsEnrollmentPhrase
 import org.localcaptions.core.consistentTakes
+import org.localcaptions.core.consistentTakesMinimum
 import org.localcaptions.core.enrollmentViews
 import org.localcaptions.core.enrollmentLevel
 import org.localcaptions.core.normalizeTake
@@ -29,7 +30,8 @@ import org.localcaptions.core.PcmRingBuffer
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
 import org.localcaptions.ml.ModelRepository
-import org.localcaptions.ml.SherpaEmbedding
+import org.localcaptions.ml.SpeakerEmbedding
+import org.localcaptions.ml.openSpeakerEmbedding
 import org.localcaptions.ml.SileroSpeechGate
 import org.localcaptions.ui.UiEnrollment
 
@@ -66,7 +68,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
     private var gate: SileroSpeechGate? = null
     private var state: UiEnrollment? = null
     private val epoch = AtomicInteger()
-    private var engine: SherpaEmbedding? = null
+    private var engine: SpeakerEmbedding? = null
     private val profiles = mutableListOf<VoiceProfile>()
     private val takes = mutableListOf<FloatArray>()
     private var asr: GigaAMV4Asr? = null
@@ -112,7 +114,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
         publish()
         try {
             gate = SileroSpeechGate(File(models.directory("silero"), "silero_vad.onnx"))
-            engine = SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx"))
+            engine = openSpeakerEmbedding(models)
             asr = GigaAMV4Asr(models.directory("gigaam-v4"))
             recording = true
             state = UiEnrollment(contactId, recording = true, qualityMessage = "Прочитайте вслух. Остальные пусть помолчат.")
@@ -219,7 +221,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
                 finally { vector.fill(0f) }
                 takes += speech
             } finally { if (takes.lastOrNull() !== speech) speech.fill(0f) }
-            accepted = consistentTakes(profiles)
+            accepted = consistentTakes(profiles, minimum = consistentTakesMinimum(extractor.modelId))
             state = state?.copy(usableSeconds = (accepted.sumOf { profiles[it].quality.cleanSpeechMs } / 1000).toInt())
             resetPhrase()
             if (profiles.size == enrollmentPhrases.size) finish() else {

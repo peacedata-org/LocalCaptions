@@ -34,6 +34,8 @@ open class LiveCaptionSession(
     @Volatile private var namingConfig = naming
     private val captionVoices = CaptionVoices()
     @Volatile private var voiceTrack: VoiceTracker = if (naming.useHybrid) HybridVoiceTracker(naming) else VoiceTrack(naming)
+    @Volatile private var activeModelId: String = MODEL
+    @Volatile private var activeModelVersion: String = VERSION
     private var tracking = false
 
     protected fun configureTracking(config: NameTracking) {
@@ -54,6 +56,7 @@ open class LiveCaptionSession(
     }
 
     private fun track(chunk: AudioChunk, modelId: String, modelVersion: String, extract: (FloatArray) -> FloatArray?) {
+        activeModelId = modelId; activeModelVersion = modelVersion
         captionVoices.append(chunk)
         val known = if (!preferences.automaticRecognition) emptyMap() else contacts.map { it.id }.toSet().let { ids ->
             profiles.filter { it.contactId in ids && it.quality.usable && it.modelId == modelId && it.modelVersion == modelVersion }
@@ -118,15 +121,15 @@ open class LiveCaptionSession(
         val id = c.speakerId ?: return
         val ms = minOf(c.endMs - c.startMs, 5000)
         if (!preferences.saveSummaries || ms < 1500 || !historySamples.improves(id, ms)) return
-        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, MODEL, VERSION) }
+        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, activeModelId, activeModelVersion) }
     }
 
     private fun anonymous(evidence: LiteWindow.Decision.Evidence): String? {
         val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
-            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = MODEL,
-                modelVersion = VERSION, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
+            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = activeModelId,
+                modelVersion = activeModelVersion, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
         }
-        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, MODEL, VERSION)
+        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, activeModelId, activeModelVersion)
         return id
     }
 

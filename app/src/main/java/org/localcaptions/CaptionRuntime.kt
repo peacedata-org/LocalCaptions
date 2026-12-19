@@ -724,14 +724,12 @@ internal class CaptionRuntime(private val app: Application) {
         if (id == CALIBRATE_WEARER_TARGET) {
             update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
                 qualityMessage = "Сохраняем калибровку голоса владельца…")) }
-            var embedder: SherpaEmbedding? = null
+            var embedder: SpeakerEmbedding? = null
             try {
                 check(audio != null && audio.pcm.size >= 24_000) { "Слишком короткая запись" }
                 val rms = kotlin.math.sqrt(audio.pcm.sumOf { (it * it).toDouble() } / audio.pcm.size)
                 val rmsDb = 20.0 * kotlin.math.log10(rms + 1e-8)
-                val file = models.directory("campplus").listFiles()?.firstOrNull { it.extension == "onnx" }
-                    ?: error("CAM++ не установлен")
-                embedder = SherpaEmbedding(file)
+                embedder = openSpeakerEmbedding(models)
                 val vec = withContext(Dispatchers.IO) { embedder.extract(audio.pcm) }
                 val selectedId = state.value.preferences.wearerContactId
                 val owner = contacts.firstOrNull { it.id == selectedId }

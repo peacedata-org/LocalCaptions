@@ -8,13 +8,14 @@ import kotlinx.coroutines.withContext
 import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactMatcher
+import org.localcaptions.core.MatchThresholds
 import org.localcaptions.core.EnrollmentIssue
 import org.localcaptions.core.EnrollmentQualityEvaluator
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
 import org.localcaptions.ml.ModelRepository
-import org.localcaptions.ml.SherpaEmbedding
 import org.localcaptions.ml.SileroSpeechGate
+import org.localcaptions.ml.openSpeakerEmbedding
 
 /** Held-out voice check. No microphone ownership, persistent writes, model training or transcript. */
 class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
@@ -40,7 +41,7 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
         check(models.isInstalled("campplus") && models.isInstalled("silero")) {
             "Установите и проверьте модели CAM++ и Silero перед проверкой голоса."
         }
-        SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx")).use { engine ->
+        openSpeakerEmbedding(models).use { engine ->
             val compatible = profiles.filter { it.modelId == engine.modelId && it.modelVersion == engine.modelVersion && it.quality.usable }
             if (compatible.none { it.contactId == target.id })
                 return "У контакта нет пригодного профиля для текущей модели. Сначала запишите голосовой образец."
@@ -58,7 +59,7 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
                     val window = 24_000 // 1.5 s of VAD-positive speech, with no duplicated evidence.
                     if (speech.size < 2 * window)
                         return "Недостаточно чистой речи. Говорите новую фразу все шесть секунд; остальные пусть помолчат."
-                    val matcher = ContactMatcher()
+                    val matcher = ContactMatcher(MatchThresholds.forModel(engine.modelId))
                     var targetStable = false
                     var otherStable = false
                     var checked = 0
