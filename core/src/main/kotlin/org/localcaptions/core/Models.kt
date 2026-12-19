@@ -148,7 +148,21 @@ data class AppPreferences(
     val autoFull: Boolean = true,
     val fullRealtimeResults: Set<String> = emptySet(),
     val onboardingComplete: Boolean = false,
+    val wearerContactId: String? = null,
+    val wearerRmsDb: Float? = null,
+    val wearerProfileId: String? = null,
 ) {
+    fun selectWearer(id: String?) = if (id == wearerContactId) this else
+        copy(wearerContactId = id, wearerRmsDb = null, wearerProfileId = null)
+
+    /** Never apply a phone RMS or another person's calibration to an incoming glasses stream. */
+    fun glassesCalibration(profiles: List<VoiceProfile>): WearerCalibration? {
+        val db = wearerRmsDb?.takeIf { it.isFinite() && it <= 0f } ?: return null
+        val profile = profiles.firstOrNull { it.id == wearerProfileId && it.contactId == wearerContactId &&
+            it.quality.usable && it.modelId == "campplus" && it.modelVersion == "zh-en-16k-advanced-2023" } ?: return null
+        return WearerCalibration(profile.embedding, db.toDouble())
+    }
+
     // Phone microphone throughput is not a benchmark for the glasses' frame stream.
     fun g2StartMode(fullAvailable: Boolean, dictation: Boolean): SpeakerMode = when {
         speakerMode == SpeakerMode.FULL && !fullAvailable -> SpeakerMode.LITE

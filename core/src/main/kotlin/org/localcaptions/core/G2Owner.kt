@@ -69,9 +69,9 @@ class G2Owner(session: String? = null) {
         frames.headMap(next - 500).clear()
     }
 
-    @Synchronized fun split(c: Caption, selfContact: String?, conversation: Boolean = false): List<Caption> {
+    @Synchronized fun split(c: Caption, selfContact: String?, conversation: Boolean = false, wearer: Boolean = false): List<Caption> {
         val guests = this.guests
-        fun owner(ms: Long) = turns.floorEntry(ms)?.value == true
+        fun owner(ms: Long) = if (missingRole.floorEntry(ms)?.value == true) wearer else turns.floorEntry(ms)?.value == true
         fun label(part: Caption, self: Boolean): Caption {
             if (conversation && part.overlap) return part.copy(speakerId = null, contactId = null, uncertain = true)
             if (conversation && !part.uncertain && part.contactId != null) {

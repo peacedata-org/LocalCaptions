@@ -172,8 +172,11 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
-                if (enrollment.isProbe) {
+                if (!enrollment.calibrating) Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
+                if (enrollment.calibrating) {
+                    Text("Калибровка с очков", style = MaterialTheme.typography.headlineMedium)
+                    if (enrollment.recording) Text("${enrollment.elapsedSeconds} из 6 секунд · говорит только владелец")
+                } else if (enrollment.isProbe) {
                     Text("Проверка голоса новой фразой", style = MaterialTheme.typography.headlineMedium)
                     Text("${enrollment.elapsedSeconds} из 6 секунд")
                     Text("Скажите новую фразу, которой не было в образце. Эта проверка не изменяет голосовой профиль.")
@@ -209,7 +212,7 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                 if (!enrollment.isProbe && !enrollment.busy && !enrollment.recording && !enrollment.saved && contact != null)
                     Button(onClick = { actions.onStartEnrollment(contact.id) }) { Text("Записать заново") }
                 TextButton(onClick = actions.onCancelEnrollment, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (enrollment.saved || enrollment.isProbe) "Готово" else "Закрыть")
+                    Text(if (enrollment.recording) "Отмена" else if (enrollment.saved || enrollment.isProbe) "Готово" else "Закрыть")
                 }
             }
         }

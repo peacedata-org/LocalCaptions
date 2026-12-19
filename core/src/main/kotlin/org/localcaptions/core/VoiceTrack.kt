@@ -2,14 +2,32 @@ package org.localcaptions.core
 
 import kotlin.math.exp
 
+/** Optional one-time wearer calibration anchor (frozen embedding + close-talk RMS baseline). */
+data class WearerCalibration(val embedding: FloatArray, val rmsDb: Double) {
+    override fun equals(other: Any?): Boolean = other is WearerCalibration &&
+        rmsDb == other.rmsDb && embedding.contentEquals(other.embedding)
+    override fun hashCode(): Int = 31 * embedding.contentHashCode() + rmsDb.hashCode()
+}
+
 /** [floor]: a stranger's expected similarity. [sure]: posterior needed to show a name. */
-data class NameTracking(val floor: Float = .45f, val sure: Float = .99f, val guardMs: Long = 0)
+data class NameTracking(
+    val floor: Float = .45f,
+    val sure: Float = .99f,
+    val guardMs: Long = 0,
+    val useHybrid: Boolean = false,
+    val glassesMode: Boolean = false,
+    val hideWearer: Boolean = false,
+    val emissionLagMs: Long = 0,
+    val uncertainHoldMs: Long = 0,
+    val wearerCalibration: WearerCalibration? = null,
+)
 
 /**
  * Who is speaking, per 100 ms: one short voice reading every 500 ms, smoothed by a small HMM over
  * the contacts and "stranger". A step is decided once, [LAG] steps later, and never changes.
  */
-internal class VoiceTrack(private val tuning: NameTracking) {
+internal class VoiceTrack(private val tuning: NameTracking) : VoiceTracker {
+    override val settleMs: Long get() = SETTLE_MS
     private class Step(val filtered: DoubleArray, val evidence: DoubleArray)
     /** [name] is safe to show; [leaning] is only the likelier explanation. */
     private class Label(val name: String?, val leaning: String?)
@@ -23,8 +41,18 @@ internal class VoiceTrack(private val tuning: NameTracking) {
     private var firstLabel = 0L
     private var endMs = 0L
 
-    @Synchronized fun clear() {
+    @Synchronized override fun clear() {
         audio.fill(0f); filled = 0; sinceReading = 0; people = emptyList(); open.clear(); labels.clear(); last = null
+    }
+
+    override fun accept(
+        chunk: AudioChunk,
+        contacts: List<String>,
+        profiles: Map<String, List<FloatArray>>,
+        ownerId: String?,
+        extract: (FloatArray) -> FloatArray?,
+    ): Boolean = accept(chunk, contacts) { pcm ->
+        extract(pcm)?.let { v -> FloatArray(contacts.size) { i -> profiles.getValue(contacts[i]).maxOf { cosine(it, v) }.toFloat() } }
     }
 
     /** Returns true when new steps were decided. [score] gives the best similarity per contact. */
@@ -62,14 +90,14 @@ internal class VoiceTrack(private val tuning: NameTracking) {
     }
 
     /** End of audio: decide the rest with the evidence there is. */
-    @Synchronized fun flush() { while (open.isNotEmpty()) decide() }
+    @Synchronized override fun flush() { while (open.isNotEmpty()) decide() }
 
-    fun name(start: Long, end: Long) = over(start - tuning.guardMs, end + tuning.guardMs) { it.name }
-    fun leaning(start: Long, end: Long) = over(start, end) { it.leaning }
+    override fun name(start: Long, end: Long) = over(start - tuning.guardMs, end + tuning.guardMs) { it.name }
+    override fun leaning(start: Long, end: Long) = over(start, end) { it.leaning }
 
     /** A single Nemotron turn may include pauses. Require a majority of settled, high-confidence
      * steps and reject even a weak preference for a different contact anywhere in the turn. */
-    @Synchronized fun fullName(start: Long, end: Long): String? {
+    @Synchronized override fun fullName(start: Long, end: Long): String? {
         val first = (start / STEP_MS - firstLabel).toInt()
         val last = ((end - 1) / STEP_MS - firstLabel).toInt()
         if (first < 0 || last >= labels.size || last < first) return null

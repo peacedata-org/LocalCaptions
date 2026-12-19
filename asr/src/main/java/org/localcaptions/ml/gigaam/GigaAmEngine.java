@@ -16,7 +16,19 @@ public final class GigaAmEngine implements AutoCloseable {
     private final float[] window, bank;
     private final String[] pieces;
     private final int[] pieceTypes;
-    private final double[][] cos=new double[161][FFT], sin=new double[161][FFT];
+    private static final int[] BITREV64=new int[64];
+    private static final double[] COS64=new double[32], SIN64=new double[32];
+    private static final double[][] TW320_R=new double[5][64], TW320_I=new double[5][64];
+    private static final double[][] TW5_R=new double[5][5], TW5_I=new double[5][5];
+    static {
+        for(int i=0;i<64;i++)BITREV64[i]=Integer.reverse(i)>>>26;
+        for(int i=0;i<32;i++){double a=-2*Math.PI*i/64;COS64[i]=Math.cos(a);SIN64[i]=Math.sin(a);}
+        for(int r=0;r<5;r++){
+            for(int k1=0;k1<64;k1++){double a=-2*Math.PI*r*k1/FFT;TW320_R[r][k1]=Math.cos(a);TW320_I[r][k1]=Math.sin(a);}
+            for(int k2=0;k2<5;k2++){double a=-2*Math.PI*r*k2/5;TW5_R[r][k2]=Math.cos(a);TW5_I[r][k2]=Math.sin(a);}
+        }
+    }
+    private final double[][] fftRe=new double[5][64], fftIm=new double[5][64];
     private float[] wave=new float[0];
     private final ArrayList<float[]> pending=new ArrayList<>();
     private float[][] frontState, encoderState;
@@ -55,14 +67,18 @@ public final class GigaAmEngine implements AutoCloseable {
             frontSpec=new Spec(in,true);encoderSpec=new Spec(in,true);decoderSpec=new Spec(in,false);jointSpec=new Spec(in,false);
         }
         OrtSession[] opened=new OrtSession[4];
-        try(OrtSession.SessionOptions options=new OrtSession.SessionOptions()){
-            options.setIntraOpNumThreads(threads);options.setInterOpNumThreads(1);
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+        try(OrtSession.SessionOptions encOpts=new OrtSession.SessionOptions();
+            OrtSession.SessionOptions smallOpts=new OrtSession.SessionOptions()){
+            encOpts.setIntraOpNumThreads(threads);encOpts.setInterOpNumThreads(1);
+            encOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            encOpts.addConfigEntry("session.intra_op.allow_spinning","0");
+            smallOpts.setIntraOpNumThreads(1);smallOpts.setInterOpNumThreads(1);
+            smallOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            smallOpts.addConfigEntry("session.intra_op.allow_spinning","0");
             Spec[] specs={frontSpec,encoderSpec,decoderSpec,jointSpec};
-            for(int i=0;i<4;i++)opened[i]=env.createSession(new File(directory,specs[i].file).getAbsolutePath(),options);
+            for(int i=0;i<4;i++)opened[i]=env.createSession(new File(directory,specs[i].file).getAbsolutePath(),i==1?encOpts:smallOpts);
         }catch(OrtException|RuntimeException error){for(OrtSession session:opened)if(session!=null)try{session.close();}catch(Exception ignored){}throw error;}
         front=opened[0];encoder=opened[1];decoder=opened[2];joint=opened[3];
-        for(int k=0;k<161;k++)for(int n=0;n<FFT;n++){double a=2*Math.PI*k*n/FFT;cos[k][n]=Math.cos(a);sin[k][n]=Math.sin(a);}
         reset();
     }
     private static String string(DataInputStream in)throws IOException{int n=in.readInt();if(n<0||n>65536)throw new IOException("Invalid metadata string");byte[] b=new byte[n];in.readFully(b);return new String(b,StandardCharsets.UTF_8);}
@@ -88,14 +104,48 @@ public final class GigaAmEngine implements AutoCloseable {
         if(last)finished=true;
         return output();
     }
-    /** Raw power DFT with the exact torchaudio periodic Hann and HTK filterbank exported upstream. */
+    /** Exact 64x5 mixed-radix FFT power spectrum with the torchaudio periodic Hann and HTK filterbank. */
     private float[] mel(float[] x,int offset){
-        float[] powers=new float[161],features=new float[MELS];
-        for(int k=0;k<161;k++){double re=0,im=0;for(int n=0;n<FFT;n++){float v=x[offset+n]*window[n];re+=v*cos[k][n];im-=v*sin[k][n];}powers[k]=(float)(re*re+im*im);}
+        for(int r=0;r<5;r++){
+            double[] re=fftRe[r], im=fftIm[r];
+            for(int m=0;m<64;m++){int idx=5*m+r;re[BITREV64[m]]=x[offset+idx]*window[idx];im[BITREV64[m]]=0;}
+            for(int len=2;len<=64;len<<=1){
+                int half=len>>1, step=64/len;
+                for(int i=0;i<64;i+=len){
+                    for(int j=0;j<half;j++){
+                        double wr=COS64[j*step], wi=SIN64[j*step];
+                        int u=i+j, v=u+half;
+                        double tr=re[v]*wr-im[v]*wi, ti=re[v]*wi+im[v]*wr;
+                        re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;
+                    }
+                }
+            }
+        }
+        float[] powers=new float[161], features=new float[MELS];
+        for(int k=0;k<161;k++){
+            int k1=k&63, k2=k>>6;
+            double sr=fftRe[0][k1], si=fftIm[0][k1];
+            for(int r=1;r<5;r++){
+                double xr=fftRe[r][k1], xi=fftIm[r][k1];
+                double wr=TW320_R[r][k1], wi=TW320_I[r][k1];
+                double tr=xr*wr-xi*wi, ti=xr*wi+xi*wr;
+                double pr=TW5_R[r][k2], pi=TW5_I[r][k2];
+                sr+=tr*pr-ti*pi;si+=tr*pi+ti*pr;
+            }
+            powers[k]=(float)(sr*sr+si*si);
+        }
         for(int m=0;m<MELS;m++){float sum=0;for(int k=0;k<161;k++)sum+=powers[k]*bank[k*MELS+m];features[m]=(float)Math.log(Math.max(1e-9f,Math.min(1e9f,sum)));}
         return features;
     }
     public float[] debugFeatures(float[] pcm){int n=pcm.length<FFT?0:(pcm.length-FFT)/HOP+1;float[] out=new float[MELS*n];for(int t=0;t<n;t++){float[] f=mel(pcm,t*HOP);for(int m=0;m<MELS;m++)out[m*n+t]=f[m];}return out;}
+    /** Zero-cost tap of Conformer layer 1 streaming cache (mean of latest 160 ms / 4 frames, 768-D). */
+    public float[] lastLayer1Mean(){
+        if(encoderState==null||encoderState.length<=4)return null;
+        float[] cache=encoderState[4];int frames=cache.length/DIM;if(frames<4)return null;
+        float[] mean=new float[DIM];int base=(frames-4)*DIM;
+        for(int f=0;f<4;f++)for(int d=0;d<DIM;d++)mean[d]+=cache[base+f*DIM+d]*0.25f;
+        return mean;
+    }
     private void encode(int count)throws OrtException{
         int physical=(count+CHUNK-1)/CHUNK*CHUNK;
         float[] mel=new float[MELS*physical];for(int t=0;t<count;t++)for(int m=0;m<MELS;m++)mel[m*physical+t]=pending.get(t)[m];pending.subList(0,count).clear();

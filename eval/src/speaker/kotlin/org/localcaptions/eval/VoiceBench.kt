@@ -27,7 +27,7 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
     trim: (FloatArray) -> FloatArray, grid: Boolean = false) {
     val views = File(dir, "enroll").listFiles()!!.sortedBy { it.name }.groupBy { it.name.split('_')[1] }
         .mapValues { (id, files) -> publicViews(id, files, extract, trim, .55).also { require(it.isNotEmpty()) } }
-    val options = if (!grid) mapOf("" to NameTracking()) else {
+    val options = if (!grid) mapOf("" to NameTracking(useHybrid = true)) else {
         require(File(dir, "sessions.tsv").readLines().all { it.startsWith("tuning-") })
         buildMap {
             for (floor in listOf(.36f, .39f, .42f, .45f, .48f)) for (sure in listOf(.99f, .999f, .9999f))

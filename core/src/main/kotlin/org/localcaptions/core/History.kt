@@ -33,10 +33,11 @@ class HistorySamples {
     }
     @Synchronized fun offer(id: String, vector: FloatArray, duration: Long, model: String, version: String) {
         val quality = ProfileQuality(duration)
-        val previous = samples[id]?.quality?.cleanSpeechMs ?: if (samples.size < 256) 0 else Long.MAX_VALUE
-        if (quality.usable && duration > previous)
+        if (quality.usable && improves(id, duration))
             samples[id] = VoiceProfile(contactId = id, embedding = vector, modelId = model, modelVersion = version, quality = quality)
     }
+    @Synchronized fun improves(id: String, duration: Long) =
+        duration > (samples[id]?.quality?.cleanSpeechMs ?: if (samples.size < 256) 0 else Long.MAX_VALUE)
     @Synchronized fun take() = samples.toMap().also { samples.clear() }
 }
 

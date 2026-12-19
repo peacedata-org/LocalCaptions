@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -48,6 +49,12 @@ class PreferenceRepository(context: Context) {
             values[ASR] = next.asrModel
             val inputId = next.preferredInputId
             if (inputId == null) values.remove(INPUT) else values[INPUT] = inputId
+            val rms = next.wearerRmsDb
+            if (rms == null) values.remove(WEARER_RMS_DB) else values[WEARER_RMS_DB] = rms
+            val profileId = next.wearerProfileId
+            if (profileId == null) values.remove(WEARER_PROFILE_ID) else values[WEARER_PROFILE_ID] = profileId
+            val wearerId = next.wearerContactId
+            if (wearerId == null) values.remove(WEARER_CONTACT_ID) else values[WEARER_CONTACT_ID] = wearerId
         }
     }
 
@@ -68,6 +75,9 @@ class PreferenceRepository(context: Context) {
         bluetoothInputAccepted = p[BLUETOOTH] ?: false,
         autoFull = p[AUTO_FULL] ?: true,
         fullRealtimeResults = p[FULL_RESULTS] ?: emptySet(),
+        wearerContactId = p[WEARER_CONTACT_ID],
+        wearerRmsDb = p[WEARER_RMS_DB],
+        wearerProfileId = p[WEARER_PROFILE_ID],
     )
 
     private companion object {
@@ -87,5 +97,8 @@ class PreferenceRepository(context: Context) {
         val G2 = booleanPreferencesKey("even_g2")
         val SUMMARIES = booleanPreferencesKey("save_summaries")
         val BLUETOOTH = booleanPreferencesKey("bluetooth_input_accepted")
+        val WEARER_CONTACT_ID = stringPreferencesKey("wearer_contact_id")
+        val WEARER_RMS_DB = floatPreferencesKey("wearer_rms_db")
+        val WEARER_PROFILE_ID = stringPreferencesKey("g2_calibration_profile_id")
     }
 }

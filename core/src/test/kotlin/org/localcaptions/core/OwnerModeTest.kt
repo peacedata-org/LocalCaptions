@@ -53,6 +53,33 @@ class OwnerModeTest {
         assertNull(conflict.speakerId); assertNull(conflict.contactId)
     }
 
+    @Test fun calibrationIsBoundToOneExactGlassesProfileAndWearer() {
+        fun take(id: String, contact: String = "owner", model: String = "campplus") = VoiceProfile(
+            id, contact, model, "zh-en-16k-advanced-2023", floatArrayOf(1f, 0f), ProfileQuality(4000))
+        val selected = AppPreferences(wearerContactId = "owner", wearerRmsDb = -18f)
+        val profile = take("g2:sample")
+        assertNull(selected.glassesCalibration(listOf(profile))) // legacy phone RMS is not a G2 calibration
+        val calibrated = selected.copy(wearerProfileId = profile.id)
+        assertEquals(-18.0, calibrated.glassesCalibration(listOf(profile))!!.rmsDb, 0.001)
+        assertNull(calibrated.glassesCalibration(listOf(take("phone"))))
+        assertNull(calibrated.glassesCalibration(listOf(take(profile.id, "guest"))))
+        assertNull(calibrated.glassesCalibration(listOf(take(profile.id, model = "redimnet2-b3"))))
+        assertNull(calibrated.selectWearer("guest").wearerRmsDb)
+        assertNull(calibrated.selectWearer("guest").wearerProfileId)
+        assertEquals(calibrated, calibrated.selectWearer("owner"))
+    }
+
+    @Test fun hybridCanLabelMissingRoleWithoutHidingOrSplittingThePhrase() {
+        val owner = G2Owner()
+        repeat(30) { i -> owner.add(ExternalFrame(i * 800L, ShortArray(800), null, null)) }
+        owner.vad(24000, 1f)
+        val unknown = Caption("one", 0, 1300, "один два", uncertain = true)
+        val labeled = owner.split(unknown, null, conversation = true, wearer = true).single()
+        assertEquals(G2Owner.SELF, labeled.speakerId)
+        assertEquals(unknown.text, labeled.text)
+        assertNull(owner.split(unknown.copy(overlap = true), null, conversation = true, wearer = true).single().speakerId)
+    }
+
     @Test fun manualSelectionWorksWithoutFullOrAutoUpgrade() {
         val p = AppPreferences(speakerMode = SpeakerMode.OWNER, fullRealtimeResults = setOf("+key"))
         assertEquals(SpeakerMode.OWNER, p.g2StartMode(false, false))

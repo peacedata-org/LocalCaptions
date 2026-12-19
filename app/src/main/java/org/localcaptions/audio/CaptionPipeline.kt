@@ -25,6 +25,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private var asrJob: Job? = null
     private var speakerJob: Job? = null
     private var refreshJob: Job? = null
+    private var metricsJob: Job? = null
+    private val uiDirty = Channel<Unit>(Channel.CONFLATED)
     private val recognizer = SessionEngine<StreamingAsr>()
     private val asr get() = recognizer.value
     private val embedder = SessionEngine<SherpaEmbedding>()
@@ -52,6 +54,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     @Volatile private var nemotronNs = 0L
     @Volatile private var embeddingNs = 0L
     @Volatile private var vadNs = 0L
+    @Volatile private var wearerMismatchReported = false
     private val fullBudget = FullRealtimeBudget()
 
     private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
@@ -79,12 +82,21 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             (matchers.keys + liteSlots.keys).forEach(store::revokeAutomatic)
             matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); clearLiteAudio()
         }
+        val calibrationChanged = preferences.wearerProfileId?.let { id ->
+            profiles.firstOrNull { it.id == id }?.contactId != vectors.firstOrNull { it.id == id }?.contactId
+        } == true
         contacts = value; profiles = vectors
+        if (externalVad != null && calibrationChanged) resetTracking()
         onChanged()
     }
     fun takeHistorySamples() = historySamples.take()
     fun updatePreferences(value: AppPreferences) {
+        val old = preferences
         preferences = value
+        if (old.wearerProfileId != value.wearerProfileId || old.wearerContactId != value.wearerContactId ||
+            old.automaticRecognition != value.automaticRecognition) scope.launch(speakerWorker) {
+            if (externalVad != null) resetTracking()
+        }
         if (!value.saveSummaries) takeHistorySamples()
         onChanged()
     }
@@ -92,9 +104,17 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     suspend fun start(mode: SpeakerMode, onLoading: (LoadStage) -> Unit = {}) = startSession(mode, null, onLoading)
     suspend fun startExternal(mode: SpeakerMode, vad: (Long, Float) -> Unit) = startSession(mode, vad) {}
 
+    private fun resetTracking() {
+        wearerMismatchReported = false
+        val glasses = externalVad != null
+        configureTracking(NameTracking(useHybrid = true, glassesMode = glasses,
+            wearerCalibration = if (glasses && preferences.automaticRecognition) preferences.glassesCalibration(profiles) else null))
+    }
+
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
+        resetTracking()
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         g2Owner = null
@@ -146,11 +166,15 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     }
                     expected = chunk.startSample + chunk.pcm.size
                     val t = System.nanoTime()
-                    asr?.acceptAudio(chunk)?.forEach(::acceptResult)
+                    val emitted = asr?.acceptAudio(chunk).orEmpty()
+                    emitted.forEach(::acceptResult)
+                    if (emitted.isNotEmpty()) uiDirty.trySend(Unit)
                     asrEndMs = chunk.endMs
                     asrComputeNs += System.nanoTime() - t
                 }
-                asr?.flush()?.forEach(::acceptResult)
+                val flushed = asr?.flush().orEmpty()
+                flushed.forEach(::acceptResult)
+                if (flushed.isNotEmpty()) uiDirty.trySend(Unit)
             } catch (_: CancellationException) { }
             catch (failure: Exception) {
                 logFailure("Pipeline.asr", failure)
@@ -168,6 +192,13 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     val t = System.nanoTime()
                     try {
                         processSpeaker(chunk, gap)
+                        uiDirty.trySend(Unit)
+                        if (!wearerMismatchReported && wearerMismatch()) {
+                            wearerMismatchReported = true
+                            val msg = "Голос в очках не совпадает с выбранным владельцем. Смените владельца или перекалибруйте в Настройках."
+                            onStatus(msg)
+                            onError(msg)
+                        }
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
@@ -192,9 +223,14 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             } catch (_: CancellationException) { }
         }
         refreshJob = scope.launch {
-            while (isActive) {
-                delay(250)
+            for (signal in uiDirty) {
                 onChanged()
+                delay(50)
+            }
+        }
+        metricsJob = scope.launch {
+            while (isActive) {
+                delay(1000)
                 if (capturedSamples > 0) {
                     val rtf = metricsSnapshot().rtf
                     val audioNs = capturedSamples * (1e9 / 16000)
@@ -214,6 +250,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     /** Called by one external source, never alongside microphone capture. */
     fun acceptExternal(frame: ExternalFrame) {
         g2Owner?.add(frame)
+        frame.role?.let { role -> offerWearerHint(frame.startSample / 16, if (role == SpeakerRole.SELF) 1.0 else -1.0) }
         val pcm = FloatArray(frame.pcm.size) { frame.pcm[it] / 32768f }
         accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore)
     }
@@ -304,7 +341,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             if (externalVad != null) {
                 vadOffset = 0
                 g2Owner = if (mode == SpeakerMode.TEXT_ONLY) null else (g2Owner ?: G2Owner(sessionId)).apply {
-                    clusterGuests = mode == SpeakerMode.LITE
+                    // Hybrid supplies neutral guest numbers. Do not recluster with a second identity system.
+                    clusterGuests = false
                 }
             }
             setOwnerOnly(mode == SpeakerMode.OWNER)
@@ -367,7 +405,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                 val confirmed = raw.mapNotNull { a -> registry.known(a.sessionSpeakerId)?.let { a.copy(sessionSpeakerId = it) } }
                 currentFullSpeakers.addAll(confirmed.map { it.sessionSpeakerId })
                 identifyFull(confirmed, chunk.endMs)
-                advanceNames(chunk, ::measuredEmbedding)
+                advanceNames(chunk, extract = ::measuredEmbedding)
                 realign()
             }
         }
@@ -569,7 +607,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         active = false
         asrQueue?.close(); speakerQueue?.close()
         withTimeoutOrNull(4000) { asrJob?.join(); speakerJob?.join() }
-        asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin()
+        asrJob?.cancelAndJoin(); speakerJob?.cancelAndJoin(); refreshJob?.cancelAndJoin(); metricsJob?.cancelAndJoin()
         asrQueue = null; speakerQueue = null
         withContext(asrWorker) { recognizer.stop(keepEngines) }
         withContext(speakerWorker) {

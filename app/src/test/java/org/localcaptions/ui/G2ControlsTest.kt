@@ -17,6 +17,21 @@ import org.robolectric.annotation.Config
 class G2ControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun calibrationIsAvailableWhileListeningToGlasses() {
+        var started = false
+        compose.setContent {
+            SettingsScreen(AppUiState(g2Enabled = true, listening = true),
+                AppActions(onCalibrateWearer = { started = true })) {}
+        }
+        compose.onNodeWithText("Калибровать голос").performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(true, started) }
+    }
+
+    @Test fun phoneAloneDoesNotOfferGlassesCalibration() {
+        compose.setContent { SettingsScreen(AppUiState(), AppActions()) {} }
+        compose.onNodeWithText("Калибровать голос").assertDoesNotExist()
+    }
+
     @Test fun canSelectOnlyMyVoiceWithoutFullOrEnrollingOnThePhone() {
         var selected: SpeakerMode? = null
         compose.setContent {

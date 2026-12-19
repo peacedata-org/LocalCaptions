@@ -68,8 +68,17 @@ class ContactRepository internal constructor(internal val database: ContactDatab
         database.withTransaction { profiles.forEach { insertProtectedProfile(it) } }
     }
 
+    /** Keep one exact glasses vector per wearer. Averaging it with a phone take invalidates its RMS pairing. */
+    suspend fun saveCalibration(profile: VoiceProfile, consent: Boolean) = withContext(Dispatchers.IO) {
+        require(consent && profile.id.startsWith("g2:") && profile.quality.cleanSpeechMs >= 3000)
+        database.withTransaction {
+            dao.profiles(profile.contactId).filter { it.id.startsWith("g2:") }.forEach { dao.deleteProfile(it.id) }
+            writeProfile(profile)
+        }
+    }
+
     internal suspend fun insertProtectedProfile(profile: VoiceProfile): String? {
-        val existing = dao.allProfiles().map(::decode)
+        val existing = dao.allProfiles().filterNot { it.id.startsWith("g2:") }.map(::decode)
         val retained = retainedProfiles(existing, profile, if (dao.isOwner(profile.contactId)) 16 else 8)
         val ids = retained.mapTo(hashSetOf()) { it.id }
         existing.filter { it.contactId == profile.contactId && it.id !in ids }.forEach { dao.deleteProfile(it.id) }
