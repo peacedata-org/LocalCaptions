@@ -269,7 +269,7 @@ class LiveGuestTracker:
                 else:
                     self.pending_track = best_tr
                     self.pending_streak = 1
-                needed = 1 if self.after_pause else 2
+                needed = 1 if (self.after_pause or best_s >= cur_s + 0.16) else 2
                 if self.pending_streak >= needed:
                     self.current_track = best_tr
                     self.pending_track = None
@@ -524,6 +524,8 @@ async def run_replay(args: argparse.Namespace) -> None:
     hidden_chunks = 0
     shown_updates = 0
     relabels = 0
+    retracted = 0
+    wearer_hist: deque[bool] = deque([False, False, False, False], maxlen=4)  # 640 ms acoustic trail
     chunk_samples = 2560  # 160 ms
 
     player: subprocess.Popen[bytes] | None = None
@@ -540,14 +542,24 @@ async def run_replay(args: argparse.Namespace) -> None:
       for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
+        wearer_hist.append(tracker.current_is_wearer)
+        # GigaAM-v4 emits tokens ~320-480 ms after the audio frame; check recent acoustic trail too.
+        was_recently_wearer = tracker.current_is_wearer or any(list(wearer_hist)[-3:])
 
         # Keep GigaAM-v4 warm continuously (matches CaptionPipeline.kt) so sentence-starting words
-        # are never lost to cold-start resets; simply hide emitted pieces during wearer speech.
+        # are never lost to cold-start resets; suppress emitted pieces from wearer audio.
         pieces = asr.accept(chunk)
 
-        if tracker.hide_wearer and tracker.current_is_wearer:
+        if tracker.hide_wearer and was_recently_wearer:
             if pieces:
                 hidden_chunks += 1
+            # Retroactively retract a young turn (<= 1.8 s) that turned out to be the wearer.
+            if tracker.current_is_wearer and cur_text and (offset - turn_start_sample) / 16_000.0 <= 1.8:
+                if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
+                    captions.pop()
+                    retracted += 1
+                    if not args.dry_run:
+                        await hub.broadcast({"version": 1, "captions": list(captions)})
             if cur_text:
                 turn_id += 1
                 cur_text = ""
@@ -595,7 +607,7 @@ async def run_replay(args: argparse.Namespace) -> None:
                 clean = cur_text.strip()
                 if not clean:
                     continue
-                is_final = any(p in piece for p in (".", "!", "?")) and len(clean) >= 20
+                is_final = any(p in piece for p in (".", "!", "?")) and len(clean) >= 6
                 row = {
                     "turnId": f"sim:{turn_id}",
                     "speakerName": tracker.current_label,
@@ -642,8 +654,8 @@ async def run_replay(args: argparse.Namespace) -> None:
     dur_s = len(pcm) / 16_000.0
     print(
         f"Replay finished: {dur_s:.1f}s audio in {elapsed:.1f}s (RTF={elapsed/max(dur_s,0.1):.2f}) | "
-        f"caption_updates={shown_updates}, turns={turn_id}, relabels={relabels}, wearer_chunks_hidden={hidden_chunks}, "
-        f"guests_detected={len(tracker.guest_numbers)}"
+        f"caption_updates={shown_updates}, turns={turn_id}, relabels={relabels}, retracted={retracted}, "
+        f"wearer_chunks_hidden={hidden_chunks}, guests_detected={len(tracker.guest_numbers)}"
     )
     if server is not None:
         await hub.close_all()
