@@ -44,8 +44,19 @@ class G2ControlsTest {
             SettingsScreen(AppUiState(g2Enabled = true, listening = true),
                 AppActions(onCalibrateWearer = { started = true })) {}
         }
+        compose.onNodeWithText(CALIBRATION_PHRASE).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Калибровать голос").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(true, started) }
+    }
+
+    @Test fun showReadingPromptOnlyDuringCalibrationRecording() {
+        val sample = androidx.compose.runtime.mutableStateOf(UiEnrollment("owner", recording = true,
+            isProbe = true, calibrating = true, elapsedSeconds = 2))
+        compose.setContent { EnrollmentDialog(sample.value, null, AppActions()) }
+        compose.onNodeWithText(CALIBRATION_PHRASE).assertIsDisplayed()
+        compose.onNodeWithText("2 из 6 секунд", substring = true).assertExists()
+        compose.runOnIdle { sample.value = sample.value.copy(recording = false, busy = true) }
+        compose.onNodeWithText(CALIBRATION_PHRASE).assertDoesNotExist()
     }
 
     @Test fun phoneAloneDoesNotOfferGlassesCalibration() {

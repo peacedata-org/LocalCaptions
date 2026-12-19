@@ -89,10 +89,12 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
             }
             Text(
                 if (calibrated) "Калибровка с очков готова (${selectedWearer?.name ?: "Я"}). В разговоре видна вся речь."
-                else "Наденьте очки и говорите 6 секунд. Образец для «${selectedWearer?.name ?: "Я"}» запишется с очков, не с телефона. Нажимайте только с согласия владельца.",
+                else "Наденьте очки. Записывайте голос для «${selectedWearer?.name ?: "Я"}» только с согласия владельца.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text("После нажатия сразу начнётся запись на 6 секунд. Прочитайте вслух:")
+            Text(CALIBRATION_PHRASE, style = MaterialTheme.typography.titleMedium)
             val canCalibrate = !state.busy && state.enrollment == null
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = actions.onCalibrateWearer, enabled = canCalibrate) {

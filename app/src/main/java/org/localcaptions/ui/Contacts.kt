@@ -166,6 +166,8 @@ internal fun ContactEditor(
 
 
 
+internal const val CALIBRATION_PHRASE = "Сегодня хорошая погода. После обеда я пойду гулять в парк и встречусь с друзьями."
+
 @Composable
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
     Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -175,7 +177,11 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                 if (!enrollment.calibrating) Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
                 if (enrollment.calibrating) {
                     Text("Калибровка с очков", style = MaterialTheme.typography.headlineMedium)
-                    if (enrollment.recording) Text("${enrollment.elapsedSeconds} из 6 секунд · говорит только владелец")
+                    if (enrollment.recording) {
+                        Text("Читайте вслух обычным голосом:", style = MaterialTheme.typography.titleLarge)
+                        Text(CALIBRATION_PHRASE, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text("${enrollment.elapsedSeconds} из 6 секунд · говорит только владелец")
+                    }
                 } else if (enrollment.isProbe) {
                     Text("Проверка голоса новой фразой", style = MaterialTheme.typography.headlineMedium)
                     Text("${enrollment.elapsedSeconds} из 6 секунд")

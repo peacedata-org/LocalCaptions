@@ -826,7 +826,7 @@ internal class CaptionRuntime(private val app: Application) {
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
         update { it.copy(error = null, enrollment = UiEnrollment(id, recording = true, isProbe = true, calibrating = calibrating,
-            qualityMessage = if (calibrating) "Говорите обычным голосом 6 секунд. Сохраним образец голоса и громкость, но не аудио."
+            qualityMessage = if (calibrating) "Сохраним образец голоса и громкость, но не аудио."
                 else "Произнесите новую естественную фразу в течение шести секунд. Запись используется только для проверки и не сохраняется.")) }
         try {
             startSampleLocked { chunk ->
