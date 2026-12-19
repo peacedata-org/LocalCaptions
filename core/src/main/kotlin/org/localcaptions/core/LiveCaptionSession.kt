@@ -31,10 +31,16 @@ open class LiveCaptionSession(
     @Volatile protected var latestMs = 0L
     var onChanged: () -> Unit = {}
     protected val historySamples = HistorySamples()
-    private val namingConfig = naming
+    @Volatile private var namingConfig = naming
     private val captionVoices = CaptionVoices()
-    private val voiceTrack: VoiceTracker = if (naming.useHybrid) HybridVoiceTracker(naming) else VoiceTrack(naming)
+    @Volatile private var voiceTrack: VoiceTracker = if (naming.useHybrid) HybridVoiceTracker(naming) else VoiceTrack(naming)
     private var tracking = false
+
+    protected fun configureTracking(config: NameTracking) {
+        namingConfig = config
+        voiceTrack = if (config.useHybrid) HybridVoiceTracker(config) else VoiceTrack(config)
+        synchronized(lock) { tracking = false }
+    }
     protected fun clearLiteAudio() {
         liteWindow.clear(); captionVoices.clear()
         voiceTrack.clear()
@@ -55,7 +61,7 @@ open class LiveCaptionSession(
         }
         synchronized(lock) { tracking = true }
         val people = known.keys.sorted()
-        val ownerId = contacts.firstOrNull { it.isSelf }?.id
+        val ownerId = preferences.wearerContactId ?: contacts.firstOrNull { it.isSelf }?.id
         val changed = voiceTrack.accept(chunk, people, known, ownerId, extract)
         if (changed) showNames()
         settle(chunk.endMs - voiceTrack.settleMs, extract)
@@ -368,6 +374,9 @@ open class LiveCaptionSession(
 
     /** Feed an external 160 ms wearer log-odds hint (e.g. from GigaAM Layer 1 or G2 hardware). */
     fun offerWearerHint(timeMs: Long, logOdds: Double) = voiceTrack.offerWearerHint(timeMs, logOdds)
+
+    /** True when sustained loud close-talk speech does not match the calibrated wearer profile. */
+    fun wearerMismatch(): Boolean = voiceTrack.wearerMismatch()
 
     /** Export purity-gated 2.0 s embeddings for a promoted anonymous guest to save into Contacts. */
     fun exportGuestProfiles(guestNumber: Int, maxSamples: Int = 5): List<FloatArray> =

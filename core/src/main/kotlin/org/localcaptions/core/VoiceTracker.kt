@@ -19,6 +19,8 @@ internal interface VoiceTracker {
     fun name(start: Long, end: Long): String?
     fun leaning(start: Long, end: Long): String?
     fun isWearer(start: Long, end: Long): Boolean = false
+    /** True when sustained loud close-talk speech does not match the calibrated wearer profile. */
+    fun wearerMismatch(): Boolean = false
     /** Plain 1-based guest number (1, 2, ...) for promoted anonymous non-wearer tracks, or null. */
     fun guestNumber(start: Long, end: Long): Int? = null
     /** Export purity-gated 2.0 s embeddings for a promoted guest to save into Contacts (no raw audio). */

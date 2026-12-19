@@ -61,6 +61,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private var wFirstLabel = 0L
     private var wLast: DoubleArray? = null
     private val wHints = mutableMapOf<Long, Double>()
+    private var wearerMismatchFlag = false
     private var endMs = 0L
 
     @Synchronized override fun clear() {
@@ -72,8 +73,11 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         guestLabels.clear(); guestFirstLabel = 0L
         currentGuestTrack = null; pendingGuestTrack = null; pendingGuestStreak = 0; afterPause = true
         wOpen.clear(); wLabels.clear(); wFirstLabel = 0L; wLast = null; wHints.clear()
+        wearerMismatchFlag = false
         endMs = 0L
     }
+
+    @Synchronized override fun wearerMismatch(): Boolean = wearerMismatchFlag
 
     @Synchronized override fun offerWearerHint(timeMs: Long, logOdds: Double) {
         if (!tuning.glassesMode || !logOdds.isFinite()) return
@@ -352,6 +356,11 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                     (medRms >= wTrackCut - 4.0 && (ownerMatch || calMatch)) ||
                     (calMatch && medRms >= cal.rmsDb - 8.0)
                 if (tr.isWearer) tr.guestNum = null
+                if (cal != null && cal.embedding.size == tr.cent.size && tr.vecs.size >= 3 && medRms >= wTrackCut) {
+                    val sim = cosine(tr.cent, cal.embedding)
+                    if (sim < 0.35) wearerMismatchFlag = true
+                    else if (sim >= 0.52) wearerMismatchFlag = false
+                }
             }
         }
 

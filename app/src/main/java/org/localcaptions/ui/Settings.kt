@@ -53,6 +53,42 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
             }
             if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
         }
+        val defaultOwnerId = state.contacts.firstOrNull { it.isSelf }?.id
+        val selectedWearerId = state.preferences.wearerContactId ?: defaultOwnerId
+        val selectedWearer = state.contacts.firstOrNull { it.id == selectedWearerId }
+        val calibrated = state.preferences.wearerRmsDb != null && selectedWearerId != null && (state.profileCounts[selectedWearerId] ?: 0) > 0
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Владелец очков и калибровка", style = MaterialTheme.typography.titleMedium)
+            if (state.contacts.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    state.contacts.forEach { contact ->
+                        FilterChip(
+                            selected = contact.id == selectedWearerId,
+                            onClick = { actions.onWearerContact(contact.id) },
+                            label = { Text(if (contact.isSelf) "${contact.name} (Я)" else contact.name) },
+                            enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null,
+                        )
+                    }
+                }
+            }
+            Text(
+                if (calibrated) "Калибровка готова (${selectedWearer?.name ?: "Я"}) · реплики владельца скрываются с первой секунды. Если очки надел другой человек, приложение предупредит."
+                else "Запишите 6 секунд речи для выбранного владельца (${selectedWearer?.name ?: "Я"}), чтобы скрывать его реплики в очках с первой секунды.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val canCalibrate = !state.listening && !state.paused && !state.busy && state.enrollment == null && !state.g2Enabled
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = actions.onCalibrateWearer, enabled = canCalibrate) {
+                    Text(if (calibrated) "Перекалибровать" else "Калибровать голос")
+                }
+                if (calibrated) {
+                    OutlinedButton(onClick = actions.onClearWearerCalibration, enabled = !state.busy && state.enrollment == null) {
+                        Text("Сбросить")
+                    }
+                }
+            }
+        }
         HorizontalDivider()
         when (state.npu.status) {
             NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")

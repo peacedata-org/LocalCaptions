@@ -354,6 +354,9 @@ internal class CaptionRuntime(private val app: Application) {
         onRetryPhrase = { scope.launch { operations.withLock { enrollment?.retryPhrase() } } },
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
+        onWearerContact = { id -> preference { it.copy(wearerContactId = id) } },
+        onCalibrateWearer = { requestMicrophone { calibrateWearer() } },
+        onClearWearerCalibration = { preference { it.copy(wearerRmsDb = null) } },
         onBindSpeaker = ::bindSpeaker,
         onRememberSpeaker = { speaker, contact -> rememberSpeaker(speaker, contact) },
         onUndoBinding = { summaryBuffer.undoBinding(); pipeline.undo() },
@@ -691,12 +694,66 @@ internal class CaptionRuntime(private val app: Application) {
             update { it.copy(enrollment = null, error = "Не удалось записать проверочную фразу") }
         }
     } } }
+    private fun calibrateWearer() { scope.launch { operations.withLock {
+        if (glassesActive) { showError("Сначала выключите режим очков, чтобы записать калибровку"); return@withLock }
+        if (state.value.listening || state.value.paused || state.value.busy || state.value.enrollment?.recording == true) {
+            showError("Сначала остановите запись или разговор"); return@withLock
+        }
+        enrollment?.close(); enrollment = null
+        probeTarget = CALIBRATE_WEARER_TARGET; probeRing.clear()
+        update { it.copy(enrollment = UiEnrollment(CALIBRATE_WEARER_TARGET, recording = true,
+            qualityMessage = "Говорите обычным голосом 6 секунд. Сохранятся только числовой профиль и уровень громкости, без записи аудио.", isProbe = true)) }
+        try {
+            check(screenVisible) { "Откройте экран приложения перед калибровкой" }
+            capture.start("cal-${java.util.UUID.randomUUID()}", validInput()) { chunk ->
+                probeRing.append(chunk)
+                update { old -> old.copy(enrollment = old.enrollment?.copy(elapsedSeconds = (probeRing.durationMs / 1000).toInt(), signalLevel = old.signalLevel)) }
+            }
+            probeTimer = scope.launch { delay(6000); finishProbe() }
+        } catch (failure: Exception) { logFailure("VM.calibrateWearer", failure);
+            probeTarget = null; probeRing.clear()
+            update { it.copy(enrollment = null, error = "Не удалось записать калибровку голоса") }
+        }
+    } } }
     private fun finishProbe() { scope.launch { operations.withLock {
         val id = probeTarget ?: return@withLock
         probeTarget = null; probeTimer?.cancel(); probeTimer = null
         withContext(Dispatchers.IO) { capture.stop() }
         val audio = probeRing.snapshot()
         probeRing.clear()
+        if (id == CALIBRATE_WEARER_TARGET) {
+            update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
+                qualityMessage = "Сохраняем калибровку голоса владельца…")) }
+            var embedder: SherpaEmbedding? = null
+            try {
+                check(audio != null && audio.pcm.size >= 24_000) { "Слишком короткая запись" }
+                val rms = kotlin.math.sqrt(audio.pcm.sumOf { (it * it).toDouble() } / audio.pcm.size)
+                val rmsDb = 20.0 * kotlin.math.log10(rms + 1e-8)
+                val file = models.directory("campplus").listFiles()?.firstOrNull { it.extension == "onnx" }
+                    ?: error("CAM++ не установлен")
+                embedder = SherpaEmbedding(file)
+                val vec = withContext(Dispatchers.IO) { embedder.extract(audio.pcm) }
+                val selectedId = state.value.preferences.wearerContactId
+                val owner = contacts.firstOrNull { it.id == selectedId }
+                    ?: contacts.firstOrNull { it.isSelf }
+                    ?: Contact.self("Я").let { c -> c.copy(id = repository.upsert(c)) }
+                val profile = VoiceProfile(
+                    contactId = owner.id,
+                    modelId = embedder.modelId,
+                    modelVersion = embedder.modelVersion,
+                    embedding = vec,
+                    quality = ProfileQuality(cleanSpeechMs = (audio.pcm.size / 16L).coerceAtLeast(1500L), clippingFraction = 0f, overlap = false),
+                )
+                repository.saveProfiles(listOf(profile), consent = true)
+                settings.update { it.copy(wearerContactId = owner.id, wearerRmsDb = rmsDb.toFloat()) }
+                update { it.copy(enrollment = it.enrollment?.copy(busy = false,
+                    qualityMessage = "Калибровка готова для «${owner.name}» (%.1f дБ). Реплики владельца в очках будут скрываться с первой секунды.".format(rmsDb))) }
+            } catch (failure: Exception) { logFailure("VM.finishCalibration", failure)
+                update { it.copy(enrollment = it.enrollment?.copy(busy = false,
+                    qualityMessage = "Не удалось откалибровать голос. Повторите запись в спокойном месте.")) }
+            } finally { audio?.pcm?.fill(0f); runCatching { embedder?.close() } }
+            return@withLock
+        }
         update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
             qualityMessage = "Сравниваем новую фразу с защищёнными профилями…")) }
         try {
@@ -759,5 +816,9 @@ internal class CaptionRuntime(private val app: Application) {
             finally { try { pipeline.stop() }
                 finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() } }
         }
+    }
+
+    private companion object {
+        const val CALIBRATE_WEARER_TARGET = "__wearer_calibration__"
     }
 }

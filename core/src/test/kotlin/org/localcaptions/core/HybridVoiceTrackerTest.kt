@@ -153,6 +153,23 @@ class HybridVoiceTrackerTest {
         }
         tracker.flush()
         assertTrue(tracker.isWearer(1_000, 2_500))
+        assertFalse(tracker.wearerMismatch())
+    }
+
+    @Test
+    fun wearerMismatchTriggersWhenDifferentPersonWearsGlasses() {
+        val calibratedWearer = basis(0)
+        val differentWearer = basis(1)
+        val cal = WearerCalibration(embedding = calibratedWearer, rmsDb = -13.0)
+        val tracker = HybridVoiceTracker(NameTracking(useHybrid = true, glassesMode = true, wearerCalibration = cal))
+        // Different person wears the glasses and speaks loudly (-10 dB ~ amplitude 0.45) for 6 s (>= 3 spaced 2s segments).
+        for (sec in 0 until 6) {
+            tracker.accept(AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, 0.45f)), emptyList(), emptyMap(), null) { differentWearer }
+        }
+        tracker.flush()
+        assertTrue(tracker.wearerMismatch())
+        // Even while mismatched, their loud close-talk speech is still safely hidden.
+        assertTrue(tracker.isWearer(2_000, 5_000))
     }
 
     @Test

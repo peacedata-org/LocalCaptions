@@ -146,6 +146,8 @@ data class AppPreferences(
     val autoFull: Boolean = true,
     val fullRealtimeResults: Set<String> = emptySet(),
     val onboardingComplete: Boolean = false,
+    val wearerContactId: String? = null,
+    val wearerRmsDb: Float? = null,
 ) {
     // Phone microphone throughput is not a benchmark for the glasses' frame stream.
     fun g2StartMode(fullAvailable: Boolean, dictation: Boolean): SpeakerMode = when {

@@ -54,6 +54,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     @Volatile private var nemotronNs = 0L
     @Volatile private var embeddingNs = 0L
     @Volatile private var vadNs = 0L
+    @Volatile private var wearerMismatchReported = false
     private val fullBudget = FullRealtimeBudget()
 
     private fun measuredEmbedding(pcm: FloatArray): FloatArray? {
@@ -97,6 +98,24 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
+        wearerMismatchReported = false
+        val isGlasses = vad != null
+        val ownerId = preferences.wearerContactId ?: contacts.firstOrNull { it.isSelf }?.id
+        val wearerCal = if (isGlasses && ownerId != null && preferences.wearerRmsDb != null) {
+            val ownerVecs = profiles.filter { it.contactId == ownerId && it.quality.usable }.map { it.embedding }
+            if (ownerVecs.isNotEmpty()) {
+                val sum = FloatArray(ownerVecs.first().size)
+                for (v in ownerVecs) if (v.size == sum.size) for (i in sum.indices) sum[i] += v[i]
+                WearerCalibration(normalizeEmbedding(sum), preferences.wearerRmsDb!!.toDouble())
+            } else null
+        } else null
+        configureTracking(NameTracking(
+            useHybrid = true,
+            glassesMode = isGlasses,
+            hideWearer = isGlasses,
+            uncertainHoldMs = if (isGlasses) 550L else 0L,
+            wearerCalibration = wearerCal,
+        ))
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
         g2Owner = null
@@ -175,6 +194,12 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     try {
                         processSpeaker(chunk, gap)
                         uiDirty.trySend(Unit)
+                        if (!wearerMismatchReported && wearerMismatch()) {
+                            wearerMismatchReported = true
+                            val msg = "Голос в очках не совпадает с выбранным владельцем. Смените владельца или перекалибруйте в Настройках."
+                            onStatus(msg)
+                            onError(msg)
+                        }
                         updateVoiceTraits(chunk.endMs)
                         val checked = fullBudget.checked
                         val overloaded = currentMode == SpeakerMode.FULL && fullBudget.overloaded(
