@@ -189,6 +189,7 @@ class LiveGuestTracker:
         self.current_id = "g2:guest:0"
         self.current_track: dict | None = None
         self.current_is_wearer = False
+        self.loud_streak = 0
         self.next_guest_num = 1
         self.pending_track: dict | None = None
         self.pending_streak = 0
@@ -300,10 +301,14 @@ class LiveGuestTracker:
         if chunk_rms < 0.003:
             self.after_pause = True
         cut_now = self._adaptive_cut()
-        if self.current_is_wearer and chunk_db < cut_now - 2.0:
-            self.current_is_wearer = False
-        elif chunk_db >= cut_now + 2.5 and any(tr["wearer"] for tr in self.tracks):
-            self.current_is_wearer = True
+        if chunk_db >= cut_now + 2.5 and any(tr["wearer"] for tr in self.tracks):
+            self.loud_streak += 1
+            if self.loud_streak >= 2:  # >= 320 ms sustained loud energy (ignores brief breaths/chuckles)
+                self.current_is_wearer = True
+        else:
+            self.loud_streak = 0
+            if self.current_is_wearer and chunk_db < cut_now - 2.0:
+                self.current_is_wearer = False
 
         if self.since_hop < 8_000 or self.filled < 16_000:
             return
@@ -525,7 +530,8 @@ async def run_replay(args: argparse.Namespace) -> None:
     shown_updates = 0
     relabels = 0
     retracted = 0
-    wearer_hist: deque[bool] = deque([False, False, False, False], maxlen=4)  # 640 ms acoustic trail
+    wearer_streak = 0
+    wearer_tail = 0
     chunk_samples = 2560  # 160 ms
 
     player: subprocess.Popen[bytes] | None = None
@@ -542,25 +548,35 @@ async def run_replay(args: argparse.Namespace) -> None:
       for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
-        wearer_hist.append(tracker.current_is_wearer)
-        # GigaAM-v4 emits tokens ~320-480 ms after the audio frame; check recent acoustic trail too.
-        was_recently_wearer = tracker.current_is_wearer or any(list(wearer_hist)[-3:])
+        if tracker.current_is_wearer:
+            wearer_streak += 1
+            # Only arm the 320 ms acoustic tail after sustained wearer speech (>= 320 ms),
+            # so a brief chuckle/laugh/breath never blacks out a guest's words.
+            if wearer_streak >= 2:
+                wearer_tail = 2
+        else:
+            wearer_streak = 0
+            if wearer_tail > 0:
+                wearer_tail -= 1
 
         # Keep GigaAM-v4 warm continuously (matches CaptionPipeline.kt) so sentence-starting words
-        # are never lost to cold-start resets; suppress emitted pieces from wearer audio.
+        # are never lost to cold-start resets; suppress emitted pieces from sustained wearer speech.
         pieces = asr.accept(chunk)
 
-        if tracker.hide_wearer and was_recently_wearer:
+        if tracker.hide_wearer and (tracker.current_is_wearer or wearer_tail > 0):
             if pieces:
                 hidden_chunks += 1
-            # Retroactively retract a young turn (<= 1.8 s) that turned out to be the wearer.
-            if tracker.current_is_wearer and cur_text and (offset - turn_start_sample) / 16_000.0 <= 1.8:
+            # Only retract a young turn after >= 480 ms of sustained wearer speech (never on a brief laugh/breath).
+            if wearer_streak == 3 and cur_text and (offset - turn_start_sample) / 16_000.0 <= 1.2:
                 if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
                     captions.pop()
                     retracted += 1
                     if not args.dry_run:
                         await hub.broadcast({"version": 1, "captions": list(captions)})
-            if cur_text:
+                turn_id += 1
+                cur_text = ""
+                cur_speaker_id = ""
+            elif wearer_streak >= 3 and cur_text:
                 turn_id += 1
                 cur_text = ""
                 cur_speaker_id = ""
