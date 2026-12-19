@@ -263,14 +263,14 @@ class LiveGuestTracker:
             self.pending_streak = 0
         else:
             cur_s = float(vec @ self.current_track["cent"])
-            margin = 0.04 if self.after_pause else 0.08
+            margin = 0.07 if self.after_pause else 0.11
             if best_s >= cur_s + margin:
                 if self.pending_track is best_tr:
                     self.pending_streak += 1
                 else:
                     self.pending_track = best_tr
                     self.pending_streak = 1
-                needed = 1 if (self.after_pause or best_s >= cur_s + 0.16) else 2
+                needed = 1 if (self.after_pause or best_s >= cur_s + 0.22) else 2
                 if self.pending_streak >= needed:
                     self.current_track = best_tr
                     self.pending_track = None
@@ -422,7 +422,7 @@ class LiveGuestTracker:
         second_s = scored[1][0] if len(scored) > 1 else -1.0
         if best_w > best_s + 0.06 and burst_db >= cut - 3.5:
             return (None, None, True)
-        if best_s >= 0.34 and (len(scored) == 1 or best_s >= second_s + 0.06):
+        if best_s >= 0.38 and (len(scored) == 1 or best_s >= second_s + 0.10):
             num = best_tr["guest_num"]
             return (f"g2:guest:{num}", f"Собеседник {num}", False)
         return (None, None, False)
@@ -613,11 +613,10 @@ async def run_replay(args: argparse.Namespace) -> None:
                     await asyncio.sleep(delay)
             continue
 
-        # Retroactively relabel a just-started turn (<= 1.8 s old) when the tracker switches speakers
-        # instead of chopping the opening words onto the previous speaker.
+        # Retroactively relabel only a freshly-started turn (<= 1.3 s old) when the tracker switches speakers.
         if cur_text and cur_speaker_id and cur_speaker_id != tracker.current_id:
             turn_age_s = (offset - turn_start_sample) / 16_000.0
-            if turn_age_s <= 1.8 and captions and captions[-1]["turnId"] == f"sim:{turn_id}":
+            if turn_age_s <= 1.3 and captions and captions[-1]["turnId"] == f"sim:{turn_id}":
                 captions[-1]["speakerName"] = tracker.current_label
                 captions[-1]["speaker"] = {"id": tracker.current_id, "kind": "voice"}
                 cur_speaker_id = tracker.current_id
