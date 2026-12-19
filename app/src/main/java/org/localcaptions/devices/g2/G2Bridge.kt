@@ -34,6 +34,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         private set
     @Volatile var onControl: (G2Control) -> Unit = {}
     @Volatile var onFailure: () -> Unit = {}
+    @Volatile var onSent: (String) -> Unit = {}
     private var lastFrameNs: Long? = null
 
     // null: no client; MAX_VALUE: client has not sent audio yet.
@@ -68,7 +69,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 client = conn
                 sequence = null; streaming = false; pendingGap = false; discardAudio()
                 if (replacing) onControl(G2Control.Stop)
-                conn.send(snapshot)
+                conn.send(snapshot); onSent(snapshot)
             }
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
@@ -131,7 +132,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         scope.launch {
             while (isActive) {
                 delay(3_000)
-                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.send(snapshot) } }
+                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.let { it.send(snapshot); onSent(snapshot) } } }
             }
         }
     }
@@ -140,7 +141,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         synchronized(lock) {
             if (json == this.snapshot && snapshot.captions.isNotEmpty()) return
             this.snapshot = json
-            runCatching { client?.takeUnless { it.hasBufferedData() }?.send(json) }
+            runCatching { client?.takeUnless { it.hasBufferedData() }?.let { it.send(json); onSent(json) } }
         }
     }
     fun clear() = publish(CaptionSnapshot(emptyList()))

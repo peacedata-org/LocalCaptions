@@ -68,7 +68,7 @@ internal class CaptionRuntime(private val app: Application) {
         @Volatile var output: CaptionSink? = null
         var tracks = G2Snapshots()
         val features = G2Features()
-        val input = G2Input { frame -> features.add(frame); pipeline.acceptExternal(frame) }
+        val input = G2Input { frame -> reports.frame(frame); features.add(frame); pipeline.acceptExternal(frame) }
 
         fun pause(value: Boolean) {
             input.pause(value)
@@ -147,7 +147,9 @@ internal class CaptionRuntime(private val app: Application) {
                 device.onFailure = { sessionScope.launch {
                     if (session === this@G2Session) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
                 } }
+                device.onSent = reports::sent
                 device.onControl = { control ->
+                    if (control !is G2Control.Head) reports.log("G2 control=${control.javaClass.simpleName}")
                     val epoch = device.generation
                     if (control != G2Control.Gap) sessionScope.launch { operations.withLock session@{
                         if (session !== this@G2Session || device.generation != epoch) return@session
@@ -198,6 +200,7 @@ internal class CaptionRuntime(private val app: Application) {
     private val contactRefresh = Mutex()
     private val mutable = MutableStateFlow(AppUiState(busy = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
     val state: StateFlow<AppUiState> = mutable.asStateFlow()
+    private val reports = SupportReports(app) { showError("Не удалось записать отчёт. Проверьте свободное место.") }
     @Volatile private var contacts = emptyList<Contact>()
     @Volatile private var profiles = emptyList<VoiceProfile>()
     @Volatile private var enrollment: EnrollmentRecorder? = null
@@ -245,6 +248,19 @@ internal class CaptionRuntime(private val app: Application) {
     fun cancelNpu() { preparation?.cancel() }
 
     init {
+        failureReports = reports
+        update { it.copy(reportRecording = reports.enabled) }
+        scope.launch {
+            state.map { ui ->
+                "listening=${ui.listening} paused=${ui.paused} g2=${ui.g2Enabled} mode=${ui.activeMode} " +
+                    "voice=${ui.preferences.voiceModel(ui.g2Enabled).id} asr=${ui.preferences.asrModel} npu=${ui.npu.status} " +
+                    "dictation=${ui.dictation} calibrated=${ui.preferences.wearerProfileId != null} error=${ui.error != null}"
+            }.distinctUntilChanged().collect { reports.log(it) }
+        }
+        scope.launch { while (isActive) {
+            delay(1000)
+            if (state.value.reportRecording != reports.enabled) update { it.copy(reportRecording = reports.enabled) }
+        } }
         val npuProbe = scope.launch {
             val status = withContext(Dispatchers.IO) {
                 models.jitKey?.let { key ->
@@ -266,13 +282,13 @@ internal class CaptionRuntime(private val app: Application) {
         }
         capture.onLevel = { level -> update { it.copy(signalLevel = level,
             enrollment = it.enrollment?.takeIf { e -> e.recording && e.isProbe }?.copy(signalLevel = level) ?: it.enrollment) } }
-        capture.onError = { message -> update { it.copy(error = message) } }
+        capture.onError = { message -> reports.log("audio capture error", true); update { it.copy(error = message) } }
         capture.onBluetoothFallback = { preference { it.copy(preferredInputId = capture.builtInId(), preferBuiltInInput = true) } }
         capture.onInterrupted = { message ->
             if (state.value.listening) pause(message)
             else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
         }
-        pipeline.onError = { message -> update { it.copy(error = message) } }
+        pipeline.onError = { message -> reports.log("pipeline error", true); update { it.copy(error = message) } }
         pipeline.onModeChanged = { mode ->
             update { it.copy(activeMode = mode) }
             if (session == null) preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
@@ -282,7 +298,13 @@ internal class CaptionRuntime(private val app: Application) {
             if (session == null) preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
         }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
-        pipeline.onMetrics = { metrics -> update { it.copy(diagnosticSummary = metrics + " · thermal: ${power.currentThermalStatus}") } }
+        pipeline.onMetrics = { metrics ->
+            val summary = metrics + " · thermal: ${power.currentThermalStatus}"
+            val last = state.value.captions.lastOrNull()
+            reports.log("$summary g2AgeMs=${session?.device?.frameAgeMs()} endMs=${last?.endMs} " +
+                "self=${last?.isSelf} known=${last?.contactId != null} uncertain=${last?.uncertain} overlap=${last?.overlap}")
+            update { it.copy(diagnosticSummary = summary) }
+        }
         val changes = Channel<Unit>(Channel.CONFLATED)
         pipeline.onChanged = { changes.trySend(Unit) }
         scope.launch(Dispatchers.Default) {
@@ -362,7 +384,29 @@ internal class CaptionRuntime(private val app: Application) {
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
+    suspend fun report(minutes: Int, parts: Set<ReportPart>): android.content.Intent? {
+        if (state.value.reportBusy || parts.isEmpty()) return null
+        update { it.copy(reportBusy = true) }
+        return try {
+            reports.share(minutes, parts).also { if (it == null) showError("За это время нет выбранных записей.") }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            logFailure("Report.export", e); showError("Не удалось собрать отчёт. Выберите меньший период."); null
+        } finally { update { it.copy(reportBusy = false) } }
+    }
+
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
+        onReportRecording = { enabled ->
+            reports.enable(enabled); update { it.copy(reportRecording = reports.enabled) }
+        },
+        onClearReport = { scope.launch {
+            if (state.value.reportBusy) return@launch
+            update { it.copy(reportBusy = true, reportRecording = false) }
+            try { reports.clear() } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                showError("Не удалось удалить записи отчёта.")
+            } finally { update { it.copy(reportBusy = false) } }
+        } },
         g2FrameAgeMs = { session?.device?.frameAgeMs() },
         onG2 = { enabled -> if (enabled) requestMicrophone { setG2(true) } else setG2(false) },
         onDictation = { enabled -> update { it.copy(dictation = enabled) }; refreshCaptions() },
@@ -558,6 +602,7 @@ internal class CaptionRuntime(private val app: Application) {
             }
             val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
+                reports.samples(chunk, ReportPart.TALK, false)
                 pipeline.accept(chunk)
             }
             val wav = if (BuildConfig.DEBUG) debugInputWav else null
@@ -701,17 +746,22 @@ internal class CaptionRuntime(private val app: Application) {
         return false
     }
 
-    private fun startSampleLocked(accept: (AudioChunk) -> Unit) {
+    private fun startSampleLocked(part: ReportPart, accept: (AudioChunk) -> Unit) {
         check(screenVisible)
         val g2 = session
+        fun deliver(chunk: AudioChunk) {
+            reports.samples(chunk, part, g2 != null)
+            accept(chunk)
+        }
+        reports.log("sample start $part glasses=${g2 != null}", true)
         if (g2 == null) {
             check(!starting)
             capture.start("sample-${java.util.UUID.randomUUID()}", validInput()) { chunk ->
-                try { accept(chunk) } finally { chunk.pcm.fill(0f) }
+                try { deliver(chunk) } finally { chunk.pcm.fill(0f) }
             }
             return
         }
-        g2.input.sample(accept)
+        g2.input.sample(::deliver)
         sampleWatch = scope.launch {
             while (isActive) {
                 delay(500)
@@ -735,6 +785,7 @@ internal class CaptionRuntime(private val app: Application) {
 
     private suspend fun stopSampleLocked() {
         sampleWatch?.cancel(); sampleWatch = null
+        reports.log("sample stop", true)
         val g2 = session
         if (g2 != null) g2.input.sample(null) else withContext(Dispatchers.IO) { capture.stop() }
     }
@@ -789,10 +840,11 @@ internal class CaptionRuntime(private val app: Application) {
                 }
             }
             recorder.onError = ::showError
+            recorder.onQuality = { reports.log(it) }
             val external = glassesActive
-            if (external) startSampleLocked(recorder::accept)
+            if (external) startSampleLocked(if (owner != null) ReportPart.CALIBRATION else ReportPart.CONTACT, recorder::accept)
             recorder.start(id ?: checkNotNull(owner).id, calibrating = owner != null)
-            if (!external) startSampleLocked(recorder::accept)
+            if (!external) startSampleLocked(ReportPart.CONTACT, recorder::accept)
         } catch (failure: Exception) { logFailure("VM.startEnrollment", failure);
             stopSampleLocked()
             val failed = enrollment
@@ -839,9 +891,9 @@ internal class CaptionRuntime(private val app: Application) {
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
         update { it.copy(error = null, enrollment = UiEnrollment(id, recording = true, isProbe = true,
-            qualityMessage = "Произнесите новую естественную фразу в течение шести секунд. Запись используется только для проверки и не сохраняется.")) }
+            qualityMessage = "Говорите обычным голосом шесть секунд. Эта проверка не изменяет голосовой профиль.")) }
         try {
-            startSampleLocked { chunk ->
+            startSampleLocked(ReportPart.CONTACT) { chunk ->
                 probeRing.append(chunk)
                 update { old -> old.copy(enrollment = old.enrollment?.copy(elapsedSeconds = (probeRing.durationMs / 1000).toInt(), signalLevel = enrollmentLevel(chunk.pcm))) }
             }
@@ -891,6 +943,7 @@ internal class CaptionRuntime(private val app: Application) {
     /** Foreground-only capture; a paused conversation remains volatile until ended or process death. */
     fun onForeground(owner: Any) {
         foreground.resume(owner)
+        reports.foreground = true; reports.log("foreground")
         scope.launch {
             val ready = state.first { it.preferencesLoaded && !it.busy }
             if (screenVisible && ready.preferences.g2Enabled && !glassesActive &&
@@ -900,6 +953,7 @@ internal class CaptionRuntime(private val app: Application) {
     }
     fun onBackground(owner: Any) {
         if (!foreground.stop(owner)) return
+        reports.foreground = false; reports.log("background", true)
         if (glassesActive) {
             if (state.value.enrollment?.recording == true) cancelEnrollment()
             return
@@ -911,6 +965,8 @@ internal class CaptionRuntime(private val app: Application) {
         if (state.value.listening) pause(null)
     }
     fun close() {
+        if (failureReports === reports) failureReports = null
+        reports.close()
         scope.cancel()
         power.removeThermalStatusListener(thermalListener)
         capture.requestStop()

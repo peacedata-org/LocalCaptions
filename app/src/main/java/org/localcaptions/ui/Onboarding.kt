@@ -101,7 +101,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                                             }
                                         }
                                     }
-                                    Step.Mic -> { Text("Только на телефоне"); Text("Звук и текст никуда не отправляются.", color = colors.onSurfaceVariant) }
+                                    Step.Mic -> { Text("Только на телефоне"); Text("Звук и текст не отправляются автоматически.", color = colors.onSurfaceVariant) }
                                     Step.Result -> {
                                         Text("Прошло времени")
                                         val seconds = state.npu.elapsedSeconds

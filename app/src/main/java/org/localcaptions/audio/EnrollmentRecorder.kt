@@ -46,6 +46,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
 ) : AutoCloseable {
     var onUpdate: (UiEnrollment) -> Unit = {}
     var onError: (String) -> Unit = {}
+    var onQuality: (String) -> Unit = {}
 
     private sealed interface Command {
         class Pcm(val chunk: AudioChunk, val step: Int) : Command
@@ -123,7 +124,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
             asr = GigaAMV4Asr(models.directory("gigaam-v4"))
             recording = true
             state = state!!.copy(recording = true, busy = false, qualityMessage = if (calibrating)
-                "Сохраним образец голоса и громкость, но не аудио." else "Прочитайте вслух. Остальные пусть помолчат.")
+                "Для калибровки определим громкость и запомним голос." else "Прочитайте вслух. Остальные пусть помолчат.")
             accepting.set(true)
             publish()
         } catch (error: Exception) {
@@ -212,6 +213,8 @@ class EnrollmentRecorder(private val models: ModelRepository,
         try {
             val spans = gate!!.speechSpans(audio.pcm, audio.startMs)
             val quality = (if (calibrating) EnrollmentQualityEvaluator() else evaluator).evaluate(audio, spans)
+            onQuality("sample calibration=$calibrating phrase=${state!!.phraseIndex} matched=${matched.size} " +
+                "ms=$duration speechMs=${quality.cleanSpeechMs} rms=${quality.rms} issues=${quality.issues}")
             if (EnrollmentIssue.CLIPPING in quality.issues) { retry("Слишком громко. Говорите чуть тише."); return }
             if (calibrating) {
                 if (!quality.usableForProfile || quality.cleanSpeechMs < 3000) {

@@ -46,7 +46,26 @@ private fun RetentionChoice(title: String, value: org.localcaptions.core.Retenti
 internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: () -> Unit) {
     var installConsent by remember { mutableStateOf<UiModel?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Подключённые устройства", style = MaterialTheme.typography.titleLarge)
+        Text("Чьи голоса узнавать", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        val selected = state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(SpeakerMode.OWNER to "Только мой", SpeakerMode.LITE to "Знакомые голоса",
+                SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
+                FilterChip(selected = selected == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable) &&
+                        !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
+            }
+        }
+        if (selected == SpeakerMode.OWNER) {
+            val enrolled = state.contacts.any { it.isSelf && state.profileCounts.getOrDefault(it.id, 0) > 0 }
+            Text(when {
+                !state.g2Enabled && !enrolled -> "Запишите «Мой голос» в контактах. Пока показываем речь без имён."
+                !state.g2Enabled && !state.preferences.automaticRecognition -> "Включите «Узнавать знакомых по голосу», чтобы распознать свой голос."
+                state.g2Enabled && (!enrolled || !state.preferences.automaticRecognition) -> "Метка «Я» по сигналу очков. Голоса собеседников не определяются."
+                else -> "Только у ваших реплик будет метка «Я». Голоса собеседников не определяются."
+            })
+        }
+        HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Очки Even G2", style = MaterialTheme.typography.titleMedium)
@@ -64,15 +83,17 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         val calibrated = state.preferences.wearerProfileId != null && state.preferences.wearerRmsDb != null && selectedWearerId != null && (state.profileCounts[selectedWearerId] ?: 0) > 0
         if (state.g2Enabled) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Владелец очков и калибровка", style = MaterialTheme.typography.titleMedium)
-            if (state.contacts.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    state.contacts.forEach { contact ->
-                        FilterChip(
-                            selected = contact.id == selectedWearerId,
-                            onClick = { actions.onWearerContact(contact.id) },
-                            label = { Text(if (contact.isSelf) "${contact.name} (Я)" else contact.name) },
-                            enabled = !state.busy && state.enrollment == null,
-                        )
+            if (state.contacts.size > 1 || state.contacts.any { !it.isSelf }) {
+                var chooseWearer by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { chooseWearer = true }, enabled = !state.busy && state.enrollment == null) {
+                        Text("Очки носит: ${selectedWearer?.name ?: "Я"}")
+                    }
+                    DropdownMenu(expanded = chooseWearer, onDismissRequest = { chooseWearer = false }) {
+                        state.contacts.forEach { contact ->
+                            DropdownMenuItem(text = { Text(if (contact.isSelf) "${contact.name} (Я)" else contact.name) },
+                                onClick = { chooseWearer = false; actions.onWearerContact(contact.id) })
+                        }
                     }
                 }
             }
@@ -96,104 +117,12 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
             }
         }
         HorizontalDivider()
-        Text("Режим распознавания голосов", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        val selected = state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(SpeakerMode.OWNER to "Только мой", SpeakerMode.LITE to "Знакомые голоса",
-                SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-                FilterChip(selected = selected == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
-                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable) &&
-                        !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
-            }
-        }
-        if (selected == SpeakerMode.OWNER) {
-            val enrolled = state.contacts.any { it.isSelf && state.profileCounts.getOrDefault(it.id, 0) > 0 }
-            Text(when {
-                !state.g2Enabled && !enrolled -> "Запишите «Мой голос» в контактах. Пока показываем речь без имён."
-                !state.g2Enabled && !state.preferences.automaticRecognition -> "Включите «Узнавать знакомых по голосу», чтобы распознать свой голос."
-                state.g2Enabled && (!enrolled || !state.preferences.automaticRecognition) -> "Метка «Я» по сигналу очков. Голоса собеседников не определяются."
-                else -> "Только у ваших реплик будет метка «Я». Голоса собеседников не определяются."
-            })
-        }
-        if (!state.g2Enabled && selected != SpeakerMode.OWNER) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
-            "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
-        HorizontalDivider()
         Text("История разговоров", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         ToggleRow("Сохранять разговоры", state.preferences.saveSummaries, actions.onSaveSummaries,
-            "Текст и временные образцы голосов остаются на телефоне. Звук не записывается в историю.")
-        RetentionChoice("Хранить текст", state.preferences.textRetention, actions.onTextRetention)
-        RetentionChoice("Хранить временные голоса", state.preferences.voiceRetention, actions.onVoiceRetention)
-        Text("При заполнении 500 МБ сначала удаляются самые старые разговоры.")
+            "В истории останутся текст и образцы голосов. Звук для отчёта сохраняется отдельно, только по вашему выбору.")
         OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("Открыть историю") }
         HorizontalDivider()
-        Text("Приватность", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Без аккаунта и облачного распознавания. Текст и голоса зашифрованы. Сохранённый голос знакомого можно удалить вместе с контактом.")
-        Text("Диагностика", style = MaterialTheme.typography.titleMedium)
-        Text(state.diagnosticSummary, style = MaterialTheme.typography.bodyMedium)
-        Text("Только технические показатели: без текста разговора, аудио и голосовых векторов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        HorizontalDivider()
-        Text("Выбор моделей", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Распознавание голосов в очках", style = MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VoiceModel.entries.forEach { model ->
-                    FilterChip(selected = model == state.preferences.g2VoiceModel,
-                        onClick = { actions.onG2VoiceModel(model) }, label = { Text(model.label) },
-                        enabled = state.canChooseG2VoiceModel && state.models.any { it.id == model.id && it.installed })
-                }
-            }
-            Text(when {
-                state.listening || state.paused -> "Чтобы сменить модель, завершите разговор."
-                state.enrollment != null -> "Сначала завершите запись или проверку голоса."
-                else -> "У каждой модели свои образцы и калибровка. Микрофон телефона всегда использует CAM++."
-            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        val asrModels = state.models.filter { it.selectableAsr }
-        if (asrModels.isNotEmpty()) {
-            Text("Распознавание текста", style = MaterialTheme.typography.titleMedium)
-            Text("Модель распознавания меняется перед новым разговором. Режим определения голосов можно менять во время разговора.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            asrModels.forEach { model ->
-                val canSelect = model.installed && !state.busy && !state.listening && !state.paused
-                Row(Modifier.fillMaxWidth().clickable(enabled = canSelect) { actions.onAsrModel(model.id) },
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RadioButton(selected = state.preferences.asrModel == model.id, onClick = { actions.onAsrModel(model.id) },
-                        enabled = canSelect, modifier = Modifier.semantics { contentDescription = model.name })
-                    Column(Modifier.weight(1f)) {
-                        Text(model.name)
-                        if (!model.installed) Text("Сначала установите модель", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-        SettingsDetails("Модели на телефоне") {
-            Text("Модели входят в приложение и работают без интернета.")
-            if (state.models.isEmpty()) Text("Каталог моделей недоступен. Перезапустите приложение или проверьте установку.")
-            state.models.forEach { model ->
-                Card {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(model.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text(model.purpose, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Text(model.detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(when {
-                            model.downloading -> "Загрузка и проверка целостности…"
-                            model.installed -> "Установлена · доступна офлайн"
-                            model.downloadable -> "Не установлена"
-                            else -> "Недоступна в этой сборке"
-                        }, style = MaterialTheme.typography.labelLarge)
-                        if (model.downloading) {
-                            model.progress?.let { progress ->
-                                LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                                Text("${(progress.coerceIn(0f, 1f) * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
-                            } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(onClick = { actions.onCancelInstall(model.id) }, modifier = Modifier.fillMaxWidth()) { Text("Отменить загрузку") }
-                        } else if (!model.installed && model.downloadable) {
-                            Button(onClick = { installConsent = model }, modifier = Modifier.fillMaxWidth()) { Text("Загрузить модель") }
-                        }
-                    }
-                }
-            }
-        }
+        ReportControls(state, actions)
         SettingsDetails("Дополнительные настройки") {
             when (state.npu.status) {
                 NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
@@ -216,6 +145,77 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
                 }
                 if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
             }
+            HorizontalDivider()
+            if (!state.g2Enabled && selected != SpeakerMode.OWNER) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
+                "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
+            RetentionChoice("Хранить текст", state.preferences.textRetention, actions.onTextRetention)
+            RetentionChoice("Хранить временные голоса", state.preferences.voiceRetention, actions.onVoiceRetention)
+            Text("При заполнении 500 МБ сначала удаляются самые старые разговоры.")
+            Text("Выбор моделей", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Распознавание голосов в очках", style = MaterialTheme.typography.titleMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoiceModel.entries.forEach { model ->
+                        FilterChip(selected = model == state.preferences.g2VoiceModel,
+                            onClick = { actions.onG2VoiceModel(model) }, label = { Text(model.label) },
+                            enabled = state.canChooseG2VoiceModel && state.models.any { it.id == model.id && it.installed })
+                    }
+                }
+                Text(when {
+                    state.listening || state.paused -> "Чтобы сменить модель, завершите разговор."
+                    state.enrollment != null -> "Сначала завершите запись или проверку голоса."
+                    else -> "У каждой модели свои образцы и калибровка. Микрофон телефона всегда использует CAM++."
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val asrModels = state.models.filter { it.selectableAsr }
+            if (asrModels.isNotEmpty()) {
+                Text("Распознавание текста", style = MaterialTheme.typography.titleMedium)
+                Text("Модель распознавания меняется перед новым разговором. Режим определения голосов можно менять во время разговора.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                asrModels.forEach { model ->
+                    val canSelect = model.installed && !state.busy && !state.listening && !state.paused
+                    Row(Modifier.fillMaxWidth().clickable(enabled = canSelect) { actions.onAsrModel(model.id) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RadioButton(selected = state.preferences.asrModel == model.id, onClick = { actions.onAsrModel(model.id) },
+                            enabled = canSelect, modifier = Modifier.semantics { contentDescription = model.name })
+                        Column(Modifier.weight(1f)) {
+                            Text(model.name)
+                            if (!model.installed) Text("Сначала установите модель", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+            SettingsDetails("Модели на телефоне") {
+                Text("Модели входят в приложение и работают без интернета.")
+                if (state.models.isEmpty()) Text("Каталог моделей недоступен. Перезапустите приложение или проверьте установку.")
+                state.models.forEach { model ->
+                    Card {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(model.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            Text(model.purpose, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text(model.detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(when {
+                                model.downloading -> "Загрузка и проверка целостности…"
+                                model.installed -> "Установлена · доступна офлайн"
+                                model.downloadable -> "Не установлена"
+                                else -> "Недоступна в этой сборке"
+                            }, style = MaterialTheme.typography.labelLarge)
+                            if (model.downloading) {
+                                model.progress?.let { progress ->
+                                    LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                                    Text("${(progress.coerceIn(0f, 1f) * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                                } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                OutlinedButton(onClick = { actions.onCancelInstall(model.id) }, modifier = Modifier.fillMaxWidth()) { Text("Отменить загрузку") }
+                            } else if (!model.installed && model.downloadable) {
+                                Button(onClick = { installConsent = model }, modifier = Modifier.fillMaxWidth()) { Text("Загрузить модель") }
+                            }
+                        }
+                    }
+                }
+            }
+            Text("Диагностика", style = MaterialTheme.typography.titleMedium)
+            Text(state.diagnosticSummary, style = MaterialTheme.typography.bodyMedium)
+            Text("Контакты и история хранятся на телефоне в зашифрованном виде. В отчёт можно отдельно включить звук и субтитры.")
         }
         Spacer(Modifier.height(12.dp))
     }

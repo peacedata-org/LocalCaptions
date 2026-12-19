@@ -1,6 +1,9 @@
 package org.localcaptions
 
 import android.Manifest
+import android.content.Intent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
@@ -77,7 +80,13 @@ class MainActivity : ComponentActivity() {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { Onboarding(state, actions) }
                 return@setContent
             }
-            CaptionsApp(state, actions.copy(onInput = { id ->
+            CaptionsApp(state, actions.copy(onShareReport = { minutes, parts ->
+                lifecycleScope.launch {
+                    val send = model.report(minutes, parts) ?: return@launch
+                    if (resumed) runCatching { startActivity(Intent.createChooser(send, "Отправить отчёт")) }
+                        .onFailure { model.showError("Не удалось открыть список приложений для отправки.") }
+                }
+            }, onInput = { id ->
                 if (state.inputs.any { it.id == id && it.bluetooth }) withBluetoothPermission { actions.onInput(id) }
                 else actions.onInput(id)
             }), resumed = resumed, onAutoStart = {

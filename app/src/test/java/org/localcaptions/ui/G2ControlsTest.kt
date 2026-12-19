@@ -25,6 +25,7 @@ class G2ControlsTest {
         compose.setContent { SettingsScreen(current.value, AppActions(onG2 = { error("disconnect") },
             onG2VoiceModel = { model -> current.value = current.value.copy(
                 preferences = current.value.preferences.copy(g2VoiceModel = model)) })) {} }
+        compose.onNodeWithText("Дополнительные настройки").performScrollTo().performClick()
         val b3 = compose.onNodeWithText("ReDimNet2-B3")
         val cam = compose.onNodeWithText("CAM++")
         cam.performScrollTo().assertIsSelected()
@@ -46,16 +47,17 @@ class G2ControlsTest {
                 UiModel("campplus", "CAM++", "Профили голосов", "Описание модели", installed = true))),
                 AppActions(onDictation = { dictation = it })) {}
         }
-        compose.onNodeWithText("Описание модели").assertDoesNotExist()
         compose.onNodeWithText("Диктовка").assertDoesNotExist()
-        compose.onNodeWithText("Модели на телефоне").performScrollTo().performClick()
-        compose.onNodeWithText("Описание модели").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Диктовка").assertDoesNotExist()
-        compose.onNodeWithText("Модели на телефоне").performScrollTo().performClick()
-        compose.onNodeWithText("Описание модели").assertDoesNotExist()
         compose.onNodeWithText("Нейропроцессор готов").assertDoesNotExist()
+        compose.onNodeWithText("Выбор моделей").assertDoesNotExist()
+        compose.onNodeWithText("Диагностика").assertDoesNotExist()
         compose.onNodeWithText("Дополнительные настройки").performScrollTo().performClick()
         compose.onNodeWithText("Нейропроцессор готов").assertExists()
+        compose.onNodeWithText("Описание модели").assertDoesNotExist()
+        compose.onNodeWithText("Модели на телефоне").performScrollTo().performClick()
+        compose.onNodeWithText("Описание модели").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Модели на телефоне").performScrollTo().performClick()
+        compose.onNodeWithText("Описание модели").assertDoesNotExist()
         compose.onNodeWithText("Диктовка").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(true, dictation) }
     }

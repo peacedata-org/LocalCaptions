@@ -179,11 +179,12 @@ private fun ReadingPrompt(enrollment: UiEnrollment) {
 }
 
 @Composable
-internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
+internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions, reportRecording: Boolean = false) {
     Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                if (reportRecording) ReportBanner(actions)
                 if (!enrollment.calibrating) Text(contact?.name ?: "Контакт", style = MaterialTheme.typography.titleLarge)
                 if (enrollment.calibrating) {
                     Text("Калибровка с очков", style = MaterialTheme.typography.headlineMedium)
