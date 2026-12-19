@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.localcaptions.logFailure
 import org.localcaptions.core.AudioChunk
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.acceptsEnrollmentPhrase
 import org.localcaptions.core.consistentTakes
 import org.localcaptions.core.enrollmentViews
@@ -40,7 +41,7 @@ import org.localcaptions.ui.UiEnrollment
  */
 class EnrollmentRecorder(private val models: ModelRepository,
     private val singleSpeaker: suspend (AudioChunk) -> Boolean? = { null },
-    private val glasses: Boolean = false,
+    private val voiceModel: VoiceModel = VoiceModel.CAM,
 ) : AutoCloseable {
     var onUpdate: (UiEnrollment) -> Unit = {}
     var onError: (String) -> Unit = {}
@@ -113,7 +114,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
         publish()
         try {
             gate = SileroSpeechGate(File(models.directory("silero"), "silero_vad.onnx"))
-            engine = models.openSpeaker(glasses)
+            engine = models.openSpeaker(voiceModel)
             asr = GigaAMV4Asr(models.directory("gigaam-v4"))
             recording = true
             state = UiEnrollment(contactId, recording = true, qualityMessage = "Прочитайте вслух. Остальные пусть помолчат.")

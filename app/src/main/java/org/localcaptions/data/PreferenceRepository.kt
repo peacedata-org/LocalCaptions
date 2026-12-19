@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.localcaptions.core.AppPreferences
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.SpeakerMode
 import org.localcaptions.core.ThemeMode
 import org.localcaptions.core.Retention
@@ -28,6 +29,19 @@ class PreferenceRepository(context: Context) {
     val preferences: Flow<AppPreferences> = store.data.catch { error ->
         if (error is IOException) emit(emptyPreferences()) else throw error
     }.map(::decode)
+
+    // Change only the selector: the other model's wearer and calibration must survive a round trip.
+    suspend fun selectG2Model(model: VoiceModel) {
+        store.edit { it[G2_MODEL] = model.id }
+    }
+
+    suspend fun forgetWearer(id: String) {
+        store.edit { values ->
+            for (keys in wearerKeys.values) if (values[keys.contact] == id) {
+                values.remove(keys.contact); values.remove(keys.rms); values.remove(keys.profile)
+            }
+        }
+    }
 
     suspend fun update(transform: (AppPreferences) -> AppPreferences) {
         store.edit { values ->
@@ -49,16 +63,23 @@ class PreferenceRepository(context: Context) {
             values[ASR] = next.asrModel
             val inputId = next.preferredInputId
             if (inputId == null) values.remove(INPUT) else values[INPUT] = inputId
+            val keys = wearerKeys.getValue(next.g2VoiceModel)
             val rms = next.wearerRmsDb
-            if (rms == null) values.remove(WEARER_RMS_DB) else values[WEARER_RMS_DB] = rms
+            if (rms == null) values.remove(keys.rms) else values[keys.rms] = rms
             val profileId = next.wearerProfileId
-            if (profileId == null) values.remove(WEARER_PROFILE_ID) else values[WEARER_PROFILE_ID] = profileId
+            if (profileId == null) values.remove(keys.profile) else values[keys.profile] = profileId
             val wearerId = next.wearerContactId
-            if (wearerId == null) values.remove(WEARER_CONTACT_ID) else values[WEARER_CONTACT_ID] = wearerId
+            if (wearerId == null) values.remove(keys.contact) else values[keys.contact] = wearerId
         }
     }
 
-    private fun decode(p: Preferences) = AppPreferences(
+    private fun decode(p: Preferences): AppPreferences {
+        val model = VoiceModel.entries.firstOrNull { it.id == p[G2_MODEL] } ?: VoiceModel.CAM
+        return decode(p, model, wearerKeys.getValue(model))
+    }
+
+    private fun decode(p: Preferences, model: VoiceModel, keys: WearerKeys) = AppPreferences(
+        g2VoiceModel = model,
         onboardingComplete = p[ONBOARDED] ?: false,
         speakerMode = p[MODE]?.let { runCatching { SpeakerMode.valueOf(it) }.getOrNull() } ?: SpeakerMode.LITE,
         textSizeSp = (p[SIZE] ?: 26).coerceIn(18, 42),
@@ -75,9 +96,9 @@ class PreferenceRepository(context: Context) {
         bluetoothInputAccepted = p[BLUETOOTH] ?: false,
         autoFull = p[AUTO_FULL] ?: true,
         fullRealtimeResults = p[FULL_RESULTS] ?: emptySet(),
-        wearerContactId = p[WEARER_CONTACT_ID],
-        wearerRmsDb = p[WEARER_RMS_DB],
-        wearerProfileId = p[WEARER_PROFILE_ID],
+        wearerContactId = p[keys.contact],
+        wearerRmsDb = p[keys.rms],
+        wearerProfileId = p[keys.profile],
     )
 
     private companion object {
@@ -97,9 +118,13 @@ class PreferenceRepository(context: Context) {
         val G2 = booleanPreferencesKey("even_g2")
         val SUMMARIES = booleanPreferencesKey("save_summaries")
         val BLUETOOTH = booleanPreferencesKey("bluetooth_input_accepted")
-        private val voiceSuffix = if (org.localcaptions.BuildConfig.G2_REDIM) "_redimnet2_b3" else ""
-        val WEARER_CONTACT_ID = stringPreferencesKey("wearer_contact_id$voiceSuffix")
-        val WEARER_RMS_DB = floatPreferencesKey("wearer_rms_db$voiceSuffix")
-        val WEARER_PROFILE_ID = stringPreferencesKey("g2_calibration_profile_id$voiceSuffix")
+        val G2_MODEL = stringPreferencesKey("g2_voice_model")
+        val wearerKeys = VoiceModel.entries.associateWith { WearerKeys(if (it == VoiceModel.CAM) "" else "_redimnet2_b3") }
+    }
+
+    private class WearerKeys(suffix: String) {
+        val contact = stringPreferencesKey("wearer_contact_id$suffix")
+        val rms = floatPreferencesKey("wearer_rms_db$suffix")
+        val profile = stringPreferencesKey("g2_calibration_profile_id$suffix")
     }
 }

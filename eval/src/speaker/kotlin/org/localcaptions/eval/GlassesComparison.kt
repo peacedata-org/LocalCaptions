@@ -73,7 +73,7 @@ internal fun compareGlasses(dir: File, ids: List<String>) {
             println("$name closed2s=$correct/${windows.size} medianUs=${timings.sorted().getOrNull(timings.size / 2)?.div(1000)} " +
                 "guestMs=$guestMs correctMs=$right wrongMs=$wrong falseSelfMs=$falseSelf selfMs=$hitSelf/$self replaySec=$elapsed")
         }
-        ReDimNet2Embedding(File("app/src/redim/assets/models/redimnet2-b3-vox2-lm.onnx")).use { engine ->
+        ReDimNet2Embedding(File("app/src/main/assets/models/redimnet2-b3-vox2-lm.onnx")).use { engine ->
             bench(engine.modelId, engine.modelVersion, engine::captionVector)
         }
         val cam = SpeakerEmbeddingExtractor(SpeakerEmbeddingExtractorConfig.builder()

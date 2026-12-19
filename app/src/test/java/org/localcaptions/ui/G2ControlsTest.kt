@@ -17,6 +17,27 @@ import org.robolectric.annotation.Config
 class G2ControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun chooseModelBetweenConversationsWithoutDisconnectingG2() {
+        val current = androidx.compose.runtime.mutableStateOf(AppUiState(preferencesLoaded = true,
+            g2Enabled = true, listening = true, models = listOf(
+                UiModel("campplus", "CAM", "", "", installed = true),
+                UiModel("redimnet2-b3", "B3", "", "", installed = true))))
+        compose.setContent { SettingsScreen(current.value, AppActions(onG2 = { error("disconnect") },
+            onG2VoiceModel = { model -> current.value = current.value.copy(
+                preferences = current.value.preferences.copy(g2VoiceModel = model)) })) {} }
+        val b3 = compose.onNodeWithText("ReDimNet2-B3")
+        val cam = compose.onNodeWithText("CAM++")
+        cam.performScrollTo().assertIsSelected()
+        b3.assertIsNotEnabled()
+        compose.runOnIdle { current.value = current.value.copy(listening = false, paused = true) }
+        b3.assertIsNotEnabled()
+        compose.runOnIdle { current.value = current.value.copy(paused = false, g2Stopped = true) }
+        b3.assertIsEnabled().performClick().assertIsSelected()
+        cam.assertIsNotSelected().performClick().assertIsSelected()
+        compose.runOnIdle { current.value = current.value.copy(busy = true) }
+        b3.assertIsNotEnabled()
+    }
+
     @Test fun calibrationIsAvailableWhileListeningToGlasses() {
         var started = false
         compose.setContent {

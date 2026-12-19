@@ -2,11 +2,11 @@
 
 ## ReDimNet2-B3
 
-Эксперимент для входа Even G2. Выбран [экспорт B3 Vox2-LM](https://huggingface.co/soulmachine/evertranscript-redimnet2-b3-vox2-lm/tree/b34b98f7a6c821d3775e878209e03b5bcf4a3a4d) с обработкой PCM внутри графа (Palabra.ai, MIT). Версия и SHA-256 закреплены в `app/src/redim/assets/models/redimnet2-b3.json`. У обычной сборки зависимости от этого файла весов нет.
+Эксперимент для входа Even G2. Выбран [экспорт B3 Vox2-LM](https://huggingface.co/soulmachine/evertranscript-redimnet2-b3-vox2-lm/tree/b34b98f7a6c821d3775e878209e03b5bcf4a3a4d) с обработкой PCM внутри графа (Palabra.ai, MIT). Версия и SHA-256 закреплены в `app/src/main/assets/models/catalog.json`. Обе модели входят в APK; выбор в настройках относится только к очкам.
 
 ```bash
-python3 tools/provision_models.py --g2-redim --download
-scripts/docker-gradle.sh -Pg2Redim=true :app:assembleDebug
+python3 tools/provision_models.py --download
+scripts/docker-gradle.sh :app:assembleDebug
 # JVM: предварительно восстановить Sherpa JAR, как для voice_bench
 scripts/docker-gradle.sh :eval:speakerEval -PspeakerArgs=g2-compare,eval-data/fusion,1,2,3
 ```

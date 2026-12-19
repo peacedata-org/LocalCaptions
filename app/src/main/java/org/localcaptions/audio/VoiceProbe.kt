@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.localcaptions.core.AudioChunk
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactMatcher
 import org.localcaptions.core.EnrollmentIssue
@@ -16,7 +17,7 @@ import org.localcaptions.ml.ModelRepository
 import org.localcaptions.ml.SileroSpeechGate
 
 /** Held-out voice check. No microphone ownership, persistent writes, model training or transcript. */
-class VoiceProbe(private val models: ModelRepository, private val glasses: Boolean = false) : AutoCloseable {
+class VoiceProbe(private val models: ModelRepository, private val voiceModel: VoiceModel = VoiceModel.CAM) : AutoCloseable {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "captions-voice-test") }.asCoroutineDispatcher()
     private val closed = AtomicBoolean(false)
 
@@ -37,7 +38,7 @@ class VoiceProbe(private val models: ModelRepository, private val glasses: Boole
                                  contacts: List<Contact>, profiles: List<VoiceProfile>): String {
         val target = contacts.firstOrNull { it.id == selected.id } ?: return "Контакт уже удалён. Выберите другой контакт."
         check(models.isInstalled("silero")) { "Установите и проверьте Silero перед проверкой голоса." }
-        models.openSpeaker(glasses).use { engine ->
+        models.openSpeaker(voiceModel).use { engine ->
             val compatible = profiles.filter { it.modelId == engine.modelId && it.modelVersion == engine.modelVersion && it.quality.usable }
             if (compatible.none { it.contactId == target.id })
                 return "У контакта нет пригодного профиля для текущей модели. Сначала запишите голосовой образец."

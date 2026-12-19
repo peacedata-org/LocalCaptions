@@ -299,8 +299,9 @@ internal class CaptionRuntime(private val app: Application) {
                 setSummaryEnabled(prefs.saveSummaries)
                 // Persisted Android device IDs may change after reconnect/reboot. Revalidate each launch.
                 val actualPrefs = if (prefs.preferBuiltInInput) prefs.copy(preferredInputId = capture.builtInId()) else prefs
-                update { it.copy(preferences = actualPrefs, preferencesLoaded = true) }
                 pipeline.updatePreferences(actualPrefs)
+                update { it.copy(preferences = actualPrefs, preferencesLoaded = true,
+                    profileCounts = profileCounts(it.g2Enabled, actualPrefs)) }
             }
         }
         scope.launch {
@@ -338,8 +339,26 @@ internal class CaptionRuntime(private val app: Application) {
         contacts = c; profiles = p
         update { it.copy(contacts = c, profileCounts = profileCounts(it.g2Enabled)) }
     }
-    private fun profileCounts(glasses: Boolean) = profiles.filter { it.modelId == models.speakerModel(glasses) }
-        .groupingBy { it.contactId }.eachCount()
+    private fun profileCounts(glasses: Boolean, prefs: AppPreferences = state.value.preferences): Map<String, Int> {
+        val model = prefs.voiceModel(glasses)
+        return profiles.filter { it.modelId == model.id && it.modelVersion == model.version }
+            .groupingBy { it.contactId }.eachCount()
+    }
+
+    private fun selectG2VoiceModel(model: VoiceModel) { scope.launch { operations.withLock {
+        val current = state.value
+        if (!current.canChooseG2VoiceModel || current.preferences.g2VoiceModel == model) return@withLock
+        if (!models.isInstalled(model.id)) { showError("Модель ${model.label} не установлена"); return@withLock }
+        try {
+            settings.selectG2Model(model)
+            // Do not let a queued start use the previous engine or calibration.
+            withTimeoutOrNull(5_000) { state.first { it.preferences.g2VoiceModel == model } }
+                ?: showError("Не удалось подтвердить смену модели. Проверьте настройки.")
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            showError("Не удалось сохранить выбор модели голоса")
+        }
+    } } }
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
@@ -398,7 +417,7 @@ internal class CaptionRuntime(private val app: Application) {
             if (state.value.enrollment?.contactId == id) discardEnrollmentLocked()
             runCatching {
                 repository.delete(id); summaryBuffer.deleteContact(id); pipeline.deleteContact(id)
-                settings.update { if (it.wearerContactId == id) it.selectWearer(null) else it }
+                settings.forgetWearer(id)
             }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
         } } },
         onSaveAndEnroll = { contact -> scope.launch {
@@ -412,6 +431,7 @@ internal class CaptionRuntime(private val app: Application) {
         onRetryPhrase = { scope.launch { operations.withLock { enrollment?.retryPhrase() } } },
         onCancelEnrollment = ::cancelEnrollment,
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
+        onG2VoiceModel = ::selectG2VoiceModel,
         onWearerContact = { id -> preference { it.selectWearer(id) } },
         onCalibrateWearer = { testVoice(CALIBRATE_WEARER_TARGET) },
         onClearWearerCalibration = { scope.launch { operations.withLock {
@@ -431,11 +451,11 @@ internal class CaptionRuntime(private val app: Application) {
     private fun refreshModels() {
         val tone = models.isInstalled("tone"); val camp = models.isInstalled("campplus"); val full = models.isInstalled("nemotron")
         val giga = models.isInstalled("gigaam-v4")
-        val redim = if (BuildConfig.G2_REDIM) UiModel(ReDimNet2Embedding.MODEL_ID, "ReDimNet2-B3 · G2",
+        val redim = UiModel(ReDimNet2Embedding.MODEL_ID, "ReDimNet2-B3 · G2",
             "Проверка голосов с очков", "Отдельные образцы для очков. На телефоне используется CAM++.",
-            models.isInstalled(ReDimNet2Embedding.MODEL_ID)) else null
+            models.isInstalled(ReDimNet2Embedding.MODEL_ID))
         update { it.copy(liteModeAvailable = camp, fullModeAvailable = full,
-            models = listOfNotNull(
+            models = listOf(
                 redim,
                 UiModel("t-one", "T-one · русский", "Потоковые субтитры", "Локальная ONNX-модель, 8 кГц. Входит в APK; сегментные отметки времени приблизительные.", tone, selectableAsr = true),
                 UiModel("campplus", "CAM++", "Знакомые голоса", "Голосовые векторы локально. Пороги требуют проверки на ваших голосах.", camp),
@@ -729,7 +749,7 @@ internal class CaptionRuntime(private val app: Application) {
                 pauseLocked(null); resumeAfterEnrollment = true
             }
             enrollment?.close()
-            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker, glassesActive).also { enrollment = it }
+            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker, state.value.preferences.voiceModel(glassesActive)).also { enrollment = it }
             recorder.onUpdate = progressUpdate@{ progress ->
                 if (enrollment !== recorder) return@progressUpdate
                 val wasRecording = state.value.enrollment?.recording == true
@@ -799,8 +819,9 @@ internal class CaptionRuntime(private val app: Application) {
         if (calibrating && session == null) {
             showError("Для калибровки подключите очки и откройте плагин в Even"); return@withLock
         }
-        if (!calibrating && profiles.none { it.contactId == id }) {
-            showError("У контакта ещё нет голосового профиля. Нажмите «Записать голос»."); return@withLock
+        val model = state.value.preferences.voiceModel(glassesActive)
+        if (!calibrating && profiles.none { it.contactId == id && it.modelId == model.id && it.modelVersion == model.version }) {
+            showError("Нет образца для ${model.label}. Нажмите «Записать голос»."); return@withLock
         }
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
@@ -840,7 +861,7 @@ internal class CaptionRuntime(private val app: Application) {
                     }
                     check(quality.usableForProfile && quality.cleanSpeechMs >= 3000)
                     val db = 20f * kotlin.math.log10(quality.rms)
-                    models.openSpeaker(glasses = true).use { engine ->
+                    models.openSpeaker(state.value.preferences.g2VoiceModel).use { engine ->
                         val vector = engine.extract(audio.pcm)
                         try {
                             VoiceProfile(id = "g2:${java.util.UUID.randomUUID()}", contactId = owner.id,
@@ -867,7 +888,7 @@ internal class CaptionRuntime(private val app: Application) {
         try {
             val target = contacts.firstOrNull { it.id == id } ?: throw IllegalStateException("Контакт удалён")
             check(audio != null)
-            val probe = VoiceProbe(models, glassesActive).also { probeEvaluator = it }
+            val probe = VoiceProbe(models, state.value.preferences.voiceModel(glassesActive)).also { probeEvaluator = it }
             val result = probe.evaluate(audio, target, contacts, profiles)
             update { it.copy(enrollment = it.enrollment?.copy(busy = false, qualityMessage = result)) }
         } catch (failure: Exception) { logFailure("VM.finishProbe", failure);

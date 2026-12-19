@@ -4,6 +4,10 @@ import java.util.UUID
 import kotlin.math.sqrt
 
 enum class SpeakerMode { LITE, FULL, TEXT_ONLY, OWNER }
+enum class VoiceModel(val id: String, val label: String, val version: String) {
+    CAM("campplus", "CAM++", "zh-en-16k-advanced-2023"),
+    B3("redimnet2-b3", "ReDimNet2-B3", "vox2-lm-16k-onnx"),
+}
 enum class ContactType { NORMAL, EXCLUDED }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class BindingSource { MANUAL, AUTOMATIC }
@@ -141,6 +145,7 @@ data class AppPreferences(
     /** Android device IDs are transient; this policy survives reconnects and distinguishes Auto. */
     val preferBuiltInInput: Boolean = true,
     val g2Enabled: Boolean = false,
+    val g2VoiceModel: VoiceModel = VoiceModel.CAM,
     val saveSummaries: Boolean = true,
     val textRetention: Retention = Retention.WEEK,
     val voiceRetention: Retention = Retention.WEEK,
@@ -152,12 +157,14 @@ data class AppPreferences(
     val wearerRmsDb: Float? = null,
     val wearerProfileId: String? = null,
 ) {
+    fun voiceModel(glasses: Boolean) = if (glasses) g2VoiceModel else VoiceModel.CAM
+
     fun selectWearer(id: String?) = if (id == wearerContactId) this else
         copy(wearerContactId = id, wearerRmsDb = null, wearerProfileId = null)
 
     /** Never apply a phone RMS or another person's calibration to an incoming glasses stream. */
-    fun glassesCalibration(profiles: List<VoiceProfile>, modelId: String = "campplus",
-        version: String = "zh-en-16k-advanced-2023"): WearerCalibration? {
+    fun glassesCalibration(profiles: List<VoiceProfile>, modelId: String = g2VoiceModel.id,
+        version: String = g2VoiceModel.version): WearerCalibration? {
         val db = wearerRmsDb?.takeIf { it.isFinite() && it <= 0f } ?: return null
         val profile = profiles.firstOrNull { it.id == wearerProfileId && it.contactId == wearerContactId &&
             it.quality.usable && it.modelId == modelId && it.modelVersion == version } ?: return null

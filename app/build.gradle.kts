@@ -4,7 +4,6 @@ configurations.configureEach { exclude(group = "com.google.android.play", module
 val soc = providers.gradleProperty("soc").orElse("universal").get()
 val htpVersions = mapOf("sm8550" to 73, "sm8650" to 75, "sm8750" to 79, "sm8850" to 81)
 val aot = soc in htpVersions
-val g2Redim = providers.gradleProperty("g2Redim").orNull == "true"
 require(aot || soc == "universal") { "Unknown -Psoc=$soc" }
 android {
     namespace = "org.localcaptions"
@@ -14,7 +13,6 @@ android {
         minSdk = 34
         targetSdk = 35
         versionCode = 1
-        buildConfigField("boolean", "G2_REDIM", g2Redim.toString())
         versionName = "0.1.0"
         buildConfigField("String", "HTP_SOC", "\"$soc\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -35,12 +33,6 @@ android {
         }
     }
     sourceSets.getByName("main").assets.srcDir("../third_party/hexagon")
-    if (g2Redim) {
-        check(file("src/redim/assets/models/redimnet2-b3-vox2-lm.onnx").isFile) {
-            "Run python3 tools/provision_models.py --g2-redim --download first"
-        }
-        sourceSets.getByName("main").assets.srcDir("src/redim/assets")
-    }
     if (aot) {
         val assets = "src/hexagon/$soc/assets"
         check(file("$assets/models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite").isFile) { "Missing $soc graph: run scripts/hexagon-aot.sh" }

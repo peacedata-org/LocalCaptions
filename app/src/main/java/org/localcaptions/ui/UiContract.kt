@@ -1,6 +1,7 @@
 package org.localcaptions.ui
 
 import org.localcaptions.core.AppPreferences
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.Contact
 import org.localcaptions.core.Retention
 import org.localcaptions.core.SummaryUtterance
@@ -100,10 +101,14 @@ data class AppUiState(
     val activeMode: SpeakerMode? = null,
 )
 
+internal val AppUiState.canChooseG2VoiceModel: Boolean
+    get() = preferencesLoaded && !busy && !listening && !paused && enrollment == null
+
 /** All persistent changes and audio work belong to the host, never to composables. */
 data class AppActions(
     val g2FrameAgeMs: () -> Long? = { null },
     val onG2: (Boolean) -> Unit = {},
+    val onG2VoiceModel: (VoiceModel) -> Unit = {},
     val onDictation: (Boolean) -> Unit = {},
     val onFinishOnboarding: () -> Unit = {},
     val onStart: () -> Unit = {},

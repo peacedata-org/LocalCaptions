@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.localcaptions.core.NpuStatus
 import org.localcaptions.core.SpeakerMode
+import org.localcaptions.core.VoiceModel
 import kotlin.math.roundToInt
 
 @Composable
@@ -52,6 +53,21 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
                     enabled = !state.listening || state.activeMode != SpeakerMode.TEXT_ONLY)
             }
             if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Распознавание голосов в очках", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceModel.entries.forEach { model ->
+                    FilterChip(selected = model == state.preferences.g2VoiceModel,
+                        onClick = { actions.onG2VoiceModel(model) }, label = { Text(model.label) },
+                        enabled = state.canChooseG2VoiceModel && state.models.any { it.id == model.id && it.installed })
+                }
+            }
+            Text(when {
+                state.listening || state.paused -> "Чтобы сменить модель, завершите разговор."
+                state.enrollment != null -> "Сначала завершите запись или проверку голоса."
+                else -> "У каждой модели свои образцы и калибровка. Микрофон телефона всегда использует CAM++."
+            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val defaultOwnerId = state.contacts.firstOrNull { it.isSelf }?.id
         val selectedWearerId = state.preferences.wearerContactId ?: defaultOwnerId

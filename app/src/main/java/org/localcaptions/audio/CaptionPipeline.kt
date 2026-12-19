@@ -108,8 +108,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         wearerMismatchReported = false
         val glasses = externalVad != null
         val calibration = if (glasses && preferences.automaticRecognition) {
-            val model = models.models.single { it.id == models.speakerModel(true) }
-            preferences.glassesCalibration(profiles, model.id, model.version)
+            preferences.glassesCalibration(profiles)
         } else null
         configureTracking(NameTracking(useHybrid = true, glassesMode = glasses, wearerCalibration = calibration))
     }
@@ -334,7 +333,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                 val glasses = externalVad != null
                 val vadFile = models.directory("silero").listFiles()?.firstOrNull { it.extension == "onnx" }
                     ?: error("Silero VAD не установлен")
-                embedder.start(models.speakerModel(glasses)) { models.openSpeaker(glasses) }
+                val voiceModel = preferences.voiceModel(glasses)
+                embedder.start(voiceModel.id) { models.openSpeaker(voiceModel) }
                 gate.start(vadFile.path) { SileroSpeechGate(vadFile) }
             }
             if (mode == SpeakerMode.FULL) {

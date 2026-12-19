@@ -9,6 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.localcaptions.core.AudioChunk
+import org.localcaptions.core.VoiceModel
 
 /** Actual native inference, bundled weights and no network. Run on arm64 physical device. */
 @RunWith(AndroidJUnit4::class)
@@ -52,16 +53,22 @@ class InferenceSmokeTest {
         Log.i("LocalCaptionsSmoke", "T-one partial/final native inference passed")
     }
 
-    @Test fun camPlusProducesFiniteUnitEmbeddingsAndSileroDetectsSpeech() {
+    @Test fun voiceModelsProduceFiniteUnitEmbeddingsAndSileroDetectsSpeech() {
         val models = ModelRepository(context)
         models.installBundled()
         val (_, samples8k) = reference()
         val samples = upsampleFixture(samples8k)
-        SherpaEmbedding(java.io.File(models.directory("campplus"), "campplus.onnx")).use { engine ->
-            val vector = engine.extract(samples)
-            assertEquals(192, vector.size)
-            assertTrue(vector.all { it.isFinite() })
-            assertEquals(1.0, kotlin.math.sqrt(vector.sumOf { it.toDouble() * it }), 1e-4)
+        for (model in VoiceModel.entries) {
+            assertTrue(models.verify(model.id))
+            models.openSpeaker(model).use { engine ->
+                assertEquals(model.id, engine.modelId)
+                assertEquals(model.version, engine.modelVersion)
+                for (vector in listOf(engine.extract(samples), engine.captionVector(samples.copyOf(16_000)))) {
+                    assertEquals(192, vector.size)
+                    assertTrue(vector.all { it.isFinite() })
+                    assertEquals(1.0, kotlin.math.sqrt(vector.sumOf { it.toDouble() * it }), 1e-4)
+                }
+            }
         }
         TitaNetEmbedding(java.io.File(models.directory("titanet-small"), "titanet_small.onnx")).use { engine ->
             val vector = engine.extract(samples)
@@ -73,7 +80,7 @@ class InferenceSmokeTest {
             assertTrue("Reference voice not detected", gate.speechFraction(samples) > 0.3f)
             assertEquals(0f, gate.speechFraction(FloatArray(32000)), 0.01f)
         }
-        Log.i("LocalCaptionsSmoke", "CAM++ unit embeddings + Silero speech/silence inference passed")
+        Log.i("LocalCaptionsSmoke", "CAM++/B3 unit embeddings + Silero speech/silence inference passed")
     }
 
     @Test fun nemotronGpuStreamsWithBoundedStateAndOverlapFlags() {
