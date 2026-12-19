@@ -403,6 +403,30 @@ class LiveGuestTracker:
         v1 = self.embedder.embed(w1)
         self._assign_guest(v1, rms1_db, cut)
 
+    def probe_burst(self, burst: np.ndarray) -> tuple[str | None, str | None, bool]:
+        """Tight speech-only probe for short 1-2 word backchannels (0.5-1.0 s).
+        Returns (speaker_id, speaker_label, is_wearer). (None, None, False) means ambiguous."""
+        if len(burst) < 6_400:  # < 0.4 s
+            return (None, None, False)
+        burst_db = 20.0 * np.log10(float(np.sqrt(np.mean(burst * burst))) + 1e-8)
+        cut = self._adaptive_cut()
+        if burst_db >= cut + 2.0:
+            return (None, None, True)
+        promoted = [tr for tr in self.tracks if not tr["wearer"] and tr["guest_num"] is not None]
+        if not promoted:
+            return (None, None, False)
+        vec = self.embedder.embed(burst)
+        best_w = max((float(vec @ tr["cent"]) for tr in self.tracks if tr["wearer"]), default=-1.0)
+        scored = sorted(((float(vec @ tr["cent"]), tr) for tr in promoted), key=lambda x: x[0], reverse=True)
+        best_s, best_tr = scored[0]
+        second_s = scored[1][0] if len(scored) > 1 else -1.0
+        if best_w > best_s + 0.06 and burst_db >= cut - 3.5:
+            return (None, None, True)
+        if best_s >= 0.34 and (len(scored) == 1 or best_s >= second_s + 0.06):
+            num = best_tr["guest_num"]
+            return (f"g2:guest:{num}", f"Собеседник {num}", False)
+        return (None, None, False)
+
     @property
     def guest_numbers(self) -> list[int]:
         return [tr["guest_num"] for tr in self.tracks if tr["guest_num"] is not None]
@@ -530,8 +554,10 @@ async def run_replay(args: argparse.Namespace) -> None:
     shown_updates = 0
     relabels = 0
     retracted = 0
+    retrofits = 0
     wearer_streak = 0
     wearer_tail = 0
+    last_short_turn: dict | None = None  # (row, end_sample) for continuation retrofit
     chunk_samples = 2560  # 160 ms
 
     player: subprocess.Popen[bytes] | None = None
@@ -641,15 +667,60 @@ async def run_replay(args: argparse.Namespace) -> None:
                     captions.append(row)
                 shown_updates += 1
                 if is_final:
+                    # If a short 1-2 word backchannel just ended, run a tight burst probe to retrofit its speaker.
+                    if len(clean) <= 18 and (offset - turn_start_sample) <= 19_200:
+                        b_start = max(0, turn_start_sample - 1_600)
+                        b_end = min(len(pcm), offset + chunk_samples)
+                        sid, slbl, is_w = tracker.probe_burst(pcm[b_start:b_end])
+                        if tracker.hide_wearer and is_w:
+                            if captions and captions[-1]["turnId"] == row["turnId"]:
+                                captions.pop()
+                                retracted += 1
+                        elif sid and slbl and row["speaker"]["id"] != sid:
+                            row["speakerName"] = slbl
+                            row["speaker"] = {"id": sid, "kind": "voice"}
+                            retrofits += 1
+                        else:
+                            last_short_turn = {"row": row, "end_sample": offset}
                     turn_id += 1
                     cur_text = ""
+            # If a preceding ambiguous short backchannel happened <= 1.5 s before this confirmed turn, snap it too.
+            if last_short_turn is not None and (offset - last_short_turn["end_sample"]) <= 24_000:
+                prev_row = last_short_turn["row"]
+                if prev_row["speaker"]["id"] != tracker.current_id and tracker.current_id != "g2:guest:0":
+                    prev_row["speakerName"] = tracker.current_label
+                    prev_row["speaker"] = {"id": tracker.current_id, "kind": "voice"}
+                    retrofits += 1
+                last_short_turn = None
             if not args.dry_run:
                 await hub.broadcast({"version": 1, "captions": list(captions)})
         else:
             silent_chunks += 1
-            if cur_text and silent_chunks >= 7:  # ~1.1 s pause -> close turn cleanly
+            # Short 1-2 word backchannels close after ~0.5 s pause (3 chunks) and get tight-burst retrofitted.
+            clean_cur = cur_text.strip()
+            is_short_pause = bool(clean_cur) and len(clean_cur) <= 18 and silent_chunks == 3
+            if is_short_pause or (cur_text and silent_chunks >= 7):
                 if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
-                    captions[-1]["isFinal"] = True
+                    row = captions[-1]
+                    row["isFinal"] = True
+                    if is_short_pause:
+                        b_start = max(0, turn_start_sample - 1_600)
+                        b_end = min(len(pcm), offset)
+                        sid, slbl, is_w = tracker.probe_burst(pcm[b_start:b_end])
+                        changed = False
+                        if tracker.hide_wearer and is_w:
+                            captions.pop()
+                            retracted += 1
+                            changed = True
+                        elif sid and slbl and row["speaker"]["id"] != sid:
+                            row["speakerName"] = slbl
+                            row["speaker"] = {"id": sid, "kind": "voice"}
+                            retrofits += 1
+                            changed = True
+                        elif sid is None:
+                            last_short_turn = {"row": row, "end_sample": offset}
+                        if changed and not args.dry_run:
+                            await hub.broadcast({"version": 1, "captions": list(captions)})
                 turn_id += 1
                 cur_text = ""
                 cur_speaker_id = ""
@@ -670,8 +741,8 @@ async def run_replay(args: argparse.Namespace) -> None:
     dur_s = len(pcm) / 16_000.0
     print(
         f"Replay finished: {dur_s:.1f}s audio in {elapsed:.1f}s (RTF={elapsed/max(dur_s,0.1):.2f}) | "
-        f"caption_updates={shown_updates}, turns={turn_id}, relabels={relabels}, retracted={retracted}, "
-        f"wearer_chunks_hidden={hidden_chunks}, guests_detected={len(tracker.guest_numbers)}"
+        f"caption_updates={shown_updates}, turns={turn_id}, relabels={relabels}, retrofits={retrofits}, "
+        f"retracted={retracted}, wearer_chunks_hidden={hidden_chunks}, guests_detected={len(tracker.guest_numbers)}"
     )
     if server is not None:
         await hub.close_all()
