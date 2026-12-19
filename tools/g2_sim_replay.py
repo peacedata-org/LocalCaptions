@@ -209,6 +209,15 @@ class LiveGuestTracker:
             self.buf[-n:] = pcm
             self.filled = min(32_000, self.filled + n)
         self.since_hop += n
+        # Instant 160 ms wearer exit/entry check so guest replies are never clipped by the 1.0 s RMS tail.
+        chunk_rms = float(np.sqrt(np.mean(pcm * pcm)))
+        chunk_db = 20.0 * np.log10(chunk_rms + 1e-8)
+        cut_now = self._adaptive_cut()
+        if self.current_is_wearer and chunk_db < cut_now - 2.0:
+            self.current_is_wearer = False
+        elif chunk_db >= cut_now + 2.5 and any(tr["wearer"] for tr in self.tracks):
+            self.current_is_wearer = True
+
         if self.since_hop < 8_000 or self.filled < 16_000:
             return
         self.since_hop = 0
@@ -358,6 +367,14 @@ class WsHub:
             except Exception:
                 pass
 
+    async def close_all(self) -> None:
+        for w in list(self.clients):
+            try:
+                w.close()
+            except Exception:
+                pass
+        self.clients.clear()
+
     async def broadcast(self, snapshot: dict) -> None:
         text = json.dumps(snapshot, ensure_ascii=False)
         self.latest_snapshot = text
@@ -405,17 +422,17 @@ async def run_replay(args: argparse.Namespace) -> None:
     chunk_samples = 2560  # 160 ms
 
     t0 = time.monotonic()
-    was_wearer = False
+    wearer_streak = 0
     for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
 
-        # Skip GigaAM-v4 encoder completely during confirmed wearer speech when hiding wearer captions.
+        # Skip GigaAM-v4 encoder during confirmed wearer speech when hiding wearer captions.
         if tracker.hide_wearer and tracker.current_is_wearer:
             hidden_chunks += 1
-            if not was_wearer:
+            wearer_streak += 1
+            if wearer_streak == 3:
                 asr.reset()
-                was_wearer = True
             if cur_text:
                 turn_id += 1
                 cur_text = ""
@@ -426,50 +443,54 @@ async def run_replay(args: argparse.Namespace) -> None:
                 if delay > 0:
                     await asyncio.sleep(delay)
             continue
-        was_wearer = False
+        wearer_streak = 0
 
         pieces = asr.accept(chunk)
 
         if pieces:
             silent_chunks = 0
-            if tracker.hide_wearer and tracker.current_is_wearer:
-                hidden_chunks += 1
-                if cur_text:
+            if cur_text and cur_speaker_id and cur_speaker_id != tracker.current_id:
+                turn_id += 1
+                cur_text = ""
+            cur_speaker_id = tracker.current_id
+            for _, piece in pieces:
+                # Never start a brand-new turn with bare punctuation (e.g. "." or ",").
+                if not cur_text.strip() and not any(ch.isalnum() for ch in piece):
+                    if captions and captions[-1]["speaker"]["id"] == tracker.current_id:
+                        captions[-1]["text"] = (captions[-1]["text"] + piece).strip()
+                    continue
+                # Split long turns only on SentencePiece word boundaries (leading space), never mid-word.
+                if cur_text.strip() and len(cur_text.strip()) >= 75 and piece.startswith(" "):
+                    if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
+                        captions[-1]["isFinal"] = True
                     turn_id += 1
                     cur_text = ""
-                    cur_speaker_id = ""
-            else:
-                if cur_text and cur_speaker_id and cur_speaker_id != tracker.current_id:
+                cur_text += piece
+                clean = cur_text.strip()
+                if not clean:
+                    continue
+                is_final = any(p in piece for p in (".", "!", "?")) and len(clean) >= 20
+                row = {
+                    "turnId": f"sim:{turn_id}",
+                    "speakerName": tracker.current_label,
+                    "speaker": {"id": tracker.current_id, "kind": "voice"},
+                    "text": clean,
+                    "isFinal": is_final,
+                    "overlap": False,
+                    "uncertain": False,
+                    "speakerChange": False,
+                    "muted": False,
+                }
+                if captions and captions[-1]["turnId"] == row["turnId"]:
+                    captions[-1] = row
+                else:
+                    captions.append(row)
+                shown_updates += 1
+                if is_final:
                     turn_id += 1
                     cur_text = ""
-                cur_speaker_id = tracker.current_id
-                for _, piece in pieces:
-                    cur_text += piece
-                    clean = cur_text.strip()
-                    if not clean:
-                        continue
-                    is_final = any(p in piece for p in (".", "!", "?")) or (len(clean) >= 80 and piece.endswith(" ")) or len(clean) >= 100
-                    row = {
-                        "turnId": f"sim:{turn_id}",
-                        "speakerName": tracker.current_label,
-                        "speaker": {"id": tracker.current_id, "kind": "voice"},
-                        "text": clean,
-                        "isFinal": is_final,
-                        "overlap": False,
-                        "uncertain": False,
-                        "speakerChange": False,
-                        "muted": False,
-                    }
-                    if captions and captions[-1]["turnId"] == row["turnId"]:
-                        captions[-1] = row
-                    else:
-                        captions.append(row)
-                    shown_updates += 1
-                    if is_final:
-                        turn_id += 1
-                        cur_text = ""
-                if not args.dry_run:
-                    await hub.broadcast({"version": 1, "captions": list(captions)})
+            if not args.dry_run:
+                await hub.broadcast({"version": 1, "captions": list(captions)})
         else:
             silent_chunks += 1
             if cur_text and silent_chunks >= 7:  # ~1.1 s pause -> close turn cleanly
@@ -493,6 +514,7 @@ async def run_replay(args: argparse.Namespace) -> None:
         f"guests_detected={len(tracker.guest_numbers)}"
     )
     if server is not None:
+        await hub.close_all()
         server.close()
         await server.wait_closed()
 
