@@ -25,6 +25,7 @@ class GuidedEnrollmentTest {
         val takes = List(11) { FloatArray(50){ .2f } }; val seen = mutableListOf<FloatArray>()
         val views = enrollmentViews(profiles,takes,accepted) { seen += it; floatArrayOf(1f,0f) }
         assertEquals(8,views.size); assertEquals(20_000,views.first().quality.cleanSpeechMs.toInt()); assertTrue(seen.all { it.all { v -> v==0f } })
+        assertEquals(9,enrollmentViews(profiles,List(11) { FloatArray(24_000){ .2f } },accepted) { floatArrayOf(1f,0f) }.size)
         assertThrows(IllegalArgumentException::class.java) { enrollmentViews(profiles,takes,accepted.drop(1)) { error("too short") } }
     }
     @Test fun gainMeterAndAcousticConditions() {

@@ -1,5 +1,6 @@
 package org.localcaptions.core
 
+import java.util.BitSet
 import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -57,8 +58,10 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private var afterPause = true
 
     private val wOpen = ArrayDeque<WStep>()
-    private val wLabels = ArrayDeque<Boolean>()
-    private var wFirstLabel = 0L
+    /** Every decided 100 ms step of the session: old captions are filtered again on each redraw. */
+    private val wDecided = BitSet()
+    private val wSpoke = BitSet()
+    private var wNext = 0
     private var wLast: DoubleArray? = null
     private val wHints = mutableMapOf<Long, Double>()
     private var wearerMismatchFlag = false
@@ -72,7 +75,9 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         open.clear(); labels.clear(); firstLabel = 0L; last = null
         guestLabels.clear(); guestFirstLabel = 0L
         currentGuestTrack = null; pendingGuestTrack = null; pendingGuestStreak = 0; afterPause = true
-        wOpen.clear(); wLabels.clear(); wFirstLabel = 0L; wLast = null; wHints.clear()
+        // An audio gap or new contacts restart the tracking, but what the wearer already said stays hidden.
+        while (wOpen.isNotEmpty()) decideWearer()
+        wLast = null; wHints.clear()
         wearerMismatchFlag = false
         endMs = 0L
     }
@@ -102,6 +107,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                 val keepHints = endMs == 0L && chunk.startMs == 0L
                 val savedHints = if (keepHints) wHints.toMap() else emptyMap()
                 clear()
+                if (chunk.startMs / STEP_MS < wNext) { wDecided.clear(); wSpoke.clear() } // the clock restarted
                 if (keepHints) wHints.putAll(savedHints)
                 people = contacts
                 ownerIdx = ownerId?.let { contacts.indexOf(it) } ?: -1
@@ -224,7 +230,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         else HOP / 16 / STEP_MS.toInt() - 1
         if (labels.isEmpty() && open.isEmpty() && guestLabels.isEmpty()) {
             firstLabel = centre1 - gap
-            wFirstLabel = firstLabel
+            wNext = firstLabel.toInt()
             guestFirstLabel = firstLabel
         }
         val startStep = centre1 - gap
@@ -483,15 +489,12 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     }
 
     @Synchronized override fun isWearer(start: Long, end: Long): Boolean {
-        if (!tuning.glassesMode || wLabels.isEmpty()) return false
+        if (!tuning.glassesMode) return false
         val a = (start - tuning.emissionLagMs).coerceAtLeast(0)
         val b = (end - tuning.emissionLagMs).coerceAtLeast(a + 1)
-        val first = (a / STEP_MS - wFirstLabel).toInt().coerceAtLeast(0)
-        val lastIdx = ((b - 1) / STEP_MS - wFirstLabel).toInt().coerceAtMost(wLabels.size - 1)
-        if (lastIdx < first) return false
-        var hits = 0
-        for (i in first..lastIdx) if (wLabels[i]) hits++
-        return hits * 2 > (lastIdx - first + 1)
+        val first = (a / STEP_MS).toInt()
+        val until = ((b - 1) / STEP_MS).toInt() + 1
+        return wSpoke.get(first, until).cardinality() * 2 > wDecided.get(first, until).cardinality()
     }
 
     @Synchronized override fun guestNumber(start: Long, end: Long): Int? {
@@ -587,8 +590,8 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         val step = wOpen.removeFirst()
         wLast = step.filtered
         val p = normalized(doubleArrayOf(step.filtered[0] * back[0], step.filtered[1] * back[1]))
-        wLabels.addLast(p[1] >= WEARER_SURE)
-        if (wLabels.size > 600) { wLabels.removeFirst(); wFirstLabel++ }
+        wDecided.set(wNext)
+        wSpoke.set(wNext++, p[1] >= WEARER_SURE)
     }
 
     private fun moved(p: DoubleArray, to: Int): Double {

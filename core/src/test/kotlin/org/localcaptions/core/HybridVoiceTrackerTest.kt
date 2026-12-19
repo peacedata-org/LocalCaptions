@@ -93,6 +93,29 @@ class HybridVoiceTrackerTest {
     }
 
     @Test
+    fun wearerStaysHiddenInAnHourLongTalkAndAcrossGapsUntilTheClockRestarts() {
+        val tracker = HybridVoiceTracker(NameTracking(useHybrid = true, glassesMode = true))
+        fun second(sec: Int, wearer: Boolean, contacts: List<String> = emptyList()) = tracker.accept(
+            AudioChunk("s", sec * 16_000L, 16_000, tone(16_000, if (wearer) .45f else .05f)),
+            contacts, contacts.associateWith { listOf(basis(1)) }, null,
+        ) { basis(if (wearer) 0 else 1) }
+        for (sec in 0 until 4) second(sec, wearer = true)
+        for (sec in 4 until 3_600) second(sec, wearer = false)
+        assertTrue(tracker.isWearer(1_000, 3_000))
+        assertFalse(tracker.isWearer(6_000, 8_000))
+
+        // Lost audio, then a newly saved contact: both restart the tracking.
+        for (sec in 3_610 until 3_614) second(sec, wearer = true)
+        for (sec in 3_614 until 3_618) second(sec, wearer = false, contacts = listOf("guest"))
+        for (start in listOf(1_000L, 3_611_000L)) assertTrue(tracker.isWearer(start, start + 2_000))
+        for (start in listOf(6_000L, 3_615_500L)) assertFalse(tracker.isWearer(start, start + 1_500))
+
+        for (sec in 0 until 4) second(sec, wearer = false)
+        assertFalse(tracker.isWearer(1_000, 3_000))
+        assertFalse(tracker.isWearer(3_611_000, 3_613_000))
+    }
+
+    @Test
     fun enrollmentAugmentProducesFiniteRmsMatchedAudio() {
         val pcm = tone(16_000, 0.2f, 440.0)
         val aug = EnrollmentAugment.farFieldGlasses(pcm)

@@ -5,7 +5,7 @@ import org.localcaptions.core.*
 import org.localcaptions.ml.GigaAMV4Asr
 
 /** Same store and streaming transitions as the phone, without worker scheduling or dropped PCM. */
-private class Replay(known: List<Contact>, saved: List<VoiceProfile>, val funnel: MutableMap<String, Int>, naming: NameTracking = NameTracking()) :
+private class Replay(known: List<Contact>, saved: List<VoiceProfile>, val funnel: MutableMap<String, Int>, naming: NameTracking) :
     LiveCaptionSession(naming = naming, slotTrace = { reason, _, _, _ -> funnel.merge(reason, 1, Int::plus); Unit }) {
     init { contacts = known; profiles = saved; registry = SpeakerIdRegistry("bench"); registry.newEpoch() }
     fun step(chunk: AudioChunk, asr: List<AsrResult>, vad: (FloatArray) -> Float, extract: (FloatArray) -> FloatArray) {
@@ -27,11 +27,12 @@ internal fun voiceBench(dir: File, model: File, extract: (FloatArray) -> FloatAr
     trim: (FloatArray) -> FloatArray, grid: Boolean = false) {
     val views = File(dir, "enroll").listFiles()!!.sortedBy { it.name }.groupBy { it.name.split('_')[1] }
         .mapValues { (id, files) -> publicViews(id, files, extract, trim, .55).also { require(it.isNotEmpty()) } }
-    val options = if (!grid) mapOf("" to NameTracking()) else {
+    val app = NameTracking.forModel("campplus") // as in CaptionPipeline with the phone microphone
+    val options = if (!grid) mapOf("" to app) else {
         require(File(dir, "sessions.tsv").readLines().all { it.startsWith("tuning-") })
         buildMap {
             for (floor in listOf(.36f, .39f, .42f, .45f, .48f)) for (sure in listOf(.99f, .999f, .9999f))
-                for (guard in listOf(0L, 100L, 200L)) put("-$floor-$sure-$guard", NameTracking(floor, sure, guard))
+                for (guard in listOf(0L, 100L, 200L)) put("-$floor-$sure-$guard", app.copy(floor = floor, sure = sure, guardMs = guard))
         }
     }
     GigaAMV4Asr(model).use { asr ->

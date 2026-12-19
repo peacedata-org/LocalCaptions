@@ -43,18 +43,21 @@ fun acousticCopy(x: FloatArray, view: AcousticView, seed: Int): FloatArray {
 }
 
 /** Always keep the clean centroid. Each extra view pools two different accepted phrases; outlier
- * takes are never augmented. Synthetic copies don't count toward the 20 seconds of real speech. */
+ * takes are never augmented. The longest take also gives a view through the glasses' microphones. Synthetic copies don't count toward the 20 seconds of real speech. */
 fun enrollmentViews(profiles: List<VoiceProfile>, takes: List<FloatArray>, accepted: List<Int>, extract: (FloatArray) -> FloatArray): List<VoiceProfile> {
     require(accepted.sumOf { profiles[it].quality.cleanSpeechMs } >= 20_000 && accepted.size >= 2)
+    fun embedded(i: Int, pcm: FloatArray): VoiceProfile = try {
+        val v = extract(pcm); val p = profiles[i]
+        try { VoiceProfile(contactId=p.contactId, modelId=p.modelId, modelVersion=p.modelVersion, embedding=v, quality=p.quality) }
+        finally { v.fill(0f) }
+    } finally { pcm.fill(0f) }
     return buildList {
         add(averageTake(accepted.map(profiles::get)))
-        for (view in AcousticView.entries) {
-            val pair = listOf(view.ordinal, view.ordinal + accepted.size/2).map { offset ->
-                val i = accepted[offset % accepted.size]; val p = profiles[i]; val pcm = acousticCopy(takes[i], view, i)
-                try { val v = extract(pcm); try { VoiceProfile(contactId=p.contactId, modelId=p.modelId,
-                    modelVersion=p.modelVersion, embedding=v, quality=p.quality) } finally { v.fill(0f) } } finally { pcm.fill(0f) }
-            }
-            add(averageTake(pair))
-        }
+        for (view in AcousticView.entries) add(averageTake(listOf(view.ordinal, view.ordinal + accepted.size/2).map { offset ->
+            val i = accepted[offset % accepted.size]
+            embedded(i, acousticCopy(takes[i], view, i))
+        }))
+        val longest = accepted.maxBy { takes[it].size }
+        if (takes[longest].size >= 24_000) add(embedded(longest, EnrollmentAugment.farFieldGlasses(takes[longest])))
     }
 }
