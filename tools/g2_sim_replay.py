@@ -40,6 +40,14 @@ def norm(v: np.ndarray) -> np.ndarray:
     return v / max(n, 1e-8)
 
 
+def make_ort_options(threads: int) -> ort.SessionOptions:
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = max(1, threads)
+    so.inter_op_num_threads = 1
+    so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return so
+
+
 class GigaAmStreaming:
     """Minimal Python port of GigaAmEngine.java (4 ONNX graphs, 160 ms streaming chunks)."""
 
@@ -59,12 +67,12 @@ class GigaAmStreaming:
                 self.pieces.append(f.read(slen).decode("utf-8"))
                 struct.unpack(">I", f.read(4))
 
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        self.front = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_frontend.onnx"), so, providers=["CPUExecutionProvider"])
-        self.enc = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_step.onnx"), so, providers=["CPUExecutionProvider"])
-        self.dec = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_decoder.onnx"), so, providers=["CPUExecutionProvider"])
-        self.joint = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_joint.onnx"), so, providers=["CPUExecutionProvider"])
+        so_small = make_ort_options(1)
+        so_enc = make_ort_options(threads)
+        self.front = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_frontend.onnx"), so_small, providers=["CPUExecutionProvider"])
+        self.enc = ort.InferenceSession(str(model_dir / "rnnt_dynamic_stream_step.onnx"), so_enc, providers=["CPUExecutionProvider"])
+        self.dec = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_decoder.onnx"), so_small, providers=["CPUExecutionProvider"])
+        self.joint = ort.InferenceSession(str(model_dir / "rnnt_dynamic_e2e_joint.onnx"), so_small, providers=["CPUExecutionProvider"])
 
         self.f_in = [(i.name, [d if isinstance(d, int) else 0 for d in i.shape]) for i in self.front.get_inputs()]
         self.e_in = [(i.name, [d if isinstance(d, int) else 0 for d in i.shape]) for i in self.enc.get_inputs()]
@@ -153,9 +161,7 @@ class GigaAmStreaming:
 
 class ReDimNet2:
     def __init__(self, path: pathlib.Path, threads: int = 2) -> None:
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        self.sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+        self.sess = ort.InferenceSession(str(path), make_ort_options(threads), providers=["CPUExecutionProvider"])
         self.inp = self.sess.get_inputs()[0].name
         self.out = self.sess.get_outputs()[0].name
 
@@ -173,6 +179,7 @@ class LiveGuestTracker:
         self.buf = np.zeros(32_000, np.float32)
         self.filled = 0
         self.since_hop = 0
+        self.hop_count = 0
         self.tracks: list[dict] = []
         self.prev2: np.ndarray | None = None
         self.current_label = "Собеседник"
@@ -204,6 +211,7 @@ class LiveGuestTracker:
         if self.since_hop < 8_000 or self.filled < 16_000:
             return
         self.since_hop = 0
+        self.hop_count += 1
 
         w1 = self.buf[-16_000:]
         rms1 = float(np.sqrt(np.mean(w1 * w1)))
@@ -211,8 +219,10 @@ class LiveGuestTracker:
         if rms1 < 0.003:
             return
 
-        if self.filled >= 32_000:
-            w2 = self.buf.copy()
+        cut = self._adaptive_cut()
+        # Update 2.0 s tracks every 1.0 s (every 2nd hop); keep bounded sliding window per track.
+        if self.filled >= 32_000 and (self.hop_count % 2 == 0 or len(self.tracks) < 2):
+            w2 = self.buf
             rms2_db = 20.0 * np.log10(float(np.sqrt(np.mean(w2 * w2))) + 1e-8)
             v2 = self.embedder.embed(w2)
             is_pure = self.prev2 is None or float(v2 @ self.prev2) >= 0.40
@@ -229,11 +239,21 @@ class LiveGuestTracker:
                     tr["rms"].append(rms2_db)
                     tr["cent"] = norm(np.mean(tr["vecs"], axis=0))
             elif is_pure and len(self.tracks) < 12:
-                self.tracks.append({"vecs": [v2], "rms": [rms2_db], "cent": v2.copy(), "wearer": False})
+                self.tracks.append({
+                    "vecs": deque([v2], maxlen=40),
+                    "rms": deque([rms2_db], maxlen=40),
+                    "cent": v2.copy(),
+                    "wearer": False,
+                })
 
             cut = self._adaptive_cut()
             for tr in self.tracks:
                 tr["wearer"] = float(np.median(tr["rms"])) >= cut
+
+        # Fast wearer gate: if clearly loud wearer speech and wearer track exists, skip 1s embedding.
+        if rms1_db >= cut + 2.5 and any(tr["wearer"] for tr in self.tracks):
+            self.current_is_wearer = True
+            return
 
         v1 = self.embedder.embed(w1)
         best_i, best_s = -1, -1.0
@@ -242,7 +262,6 @@ class LiveGuestTracker:
             if s > best_s:
                 best_i, best_s = i, s
 
-        cut = self._adaptive_cut()
         if best_i >= 0 and best_s >= 0.35:
             tr = self.tracks[best_i]
             self.current_is_wearer = tr["wearer"] or (rms1_db >= cut + 2.0)
@@ -360,9 +379,11 @@ async def run_replay(args: argparse.Namespace) -> None:
         if args.wait > 0:
             await asyncio.sleep(args.wait)
 
-    captions: deque[dict] = deque(maxlen=20)
+    captions: deque[dict] = deque(maxlen=6)
     cur_text = ""
+    cur_speaker_id = ""
     turn_id = 0
+    silent_chunks = 0
     hidden_chunks = 0
     shown_updates = 0
     chunk_samples = 2560  # 160 ms
@@ -374,16 +395,24 @@ async def run_replay(args: argparse.Namespace) -> None:
         pieces = asr.accept(chunk)
 
         if pieces:
+            silent_chunks = 0
             if tracker.hide_wearer and tracker.current_is_wearer:
                 hidden_chunks += 1
-                cur_text = ""
+                if cur_text:
+                    turn_id += 1
+                    cur_text = ""
+                    cur_speaker_id = ""
             else:
+                if cur_text and cur_speaker_id and cur_speaker_id != tracker.current_id:
+                    turn_id += 1
+                    cur_text = ""
+                cur_speaker_id = tracker.current_id
                 for _, piece in pieces:
                     cur_text += piece
-                    is_final = any(p in piece for p in (".", "!", "?")) or len(cur_text) >= 120
                     clean = cur_text.strip()
                     if not clean:
                         continue
+                    is_final = any(p in piece for p in (".", "!", "?")) or (len(clean) >= 80 and piece.endswith(" ")) or len(clean) >= 100
                     row = {
                         "turnId": f"sim:{turn_id}",
                         "speakerName": tracker.current_label,
@@ -405,6 +434,14 @@ async def run_replay(args: argparse.Namespace) -> None:
                         cur_text = ""
                 if not args.dry_run:
                     await hub.broadcast({"version": 1, "captions": list(captions)})
+        else:
+            silent_chunks += 1
+            if cur_text and silent_chunks >= 7:  # ~1.1 s pause -> close turn cleanly
+                if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
+                    captions[-1]["isFinal"] = True
+                turn_id += 1
+                cur_text = ""
+                cur_speaker_id = ""
 
         if args.speed > 0 and not args.dry_run:
             target = (offset + chunk_samples) / 16_000.0 / args.speed
