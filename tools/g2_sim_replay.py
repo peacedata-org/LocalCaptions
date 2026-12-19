@@ -187,8 +187,12 @@ class LiveGuestTracker:
         self.prev2: np.ndarray | None = None
         self.current_label = "Собеседник"
         self.current_id = "g2:guest:0"
+        self.current_track: dict | None = None
         self.current_is_wearer = False
-        self.guest_numbers: dict[int, int] = {}
+        self.next_guest_num = 1
+        self.pending_track: dict | None = None
+        self.pending_streak = 0
+        self.after_pause = True
 
     def _adaptive_cut(self) -> float:
         meds = [float(np.median(tr["rms"])) for tr in self.tracks if len(tr["vecs"]) >= 2]
@@ -201,6 +205,84 @@ class LiveGuestTracker:
                     return float(np.clip(0.65 * hi + 0.35 * lo + 0.5, -20.0, -15.5))
         return -17.0
 
+    def _merge_tracks(self) -> None:
+        i = 0
+        while i < len(self.tracks):
+            j = i + 1
+            while j < len(self.tracks):
+                a, b = self.tracks[i], self.tracks[j]
+                if a["wearer"] == b["wearer"] and float(a["cent"] @ b["cent"]) >= 0.56:
+                    # Keep the older / already-numbered track.
+                    if a["guest_num"] is None and b["guest_num"] is not None:
+                        a, b = b, a
+                        self.tracks[i], self.tracks[j] = a, b
+                    for v in b["vecs"]:
+                        a["vecs"].append(v)
+                    for r in b["rms"]:
+                        a["rms"].append(r)
+                    a["hits"] += b["hits"]
+                    a["cent"] = norm(np.mean(a["vecs"], axis=0))
+                    if self.current_track is b:
+                        self.current_track = a
+                    if self.pending_track is b:
+                        self.pending_track = a
+                    self.tracks.pop(j)
+                else:
+                    j += 1
+            i += 1
+
+    def _assign_guest(self, vec: np.ndarray, rms1_db: float, cut: float) -> None:
+        promoted = [tr for tr in self.tracks if not tr["wearer"] and tr["guest_num"] is not None]
+        if not promoted:
+            self.current_is_wearer = rms1_db >= cut
+            return
+
+        # Check if vec matches a wearer track strongly.
+        best_w = max((float(vec @ tr["cent"]) for tr in self.tracks if tr["wearer"]), default=-1.0)
+        best_tr, best_s = None, -1.0
+        for tr in promoted:
+            s = float(vec @ tr["cent"])
+            if s > best_s:
+                best_tr, best_s = tr, s
+
+        if best_w > best_s + 0.06 and rms1_db >= cut - 3.0:
+            self.current_is_wearer = True
+            return
+        self.current_is_wearer = rms1_db >= cut + 2.0
+        if self.current_is_wearer or best_tr is None or best_s < 0.36:
+            return
+
+        # Temporal hysteresis + switch margin to prevent mid-sentence flickering.
+        if self.current_track is None or not any(tr is self.current_track for tr in promoted):
+            self.current_track = best_tr
+            self.pending_track = None
+            self.pending_streak = 0
+        elif best_tr is self.current_track:
+            self.pending_track = None
+            self.pending_streak = 0
+        else:
+            cur_s = float(vec @ self.current_track["cent"])
+            margin = 0.04 if self.after_pause else 0.08
+            if best_s >= cur_s + margin:
+                if self.pending_track is best_tr:
+                    self.pending_streak += 1
+                else:
+                    self.pending_track = best_tr
+                    self.pending_streak = 1
+                needed = 1 if self.after_pause else 2
+                if self.pending_streak >= needed:
+                    self.current_track = best_tr
+                    self.pending_track = None
+                    self.pending_streak = 0
+            else:
+                self.pending_track = None
+                self.pending_streak = 0
+
+        num = self.current_track["guest_num"]
+        self.current_id = f"g2:guest:{num}"
+        self.current_label = f"Собеседник {num}"
+        self.after_pause = False
+
     def accept(self, pcm: np.ndarray) -> None:
         n = len(pcm)
         if n >= 32_000:
@@ -211,9 +293,12 @@ class LiveGuestTracker:
             self.buf[-n:] = pcm
             self.filled = min(32_000, self.filled + n)
         self.since_hop += n
+
         # Instant 160 ms wearer exit/entry check so guest replies are never clipped by the 1.0 s RMS tail.
         chunk_rms = float(np.sqrt(np.mean(pcm * pcm)))
         chunk_db = 20.0 * np.log10(chunk_rms + 1e-8)
+        if chunk_rms < 0.003:
+            self.after_pause = True
         cut_now = self._adaptive_cut()
         if self.current_is_wearer and chunk_db < cut_now - 2.0:
             self.current_is_wearer = False
@@ -228,7 +313,8 @@ class LiveGuestTracker:
         w1 = self.buf[-16_000:]
         rms1 = float(np.sqrt(np.mean(w1 * w1)))
         rms1_db = 20.0 * np.log10(rms1 + 1e-8)
-        if rms1 < 0.003:
+        if rms1_db < -38.0:
+            self.after_pause = True
             return
 
         cut = self._adaptive_cut()
@@ -237,69 +323,81 @@ class LiveGuestTracker:
             self.current_is_wearer = True
             return
 
-        # Update 2.0 s tracks every 1.0 s (every 2nd hop); reuse result on that tick to avoid double inference.
-        used_2s = False
-        if self.filled >= 32_000 and (self.hop_count % 2 == 0 or len(self.tracks) < 2):
-            w2 = self.buf
-            rms2_db = 20.0 * np.log10(float(np.sqrt(np.mean(w2 * w2))) + 1e-8)
-            v2 = self.embedder.embed(w2)
-            is_pure = self.prev2 is None or float(v2 @ self.prev2) >= 0.40
+        # Update tracks every 1.0 s using a clean 2.0 s (or 1.5 s fallback for short turns) window.
+        used_long = False
+        if self.filled >= 24_000 and (self.hop_count % 2 == 0 or len(self.tracks) < 2):
+            w_long = self.buf if self.filled >= 32_000 else self.buf[-24_000:]
+            # If the older 0.5 s tail is silent or wearer-loud, trim to the clean 1.5 s window.
+            if len(w_long) == 32_000:
+                head_db = 20.0 * np.log10(float(np.sqrt(np.mean(w_long[:8_000] ** 2))) + 1e-8)
+                if head_db < -45.0 or (rms1_db < cut and head_db >= cut + 1.0):
+                    w_long = self.buf[-24_000:]
+            rms_long_db = 20.0 * np.log10(float(np.sqrt(np.mean(w_long * w_long))) + 1e-8)
+            if rms_long_db < -38.0:
+                return
+            v2 = self.embedder.embed(w_long)
+            is_pure = self.prev2 is None or float(v2 @ self.prev2) >= 0.38
             self.prev2 = v2
+
             best_i, best_s = -1, -1.0
             for i, tr in enumerate(self.tracks):
                 s = float(v2 @ tr["cent"])
                 if s > best_s:
                     best_i, best_s = i, s
-            if best_i >= 0 and best_s >= 0.45:
+
+            if best_i >= 0 and best_s >= 0.48:
                 tr = self.tracks[best_i]
-                if is_pure:
-                    tr["vecs"].append(v2)
-                    tr["rms"].append(rms2_db)
-                    tr["cent"] = norm(np.mean(tr["vecs"], axis=0))
-            elif is_pure and len(self.tracks) < 12:
-                self.tracks.append({
-                    "vecs": deque([v2], maxlen=40),
-                    "rms": deque([rms2_db], maxlen=40),
-                    "cent": v2.copy(),
-                    "wearer": False,
-                })
+                tr["vecs"].append(v2)
+                tr["rms"].append(rms_long_db)
+                tr["hits"] += 1
+                tr["cent"] = norm(np.mean(tr["vecs"], axis=0))
+            elif best_s < 0.34 and (is_pure or len(self.tracks) < 2):
+                # Evict stale 1-hit candidate if full.
+                if len(self.tracks) >= 10:
+                    stale = next((k for k, t in enumerate(self.tracks) if t["guest_num"] is None and t["hits"] == 1), None)
+                    if stale is not None:
+                        self.tracks.pop(stale)
+                if len(self.tracks) < 10:
+                    self.tracks.append({
+                        "vecs": deque([v2], maxlen=40),
+                        "rms": deque([rms_long_db], maxlen=40),
+                        "cent": v2.copy(),
+                        "wearer": False,
+                        "hits": 1,
+                        "guest_num": None,
+                    })
+            # 0.34 <= best_s < 0.48: dead-zone — neither corrupts centroids nor spawns phantom speakers.
 
             cut = self._adaptive_cut()
             for tr in self.tracks:
                 tr["wearer"] = float(np.median(tr["rms"])) >= cut
+                if tr["wearer"]:
+                    tr["guest_num"] = None
+            used_nums = {tr["guest_num"] for tr in self.tracks if tr["guest_num"] is not None}
+            for tr in self.tracks:
+                if not tr["wearer"] and tr["guest_num"] is None and tr["hits"] >= 3:
+                    # Wait until adaptive cut has seen at least 2 tracks before numbering borderline loud speech.
+                    if float(np.median(tr["rms"])) >= -21.0 and len(self.tracks) < 2:
+                        continue
+                    num = 1
+                    while num in used_nums:
+                        num += 1
+                    tr["guest_num"] = num
+                    used_nums.add(num)
 
-            if is_pure and best_i >= 0 and best_s >= 0.45:
-                tr = self.tracks[best_i]
-                self.current_is_wearer = tr["wearer"] or (rms1_db >= cut + 2.0)
-                if not self.current_is_wearer:
-                    if best_i not in self.guest_numbers:
-                        self.guest_numbers[best_i] = len(self.guest_numbers) + 1
-                    num = self.guest_numbers[best_i]
-                    self.current_id = f"g2:guest:{num}"
-                    self.current_label = f"Собеседник {num}"
-                used_2s = True
+            self._merge_tracks()
+            self._assign_guest(v2, rms1_db, cut)
+            used_long = True
 
-        if used_2s:
+        if used_long:
             return
 
         v1 = self.embedder.embed(w1)
-        best_i, best_s = -1, -1.0
-        for i, tr in enumerate(self.tracks):
-            s = float(v1 @ tr["cent"])
-            if s > best_s:
-                best_i, best_s = i, s
+        self._assign_guest(v1, rms1_db, cut)
 
-        if best_i >= 0 and best_s >= 0.35:
-            tr = self.tracks[best_i]
-            self.current_is_wearer = tr["wearer"] or (rms1_db >= cut + 2.0)
-            if not self.current_is_wearer:
-                if best_i not in self.guest_numbers:
-                    self.guest_numbers[best_i] = len(self.guest_numbers) + 1
-                num = self.guest_numbers[best_i]
-                self.current_id = f"g2:guest:{num}"
-                self.current_label = f"Собеседник {num}"
-        else:
-            self.current_is_wearer = rms1_db >= cut
+    @property
+    def guest_numbers(self) -> list[int]:
+        return [tr["guest_num"] for tr in self.tracks if tr["guest_num"] is not None]
 
 
 def ws_encode_text(payload: str) -> bytes:
