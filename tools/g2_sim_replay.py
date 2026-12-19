@@ -189,6 +189,7 @@ class LiveGuestTracker:
         self.current_id = "g2:guest:0"
         self.current_track: dict | None = None
         self.current_is_wearer = False
+        self.borderline_wearer = False
         self.loud_streak = 0
         self.next_guest_num = 1
         self.pending_track: dict | None = None
@@ -301,6 +302,7 @@ class LiveGuestTracker:
         if chunk_rms < 0.003:
             self.after_pause = True
         cut_now = self._adaptive_cut()
+        self.borderline_wearer = (chunk_db >= cut_now - 4.0) or (self.loud_streak > 0)
         if chunk_db >= cut_now + 2.5 and any(tr["wearer"] for tr in self.tracks):
             self.loud_streak += 1
             if self.loud_streak >= 2:  # >= 320 ms sustained loud energy (ignores brief breaths/chuckles)
@@ -549,12 +551,15 @@ async def run_replay(args: argparse.Namespace) -> None:
     cur_speaker_id = ""
     turn_id = 0
     turn_start_sample = 0
+    turn_held = False
+    hold_samples = int(args.hold_ms * 16)
     silent_chunks = 0
     hidden_chunks = 0
     shown_updates = 0
     relabels = 0
     retracted = 0
     retrofits = 0
+    suppressed_flashes = 0
     wearer_streak = 0
     wearer_tail = 0
     last_short_turn: dict | None = None  # (row, end_sample) for continuation retrofit
@@ -596,16 +601,21 @@ async def run_replay(args: argparse.Namespace) -> None:
             if wearer_streak == 3 and cur_text and (offset - turn_start_sample) / 16_000.0 <= 1.2:
                 if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
                     captions.pop()
-                    retracted += 1
-                    if not args.dry_run:
-                        await hub.broadcast({"version": 1, "captions": list(captions)})
+                    if turn_held:
+                        suppressed_flashes += 1
+                    else:
+                        retracted += 1
+                        if not args.dry_run:
+                            await hub.broadcast({"version": 1, "captions": list(captions)})
                 turn_id += 1
                 cur_text = ""
                 cur_speaker_id = ""
+                turn_held = False
             elif wearer_streak >= 3 and cur_text:
                 turn_id += 1
                 cur_text = ""
                 cur_speaker_id = ""
+                turn_held = False
             if args.speed > 0 and not args.dry_run:
                 target = (offset + chunk_samples) / 16_000.0 / args.speed
                 delay = target - (time.monotonic() - t0)
@@ -620,12 +630,22 @@ async def run_replay(args: argparse.Namespace) -> None:
                 captions[-1]["speakerName"] = tracker.current_label
                 captions[-1]["speaker"] = {"id": tracker.current_id, "kind": "voice"}
                 cur_speaker_id = tracker.current_id
-                relabels += 1
-                if not pieces and not args.dry_run:
-                    await hub.broadcast({"version": 1, "captions": list(captions)})
+                if turn_held:
+                    suppressed_flashes += 1
+                else:
+                    relabels += 1
+                    if not pieces and not args.dry_run:
+                        await hub.broadcast({"version": 1, "captions": list(captions)})
             elif pieces:
                 turn_id += 1
                 cur_text = ""
+                turn_held = False
+
+        # Release a held uncertain turn once the hold window elapses.
+        if turn_held and cur_text and (offset - turn_start_sample) >= hold_samples:
+            turn_held = False
+            if not pieces and not args.dry_run:
+                await hub.broadcast({"version": 1, "captions": list(captions)})
 
         if pieces:
             silent_chunks = 0
@@ -642,8 +662,11 @@ async def run_replay(args: argparse.Namespace) -> None:
                         captions[-1]["isFinal"] = True
                     turn_id += 1
                     cur_text = ""
+                    turn_held = False
                 if not cur_text.strip():
                     turn_start_sample = offset
+                    # Hold only uncertain turn starts (after pause or borderline wearer energy).
+                    turn_held = hold_samples > 0 and (tracker.after_pause or tracker.borderline_wearer)
                 cur_text += piece
                 clean = cur_text.strip()
                 if not clean:
@@ -683,6 +706,7 @@ async def run_replay(args: argparse.Namespace) -> None:
                             last_short_turn = {"row": row, "end_sample": offset}
                     turn_id += 1
                     cur_text = ""
+                    turn_held = False
             # If a preceding ambiguous short backchannel happened <= 1.5 s before this confirmed turn, snap it too.
             if last_short_turn is not None and (offset - last_short_turn["end_sample"]) <= 24_000:
                 prev_row = last_short_turn["row"]
@@ -691,7 +715,7 @@ async def run_replay(args: argparse.Namespace) -> None:
                     prev_row["speaker"] = {"id": tracker.current_id, "kind": "voice"}
                     retrofits += 1
                 last_short_turn = None
-            if not args.dry_run:
+            if not args.dry_run and not turn_held:
                 await hub.broadcast({"version": 1, "captions": list(captions)})
         else:
             silent_chunks += 1
@@ -702,15 +726,19 @@ async def run_replay(args: argparse.Namespace) -> None:
                 if captions and captions[-1]["turnId"] == f"sim:{turn_id}":
                     row = captions[-1]
                     row["isFinal"] = True
+                    changed = turn_held
                     if is_short_pause:
                         b_start = max(0, turn_start_sample - 1_600)
                         b_end = min(len(pcm), offset)
                         sid, slbl, is_w = tracker.probe_burst(pcm[b_start:b_end])
-                        changed = False
                         if tracker.hide_wearer and is_w:
                             captions.pop()
-                            retracted += 1
-                            changed = True
+                            if turn_held:
+                                suppressed_flashes += 1
+                                changed = False
+                            else:
+                                retracted += 1
+                                changed = True
                         elif sid and slbl and row["speaker"]["id"] != sid:
                             row["speakerName"] = slbl
                             row["speaker"] = {"id": sid, "kind": "voice"}
@@ -718,11 +746,12 @@ async def run_replay(args: argparse.Namespace) -> None:
                             changed = True
                         elif sid is None:
                             last_short_turn = {"row": row, "end_sample": offset}
-                        if changed and not args.dry_run:
-                            await hub.broadcast({"version": 1, "captions": list(captions)})
+                    if changed and not args.dry_run:
+                        await hub.broadcast({"version": 1, "captions": list(captions)})
                 turn_id += 1
                 cur_text = ""
                 cur_speaker_id = ""
+                turn_held = False
 
         if args.speed > 0 and not args.dry_run:
             target = (offset + chunk_samples) / 16_000.0 / args.speed
@@ -741,7 +770,8 @@ async def run_replay(args: argparse.Namespace) -> None:
     print(
         f"Replay finished: {dur_s:.1f}s audio in {elapsed:.1f}s (RTF={elapsed/max(dur_s,0.1):.2f}) | "
         f"caption_updates={shown_updates}, turns={turn_id}, relabels={relabels}, retrofits={retrofits}, "
-        f"retracted={retracted}, wearer_chunks_hidden={hidden_chunks}, guests_detected={len(tracker.guest_numbers)}"
+        f"retracted={retracted}, suppressed_flashes={suppressed_flashes}, "
+        f"wearer_chunks_hidden={hidden_chunks}, guests_detected={len(tracker.guest_numbers)}"
     )
     if server is not None:
         await hub.close_all()
@@ -758,6 +788,7 @@ def main() -> None:
     p.add_argument("--port", type=int, default=17834, help="Loopback WebSocket port (default 17834)")
     p.add_argument("--wait", type=float, default=0.0, help="Seconds to wait before starting stream")
     p.add_argument("--threads", type=int, default=2, help="ONNX Runtime CPU threads")
+    p.add_argument("--hold-ms", type=int, default=550, help="Hold uncertain new turns before displaying (ms, 0=off)")
     p.add_argument("--show-wearer", action="store_true", help="Do not hide wearer captions")
     p.add_argument("--play-audio", action="store_true", help="Play audio through PipeWire/PulseAudio in sync with model input")
     p.add_argument("--dry-run", action="store_true", help="Run pipeline without opening WebSocket")
