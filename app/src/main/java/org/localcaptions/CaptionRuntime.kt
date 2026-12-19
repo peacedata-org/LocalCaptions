@@ -433,7 +433,7 @@ internal class CaptionRuntime(private val app: Application) {
         onTestVoice = { id -> requestMicrophone { testVoice(id) } },
         onG2VoiceModel = ::selectG2VoiceModel,
         onWearerContact = { id -> preference { it.selectWearer(id) } },
-        onCalibrateWearer = { testVoice(CALIBRATE_WEARER_TARGET) },
+        onCalibrateWearer = { startEnrollment(null) },
         onClearWearerCalibration = { scope.launch { operations.withLock {
             val id = state.value.preferences.wearerProfileId
             runCatching {
@@ -739,8 +739,15 @@ internal class CaptionRuntime(private val app: Application) {
         if (g2 != null) g2.input.sample(null) else withContext(Dispatchers.IO) { capture.stop() }
     }
 
-    private fun startEnrollment(id: String) { scope.launch { operations.withLock {
+    /** A null contact requests a short calibration for the selected glasses wearer. */
+    private fun startEnrollment(id: String?) { scope.launch { operations.withLock {
         if (!sampleReady()) return@withLock
+        val owner = if (id == null) {
+            if (session == null) { showError("Подключите очки и откройте плагин в Even"); return@withLock }
+            val selected = state.value.preferences.wearerContactId
+            if (selected == null) contacts.firstOrNull { it.isSelf } ?: Contact.self("Я")
+            else contacts.firstOrNull { it.id == selected } ?: run { showError("Выберите владельца очков"); return@withLock }
+        } else null
         if (state.value.busy) { showError("Дождитесь окончания подготовки"); return@withLock }
         if (state.value.enrollment?.recording == true) { showError("Сначала остановите текущую запись"); return@withLock }
         update { it.copy(busy = true, error = null) }
@@ -759,8 +766,18 @@ internal class CaptionRuntime(private val app: Application) {
                         if (enrollment === recorder && !progress.recording && probeTarget == null) {
                             stopSampleLocked()
                             if (progress.canSave) try { recorder.save { vectors ->
-                                repository.saveProfiles(vectors, consent = true)
-                                refreshContacts()
+                                if (owner == null) {
+                                    repository.saveProfiles(vectors, consent = true)
+                                    refreshContacts()
+                                } else {
+                                    val profile = vectors.single()
+                                    val db = checkNotNull(recorder.calibrationRmsDb)
+                                    if (contacts.none { it.id == owner.id }) check(repository.upsert(owner) == owner.id)
+                                    repository.saveCalibration(profile, consent = true)
+                                    refreshContacts()
+                                    check(profiles.any { it.id == profile.id })
+                                    settings.update { it.copy(wearerContactId = owner.id, wearerRmsDb = db, wearerProfileId = profile.id) }
+                                }
                             } }
                             catch (failure: Exception) {
                                 logFailure("VM.saveEnrollment", failure)
@@ -774,7 +791,7 @@ internal class CaptionRuntime(private val app: Application) {
             recorder.onError = ::showError
             val external = glassesActive
             if (external) startSampleLocked(recorder::accept)
-            recorder.start(id)
+            recorder.start(id ?: checkNotNull(owner).id, calibrating = owner != null)
             if (!external) startSampleLocked(recorder::accept)
         } catch (failure: Exception) { logFailure("VM.startEnrollment", failure);
             stopSampleLocked()
@@ -815,19 +832,14 @@ internal class CaptionRuntime(private val app: Application) {
         if ((!glassesActive && (state.value.listening || state.value.paused)) || state.value.busy || state.value.enrollment?.recording == true) {
             showError("Сначала остановите запись или разговор"); return@withLock
         }
-        val calibrating = id == CALIBRATE_WEARER_TARGET
-        if (calibrating && session == null) {
-            showError("Для калибровки подключите очки и откройте плагин в Even"); return@withLock
-        }
         val model = state.value.preferences.voiceModel(glassesActive)
-        if (!calibrating && profiles.none { it.contactId == id && it.modelId == model.id && it.modelVersion == model.version }) {
+        if (profiles.none { it.contactId == id && it.modelId == model.id && it.modelVersion == model.version }) {
             showError("Нет образца для ${model.label}. Нажмите «Записать голос»."); return@withLock
         }
         enrollment?.close(); enrollment = null
         probeTarget = id; probeRing.clear()
-        update { it.copy(error = null, enrollment = UiEnrollment(id, recording = true, isProbe = true, calibrating = calibrating,
-            qualityMessage = if (calibrating) "Сохраним образец голоса и громкость, но не аудио."
-                else "Произнесите новую естественную фразу в течение шести секунд. Запись используется только для проверки и не сохраняется.")) }
+        update { it.copy(error = null, enrollment = UiEnrollment(id, recording = true, isProbe = true,
+            qualityMessage = "Произнесите новую естественную фразу в течение шести секунд. Запись используется только для проверки и не сохраняется.")) }
         try {
             startSampleLocked { chunk ->
                 probeRing.append(chunk)
@@ -846,43 +858,6 @@ internal class CaptionRuntime(private val app: Application) {
         stopSampleLocked()
         val audio = probeRing.snapshot()
         probeRing.clear()
-        if (id == CALIBRATE_WEARER_TARGET) {
-            update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
-                qualityMessage = "Сохраняем калибровку голоса владельца…")) }
-            try {
-                check(audio != null && audio.pcm.size >= 80000 && session != null)
-                check(pipeline.singleEnrollmentSpeaker(audio) != false)
-                val selectedId = state.value.preferences.wearerContactId
-                val owner = if (selectedId != null) contacts.first { it.id == selectedId }
-                    else contacts.firstOrNull { it.isSelf } ?: Contact.self("Я")
-                val (profile, rmsDb) = withContext(Dispatchers.Default) {
-                    val quality = SileroSpeechGate(java.io.File(models.directory("silero"), "silero_vad.onnx")).use {
-                        EnrollmentQualityEvaluator().evaluate(audio, it.speechSpans(audio.pcm, audio.startMs))
-                    }
-                    check(quality.usableForProfile && quality.cleanSpeechMs >= 3000)
-                    val db = 20f * kotlin.math.log10(quality.rms)
-                    models.openSpeaker(state.value.preferences.g2VoiceModel).use { engine ->
-                        val vector = engine.extract(audio.pcm)
-                        try {
-                            VoiceProfile(id = "g2:${java.util.UUID.randomUUID()}", contactId = owner.id,
-                                modelId = engine.modelId, modelVersion = engine.modelVersion,
-                                embedding = vector, quality = quality.quality) to db
-                        } finally { vector.fill(0f) }
-                    }
-                }
-                if (contacts.none { it.id == owner.id }) check(repository.upsert(owner) == owner.id)
-                repository.saveCalibration(profile, consent = true)
-                refreshContacts()
-                check(profiles.any { it.id == profile.id })
-                settings.update { it.copy(wearerContactId = owner.id, wearerRmsDb = rmsDb, wearerProfileId = profile.id) }
-                update { it.copy(enrollment = it.enrollment?.copy(busy = false,
-                    qualityMessage = "Голос владельца «${owner.name}» откалиброван по микрофону очков (%.1f дБ).".format(rmsDb))) }
-            } catch (failure: Exception) { logFailure("VM.finishCalibration", failure)
-                update { it.copy(enrollment = it.enrollment?.copy(busy = false,
-                    qualityMessage = "Не удалось откалибровать голос. Повторите запись в спокойном месте.")) }
-            } finally { audio?.pcm?.fill(0f) }
-            return@withLock
-        }
         update { it.copy(enrollment = it.enrollment?.copy(recording = false, busy = true, signalLevel = 0f,
             qualityMessage = "Сравниваем новую фразу с защищёнными профилями…")) }
         try {
@@ -948,9 +923,5 @@ internal class CaptionRuntime(private val app: Application) {
             finally { try { pipeline.stop() }
                 finally { pipeline.close(); oldEnrollment?.close(); repository.close(); summaryRepository.close() } }
         }
-    }
-
-    private companion object {
-        const val CALIBRATE_WEARER_TARGET = "__wearer_calibration__"
     }
 }

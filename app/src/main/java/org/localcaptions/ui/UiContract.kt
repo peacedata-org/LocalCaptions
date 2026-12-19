@@ -1,6 +1,7 @@
 package org.localcaptions.ui
 
 import org.localcaptions.core.AppPreferences
+import org.localcaptions.core.enrollmentPhrases
 import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.Contact
 import org.localcaptions.core.Retention
@@ -50,6 +51,10 @@ internal fun AppActions.recordOwner(state: AppUiState) {
     val owner = state.contacts.firstOrNull { it.isSelf }
     if (owner == null) onSaveAndEnroll(org.localcaptions.core.Contact.self()) else onStartEnrollment(owner.id)
 }
+
+private val calibrationPrompt = enrollmentPhrases.take(2).joinToString(" ")
+internal val UiEnrollment.readingPrompt: String
+    get() = if (calibrating) calibrationPrompt else enrollmentPhrases[phraseIndex]
 
 data class UiEnrollment(
     val contactId: String,

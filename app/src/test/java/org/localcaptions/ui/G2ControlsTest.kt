@@ -38,13 +38,34 @@ class G2ControlsTest {
         b3.assertIsNotEnabled()
     }
 
+    @Test fun modelsAndDictationStayCollapsedUntilRequested() {
+        var dictation = false
+        compose.setContent {
+            SettingsScreen(AppUiState(g2Enabled = true,
+                npu = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.READY), models = listOf(
+                UiModel("campplus", "CAM++", "Профили голосов", "Описание модели", installed = true))),
+                AppActions(onDictation = { dictation = it })) {}
+        }
+        compose.onNodeWithText("Описание модели").assertDoesNotExist()
+        compose.onNodeWithText("Диктовка").assertDoesNotExist()
+        compose.onNodeWithText("Модели на телефоне").performScrollTo().performClick()
+        compose.onNodeWithText("Описание модели").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Диктовка").assertDoesNotExist()
+        compose.onNodeWithText("Модели на телефоне").performScrollTo().performClick()
+        compose.onNodeWithText("Описание модели").assertDoesNotExist()
+        compose.onNodeWithText("Нейропроцессор готов").assertDoesNotExist()
+        compose.onNodeWithText("Дополнительные настройки").performScrollTo().performClick()
+        compose.onNodeWithText("Нейропроцессор готов").assertExists()
+        compose.onNodeWithText("Диктовка").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(true, dictation) }
+    }
+
     @Test fun calibrationIsAvailableWhileListeningToGlasses() {
         var started = false
         compose.setContent {
             SettingsScreen(AppUiState(g2Enabled = true, listening = true),
                 AppActions(onCalibrateWearer = { started = true })) {}
         }
-        compose.onNodeWithText(CALIBRATION_PHRASE).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Калибровать голос").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(true, started) }
     }
@@ -53,10 +74,11 @@ class G2ControlsTest {
         val sample = androidx.compose.runtime.mutableStateOf(UiEnrollment("owner", recording = true,
             isProbe = true, calibrating = true, elapsedSeconds = 2))
         compose.setContent { EnrollmentDialog(sample.value, null, AppActions()) }
-        compose.onNodeWithText(CALIBRATION_PHRASE).assertIsDisplayed()
+        val prompt = org.localcaptions.core.enrollmentPhrases.take(2).joinToString(" ")
+        compose.onNodeWithText(prompt).assertIsDisplayed()
         compose.onNodeWithText("2 из 6 секунд", substring = true).assertExists()
         compose.runOnIdle { sample.value = sample.value.copy(recording = false, busy = true) }
-        compose.onNodeWithText(CALIBRATION_PHRASE).assertDoesNotExist()
+        compose.onNodeWithText(prompt).assertDoesNotExist()
     }
 
     @Test fun phoneAloneDoesNotOfferGlassesCalibration() {

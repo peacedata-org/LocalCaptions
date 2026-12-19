@@ -166,7 +166,17 @@ internal fun ContactEditor(
 
 
 
-internal const val CALIBRATION_PHRASE = "Сегодня хорошая погода. После обеда я пойду гулять в парк и встречусь с друзьями."
+@Composable
+private fun ReadingPrompt(enrollment: UiEnrollment) {
+    val done = MaterialTheme.colorScheme.onSurfaceVariant
+    Text(buildAnnotatedString {
+        enrollment.readingPrompt.split(' ').forEachIndexed { index, word ->
+            if (index > 0) append(' ')
+            if (index in enrollment.matched) withStyle(SpanStyle(color = done, textDecoration = TextDecoration.Underline)) { append(word) }
+            else append(word)
+        }
+    }, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+}
 
 @Composable
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions) {
@@ -179,7 +189,7 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                     Text("Калибровка с очков", style = MaterialTheme.typography.headlineMedium)
                     if (enrollment.recording) {
                         Text("Читайте вслух обычным голосом:", style = MaterialTheme.typography.titleLarge)
-                        Text(CALIBRATION_PHRASE, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        ReadingPrompt(enrollment)
                         Text("${enrollment.elapsedSeconds} из 6 секунд · говорит только владелец")
                     }
                 } else if (enrollment.isProbe) {
@@ -196,14 +206,7 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                                 style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
                     }
-                    val done = MaterialTheme.colorScheme.onSurfaceVariant
-                    Text(buildAnnotatedString {
-                        enrollmentPhrases[enrollment.phraseIndex].split(' ').forEachIndexed { index, word ->
-                            if (index > 0) append(' ')
-                            if (index in enrollment.matched) withStyle(SpanStyle(color = done, textDecoration = TextDecoration.Underline)) { append(word) }
-                            else append(word)
-                        }
-                    }, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    ReadingPrompt(enrollment)
                     Text("Чистой речи: ${enrollment.usableSeconds} с · минимум 20 с")
                 }
                 if (enrollment.recording && !enrollment.retry && !enrollment.busy) {

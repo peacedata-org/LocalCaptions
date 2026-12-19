@@ -17,6 +17,18 @@ import org.localcaptions.core.VoiceModel
 import kotlin.math.roundToInt
 
 @Composable
+private fun SettingsDetails(title: String, content: @Composable () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().semantics {
+        stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто"
+    }) {
+        Text(title, Modifier.weight(1f))
+        Text(if (expanded) "−" else "+", style = MaterialTheme.typography.titleLarge)
+    }
+    if (expanded) content()
+}
+
+@Composable
 private fun RetentionChoice(title: String, value: org.localcaptions.core.Retention, choose: (org.localcaptions.core.Retention) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -46,29 +58,6 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         state.glasses?.let { GlassesHint(it) }
         Text("Очки заменят микрофон телефона. Пока они включены, другие приложения на телефоне могут получить субтитры и имена без пароля.",
             style = MaterialTheme.typography.bodyMedium)
-        if (state.g2Enabled) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!state.dictation, { actions.onDictation(false) }, { Text("Разговор") })
-                FilterChip(state.dictation, { actions.onDictation(true) }, { Text("Диктовка") },
-                    enabled = !state.listening || state.activeMode != SpeakerMode.TEXT_ONLY)
-            }
-            if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Распознавание голосов в очках", style = MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VoiceModel.entries.forEach { model ->
-                    FilterChip(selected = model == state.preferences.g2VoiceModel,
-                        onClick = { actions.onG2VoiceModel(model) }, label = { Text(model.label) },
-                        enabled = state.canChooseG2VoiceModel && state.models.any { it.id == model.id && it.installed })
-                }
-            }
-            Text(when {
-                state.listening || state.paused -> "Чтобы сменить модель, завершите разговор."
-                state.enrollment != null -> "Сначала завершите запись или проверку голоса."
-                else -> "У каждой модели свои образцы и калибровка. Микрофон телефона всегда использует CAM++."
-            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
         val defaultOwnerId = state.contacts.firstOrNull { it.isSelf }?.id
         val selectedWearerId = state.preferences.wearerContactId ?: defaultOwnerId
         val selectedWearer = state.contacts.firstOrNull { it.id == selectedWearerId }
@@ -93,8 +82,7 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text("После нажатия сразу начнётся запись на 6 секунд. Прочитайте вслух:")
-            Text(CALIBRATION_PHRASE, style = MaterialTheme.typography.titleMedium)
+            Text("Прочитайте вслух текст на экране. Запись займёт 6 секунд.")
             val canCalibrate = !state.busy && state.enrollment == null
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = actions.onCalibrateWearer, enabled = canCalibrate) {
@@ -105,20 +93,6 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
                         Text("Сбросить")
                     }
                 }
-            }
-        }
-        HorizontalDivider()
-        when (state.npu.status) {
-            NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
-            NpuStatus.READY -> Text("Нейропроцессор готов")
-            NpuStatus.PREPARING -> {
-                Text("Подготовка нейропроцессора: ${state.npu.elapsedSeconds} с")
-                OutlinedButton(onClick = actions.onCancelNpu) { Text("Отменить подготовку") }
-            }
-            else -> {
-                if (state.npu.status == NpuStatus.ERROR) Text("Не удалось подготовить нейропроцессор")
-                if (state.listening || state.paused) Text("Чтобы начать подготовку, завершите разговор.")
-                Button(onClick = actions.onPrepareNpu, enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null) { Text("Подготовить нейропроцессор") }
             }
         }
         HorizontalDivider()
@@ -144,8 +118,36 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         if (!state.g2Enabled && selected != SpeakerMode.OWNER) ToggleRow("Все собеседники на мощных телефонах", state.preferences.autoFull, actions.onAutoFull,
             "При новом разговоре включать этот режим, если он уже работал в реальном времени без переключения на экономный режим")
         HorizontalDivider()
-        Text("Модели на телефоне", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Загрузите один раз с вашего согласия. После установки распознавание работает без интернета.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("История разговоров", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        ToggleRow("Сохранять разговоры", state.preferences.saveSummaries, actions.onSaveSummaries,
+            "Текст и временные образцы голосов остаются на телефоне. Звук не записывается в историю.")
+        RetentionChoice("Хранить текст", state.preferences.textRetention, actions.onTextRetention)
+        RetentionChoice("Хранить временные голоса", state.preferences.voiceRetention, actions.onVoiceRetention)
+        Text("При заполнении 500 МБ сначала удаляются самые старые разговоры.")
+        OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("Открыть историю") }
+        HorizontalDivider()
+        Text("Приватность", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Без аккаунта и облачного распознавания. Текст и голоса зашифрованы. Сохранённый голос знакомого можно удалить вместе с контактом.")
+        Text("Диагностика", style = MaterialTheme.typography.titleMedium)
+        Text(state.diagnosticSummary, style = MaterialTheme.typography.bodyMedium)
+        Text("Только технические показатели: без текста разговора, аудио и голосовых векторов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider()
+        Text("Выбор моделей", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Распознавание голосов в очках", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceModel.entries.forEach { model ->
+                    FilterChip(selected = model == state.preferences.g2VoiceModel,
+                        onClick = { actions.onG2VoiceModel(model) }, label = { Text(model.label) },
+                        enabled = state.canChooseG2VoiceModel && state.models.any { it.id == model.id && it.installed })
+                }
+            }
+            Text(when {
+                state.listening || state.paused -> "Чтобы сменить модель, завершите разговор."
+                state.enrollment != null -> "Сначала завершите запись или проверку голоса."
+                else -> "У каждой модели свои образцы и калибровка. Микрофон телефона всегда использует CAM++."
+            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         val asrModels = state.models.filter { it.selectableAsr }
         if (asrModels.isNotEmpty()) {
             Text("Распознавание текста", style = MaterialTheme.typography.titleMedium)
@@ -164,45 +166,57 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
                 }
             }
         }
-        if (state.models.isEmpty()) Text("Каталог моделей недоступен. Перезапустите приложение или проверьте установку.")
-        state.models.forEach { model ->
-            Card {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(model.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(model.purpose, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text(model.detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(when {
-                        model.downloading -> "Загрузка и проверка целостности…"
-                        model.installed -> "Установлена · доступна офлайн"
-                        model.downloadable -> "Не установлена"
-                        else -> "Недоступна в этой сборке"
-                    }, style = MaterialTheme.typography.labelLarge)
-                    if (model.downloading) {
-                        model.progress?.let { progress ->
-                            LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                            Text("${(progress.coerceIn(0f, 1f) * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
-                        } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        OutlinedButton(onClick = { actions.onCancelInstall(model.id) }, modifier = Modifier.fillMaxWidth()) { Text("Отменить загрузку") }
-                    } else if (!model.installed && model.downloadable) {
-                        Button(onClick = { installConsent = model }, modifier = Modifier.fillMaxWidth()) { Text("Загрузить модель") }
+        SettingsDetails("Модели на телефоне") {
+            Text("Модели входят в приложение и работают без интернета.")
+            if (state.models.isEmpty()) Text("Каталог моделей недоступен. Перезапустите приложение или проверьте установку.")
+            state.models.forEach { model ->
+                Card {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(model.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(model.purpose, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(model.detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(when {
+                            model.downloading -> "Загрузка и проверка целостности…"
+                            model.installed -> "Установлена · доступна офлайн"
+                            model.downloadable -> "Не установлена"
+                            else -> "Недоступна в этой сборке"
+                        }, style = MaterialTheme.typography.labelLarge)
+                        if (model.downloading) {
+                            model.progress?.let { progress ->
+                                LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                                Text("${(progress.coerceIn(0f, 1f) * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+                            } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(onClick = { actions.onCancelInstall(model.id) }, modifier = Modifier.fillMaxWidth()) { Text("Отменить загрузку") }
+                        } else if (!model.installed && model.downloadable) {
+                            Button(onClick = { installConsent = model }, modifier = Modifier.fillMaxWidth()) { Text("Загрузить модель") }
+                        }
                     }
                 }
             }
         }
-        HorizontalDivider()
-        Text("История разговоров", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        ToggleRow("Сохранять разговоры", state.preferences.saveSummaries, actions.onSaveSummaries,
-            "Текст и временные образцы голосов остаются на телефоне. Звук не записывается в историю.")
-        RetentionChoice("Хранить текст", state.preferences.textRetention, actions.onTextRetention)
-        RetentionChoice("Хранить временные голоса", state.preferences.voiceRetention, actions.onVoiceRetention)
-        Text("При заполнении 500 МБ сначала удаляются самые старые разговоры.")
-        OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("Открыть историю") }
-        HorizontalDivider()
-        Text("Приватность", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Без аккаунта и облачного распознавания. Текст и голоса зашифрованы. Сохранённый голос знакомого можно удалить вместе с контактом.")
-        Text("Диагностика", style = MaterialTheme.typography.titleMedium)
-        Text(state.diagnosticSummary, style = MaterialTheme.typography.bodyMedium)
-        Text("Только технические показатели: без текста разговора, аудио и голосовых векторов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SettingsDetails("Дополнительные настройки") {
+            when (state.npu.status) {
+                NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
+                NpuStatus.READY -> Text("Нейропроцессор готов")
+                NpuStatus.PREPARING -> {
+                    Text("Подготовка нейропроцессора: ${state.npu.elapsedSeconds} с")
+                    OutlinedButton(onClick = actions.onCancelNpu) { Text("Отменить подготовку") }
+                }
+                else -> {
+                    if (state.npu.status == NpuStatus.ERROR) Text("Не удалось подготовить нейропроцессор")
+                    if (state.listening || state.paused) Text("Чтобы начать подготовку, завершите разговор.")
+                    Button(onClick = actions.onPrepareNpu, enabled = !state.listening && !state.paused && !state.busy && state.enrollment == null) { Text("Подготовить нейропроцессор") }
+                }
+            }
+            if (state.g2Enabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!state.dictation, { actions.onDictation(false) }, { Text("Разговор") })
+                    FilterChip(state.dictation, { actions.onDictation(true) }, { Text("Диктовка") },
+                        enabled = !state.listening || state.activeMode != SpeakerMode.TEXT_ONLY)
+                }
+                if (state.dictation) Text("Только ваша речь. Сначала запишите образец «Мой голос».")
+            }
+        }
         Spacer(Modifier.height(12.dp))
     }
     installConsent?.let { model ->
