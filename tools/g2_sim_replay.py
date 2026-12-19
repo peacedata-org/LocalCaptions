@@ -23,7 +23,9 @@ import base64
 import hashlib
 import json
 import pathlib
+import shutil
 import struct
+import subprocess
 import time
 import wave
 from collections import deque
@@ -394,11 +396,12 @@ async def run_replay(args: argparse.Namespace) -> None:
     wav_path = pathlib.Path(args.wav)
     with wave.open(str(wav_path)) as w:
         assert w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000
-        pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768.0
+        raw_i16 = np.frombuffer(w.readframes(w.getnframes()), np.int16)
 
     start_idx = int(args.start * 16_000)
-    end_idx = len(pcm) if args.duration <= 0 else min(len(pcm), start_idx + int(args.duration * 16_000))
-    pcm = pcm[start_idx:end_idx]
+    end_idx = len(raw_i16) if args.duration <= 0 else min(len(raw_i16), start_idx + int(args.duration * 16_000))
+    raw_i16 = raw_i16[start_idx:end_idx]
+    pcm = raw_i16.astype(np.float32) / 32768.0
 
     asr = GigaAmStreaming(ROOT / "app/src/main/assets/models/gigaam-v4", threads=args.threads)
     emb = ReDimNet2(ROOT / "eval-data/models/redimnet2-b3-vox2-lm.onnx", threads=args.threads)
@@ -421,9 +424,26 @@ async def run_replay(args: argparse.Namespace) -> None:
     shown_updates = 0
     chunk_samples = 2560  # 160 ms
 
+    player: subprocess.Popen[bytes] | None = None
+    if args.play_audio and not args.dry_run:
+        if shutil.which("pw-play"):
+            cmd = ["pw-play", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"]
+        elif shutil.which("paplay"):
+            cmd = ["paplay", "--raw", "--rate=16000", "--channels=1", "--format=s16le"]
+        else:
+            cmd = ["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"]
+        player = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
     t0 = time.monotonic()
     wearer_streak = 0
-    for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
+    try:
+      for offset in range(0, len(pcm) - chunk_samples + 1, chunk_samples):
+        if player is not None and player.stdin is not None:
+            try:
+                player.stdin.write(raw_i16[offset : offset + chunk_samples].tobytes())
+                player.stdin.flush()
+            except BrokenPipeError:
+                player = None
         chunk = pcm[offset : offset + chunk_samples]
         tracker.accept(chunk)
 
@@ -505,6 +525,17 @@ async def run_replay(args: argparse.Namespace) -> None:
             delay = target - (time.monotonic() - t0)
             if delay > 0:
                 await asyncio.sleep(delay)
+    finally:
+        if player is not None:
+            if player.stdin is not None:
+                try:
+                    player.stdin.close()
+                except Exception:
+                    pass
+            try:
+                player.terminate()
+            except Exception:
+                pass
 
     elapsed = time.monotonic() - t0
     dur_s = len(pcm) / 16_000.0
@@ -529,6 +560,7 @@ def main() -> None:
     p.add_argument("--wait", type=float, default=0.0, help="Seconds to wait before starting stream")
     p.add_argument("--threads", type=int, default=2, help="ONNX Runtime CPU threads")
     p.add_argument("--show-wearer", action="store_true", help="Do not hide wearer captions")
+    p.add_argument("--play-audio", action="store_true", help="Play audio through PipeWire/PulseAudio in sync with model input")
     p.add_argument("--dry-run", action="store_true", help="Run pipeline without opening WebSocket")
     asyncio.run(run_replay(p.parse_args()))
 
