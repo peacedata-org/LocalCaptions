@@ -31,8 +31,11 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         var hits: Int = 1,
         var bound: Int = -1,
         var isWearer: Boolean = false,
-        var guestNum: Int? = null,
-    )
+        /** Belongs to this voice for the session, even while it is mistaken for the wearer's. */
+        var number: Int? = null,
+    ) {
+        val guestNum get() = number.takeUnless { isWearer }
+    }
 
     private val audio2s = FloatArray(WINDOW_2S)
     private var filled = 0
@@ -52,6 +55,8 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
 
     private val guestLabels = ArrayDeque<Int?>()
     private var guestFirstLabel = 0L
+    /** Never reused: the reader may have given «Собеседник 1» a name. */
+    private var nextGuest = 1
     private var currentGuestTrack: Track? = null
     private var pendingGuestTrack: Track? = null
     private var pendingGuestStreak = 0
@@ -68,18 +73,24 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
     private var endMs = 0L
 
     @Synchronized override fun clear() {
+        contactsChanged()
         audio2s.fill(0f); filled = 0; sinceReading = 0; hopCount = 0
-        people = emptyList(); ownerIdx = -1; contactCentroids = emptyList()
         prev2sVec = null; prev2sCentre = -100L
         tracks.clear()
-        open.clear(); labels.clear(); firstLabel = 0L; last = null
-        guestLabels.clear(); guestFirstLabel = 0L
         currentGuestTrack = null; pendingGuestTrack = null; pendingGuestStreak = 0; afterPause = true
-        // An audio gap or new contacts restart the tracking, but what the wearer already said stays hidden.
-        while (wOpen.isNotEmpty()) decideWearer()
         wLast = null; wHints.clear()
         wearerMismatchFlag = false
         endMs = 0L
+    }
+
+    /** The same people keep talking: their voices and guest numbers stay, only the names are decided anew. */
+    @Synchronized override fun contactsChanged() {
+        people = emptyList(); ownerIdx = -1; contactCentroids = emptyList()
+        tracks.forEach { it.bound = -1 }
+        open.clear(); labels.clear(); firstLabel = 0L; last = null
+        guestLabels.clear(); guestFirstLabel = 0L
+        // What the wearer already said stays hidden.
+        while (wOpen.isNotEmpty()) decideWearer()
     }
 
     @Synchronized override fun wearerMismatch(): Boolean = wearerMismatchFlag
@@ -102,11 +113,12 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         extract: (FloatArray) -> FloatArray?,
     ): Boolean {
         val reset = synchronized(this) {
-            val need = chunk.startMs != endMs || contacts != people
+            val gap = chunk.startMs != endMs
+            val need = gap || contacts != people
             if (need) {
                 val keepHints = endMs == 0L && chunk.startMs == 0L
                 val savedHints = if (keepHints) wHints.toMap() else emptyMap()
-                clear()
+                if (gap) clear() else contactsChanged()
                 if (chunk.startMs / STEP_MS < wNext) { wDecided.clear(); wSpoke.clear() } // the clock restarted
                 if (keepHints) wHints.putAll(savedHints)
                 people = contacts
@@ -361,7 +373,6 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                 tr.isWearer = medRms >= wTrackCut ||
                     (medRms >= wTrackCut - 4.0 && (ownerMatch || calMatch)) ||
                     (calMatch && medRms >= cal.rmsDb - 8.0)
-                if (tr.isWearer) tr.guestNum = null
                 if (cal != null && cal.embedding.size == tr.cent.size && tr.vecs.size >= 3 && medRms >= wTrackCut) {
                     val sim = cosine(tr.cent, cal.embedding)
                     if (sim < 0.35) wearerMismatchFlag = true
@@ -371,17 +382,15 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         }
 
         // Promote clean non-wearer tracks to neutral guest numbers (1, 2, ...).
-        val usedNums = tracks.mapNotNullTo(mutableSetOf()) { it.guestNum }
+        var guests = tracks.count { it.guestNum != null }
         for (tr in tracks) {
-            if (tr.isWearer || tr.guestNum != null) continue
+            if (tr.isWearer || tr.number != null) continue
             val medRms = median(tr.rmsDbs)
-            val neededHits = if (tuning.glassesMode && medRms in GUEST_SPEECH_FLOOR_DB..-22.0 && usedNums.size < 2) 2 else 3
+            val neededHits = if (tuning.glassesMode && medRms in GUEST_SPEECH_FLOOR_DB..-22.0 && guests < 2) 2 else 3
             if (tr.hits < neededHits) continue
             if (tuning.glassesMode && medRms >= -21.0 && tracks.size < 2 && cal == null) continue
-            var num = 1
-            while (num in usedNums) num++
-            tr.guestNum = num
-            usedNums.add(num)
+            tr.number = nextGuest++
+            guests++
         }
 
         mergeTracks()
@@ -421,7 +430,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                 var a = tracks[i]
                 var b = tracks[j]
                 if (a.isWearer == b.isWearer && cosine(a.cent, b.cent) >= TRACK_MERGE) {
-                    if (a.guestNum == null && b.guestNum != null) {
+                    if (a.number == null && b.number != null) {
                         tracks[i] = b; tracks[j] = a; a = b; b = tracks[j]
                     }
                     for (k in b.vecs.indices) {

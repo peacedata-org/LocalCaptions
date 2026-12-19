@@ -774,7 +774,7 @@ internal class CaptionRuntime(private val app: Application) {
             val voices = pipeline.rememberSpeaker(speaker, contact)
             repository.saveProfiles(voices, consent = true)
             update { it.copy(status = "Голос запомнен") }
-        }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
+        }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Имя назначено, но чистой речи для образца голоса пока мало. Повторите, когда человек поговорит ещё, или запишите образец в карточке контакта.") }
     } } }
     private fun pause(message: String?) {
         if (glassesActive) { setG2(false); return }

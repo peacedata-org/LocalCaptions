@@ -80,7 +80,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         if (contacts.map { it.id } != value.map { it.id } || profiles.size != vectors.size || profiles.indices.any { i ->
                 profiles[i].id != vectors[i].id || profiles[i].contactId != vectors[i].contactId }) {
             (matchers.keys + liteSlots.keys).forEach(store::revokeAutomatic)
-            matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); clearLiteAudio()
+            matchers.clear(); liteSlots.clear(); lastFullEmbedding.clear(); clearLiteAudio(sameVoices = true)
         }
         contacts = value; profiles = vectors
         onChanged()
@@ -502,6 +502,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
 
     /** Caller must obtain explicit consent. Session naming alone never calls this or trains a profile. */
     suspend fun rememberSpeaker(speakerId: String, contactId: String): List<VoiceProfile> = withContext(speakerWorker) {
+        if (speakerId.startsWith(GUEST)) return@withContext guestProfiles(speakerId, contactId).ifEmpty { error("Мало чистой речи собеседника") }
         check(active && currentMode == SpeakerMode.FULL && speakerId in currentFullSpeakers) {
             "Для сохранения из разговора нужен подтверждённый чистый голос FULL. Запишите образец отдельно в контактах."
         }
