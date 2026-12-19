@@ -447,6 +447,7 @@ internal class CaptionRuntime(private val app: Application) {
                 .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
         onCreateSpeakerContact = { speaker, contact, remember -> scope.launch {
+            if (isOwnVoice(speaker)) return@launch
             runCatching {
                 val id = repository.upsert(contact)
                 bindSpeaker(speaker, id)
@@ -528,7 +529,11 @@ internal class CaptionRuntime(private val app: Application) {
         if (!models.isInstalled(catalogId)) { showError("Сначала установите и проверьте выбранную модель распознавания"); return@withLock }
         settings.update { it.copy(asrModel = id) }
     } } }
+    private fun isOwnVoice(speaker: String) = speaker == G2Owner.SELF ||
+        state.value.captions.lastOrNull { it.speakerId == speaker }?.isSelf == true
+
     private fun bindSpeaker(speaker: String, contact: String?) {
+        if (isOwnVoice(speaker)) return
         summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact)
     }
     @Synchronized private fun refreshCaptions() {
@@ -923,6 +928,7 @@ internal class CaptionRuntime(private val app: Application) {
         } finally { audio?.pcm?.fill(0f); probeEvaluator?.close(); probeEvaluator = null }
     } } }
     private fun rememberSpeaker(speaker: String, contact: String) { scope.launch { operations.withLock {
+        if (isOwnVoice(speaker)) return@withLock
         runCatching {
             val voices = pipeline.rememberSpeaker(speaker, contact)
             repository.saveProfiles(voices, consent = true)

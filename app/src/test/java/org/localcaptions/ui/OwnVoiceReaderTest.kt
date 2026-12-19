@@ -31,7 +31,7 @@ class OwnVoiceReaderTest {
         assertEquals(FontStyle.Italic, own.fontStyle); assertNotEquals(other.color, own.color)
         assertEquals(androidx.compose.ui.graphics.Color.Transparent, own.background)
         compose.onNodeWithText("Я").performClick()
-        compose.onNodeWithText("Назвать").assertExists()
+        compose.onNodeWithText("Назвать").assertDoesNotExist()
         compose.onNodeWithText("Приглушить").performClick()
         compose.runOnIdle { assertEquals(owner.copy(type=org.localcaptions.core.ContactType.EXCLUDED), selected) }
     }

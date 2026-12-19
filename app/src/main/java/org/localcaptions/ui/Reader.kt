@@ -98,7 +98,7 @@ internal fun ReaderImmersion(enabled: Boolean) {
 internal fun CaptionReader(
     state: AppUiState, actions: AppActions, speaker: String?, onSpeaker: (UiCaption) -> Unit,
     onCloseSpeaker: () -> Unit,
-    onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
+    onSettings: () -> Unit, onContacts: () -> Unit, onMicrophone: () -> Unit,
     dark: Boolean, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit,
 ) {
     val list = rememberScrollState()
@@ -147,10 +147,10 @@ internal fun CaptionReader(
     val safeContent = WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top))
     ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !locked, drawerContent = {
         ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
-            ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onHistory, onMicrophone,
+            ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onMicrophone,
                 people = {
                     if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) identified.forEach { c ->
-                        ReaderRow(onClick = { close(); onSpeaker(c) }) {
+                        ReaderRow(onClick = if (c.isSelf) null else ({ close(); onSpeaker(c) })) {
                             Badge(c, marker(c))
                             Column(Modifier.weight(1f)) {
                                 Text(c.label, fontStyle = if (c.isSelf) FontStyle.Italic else null)
@@ -171,7 +171,7 @@ internal fun CaptionReader(
                     val contact = state.contacts.firstOrNull { it.id == c.contactId }
                     if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
                         if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
-                }, onSpeaker, state.glasses, onSettings)
+                }, onSpeaker, state.glasses)
             HorizontalDivider()
             val foreground = MaterialTheme.colorScheme.onSurface
             val gray = MaterialTheme.colorScheme.onSurfaceVariant
@@ -197,7 +197,7 @@ internal fun CaptionReader(
                 .semantics { customActions = accessibilityActions },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
                 onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
-                    state.captions.firstOrNull { it.id == annotation.item && it.hasSpeaker }?.let(onSpeaker)
+                    state.captions.firstOrNull { it.id == annotation.item && it.hasSpeaker && !it.isSelf }?.let(onSpeaker)
                 } })
             }
         }
@@ -206,7 +206,11 @@ internal fun CaptionReader(
         })
         }
     }
-    tracks.firstOrNull { it.speakerId == speaker }?.let { ReaderSpeakerPanel(it, marker(it), state.contacts, actions, onCloseSpeaker) }
+    if (speaker != null) {
+        val selected = tracks.firstOrNull { it.speakerId == speaker && !it.isSelf }
+        if (selected == null) LaunchedEffect(speaker) { onCloseSpeaker() }
+        else ReaderSpeakerPanel(selected, marker(selected), state.contacts, actions, onCloseSpeaker)
+    }
 }
 
 @Composable
@@ -234,7 +238,7 @@ private fun ReaderRow(onClick: (() -> Unit)? = null, content: @Composable RowSco
 
 @Composable
 private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit, onClose: () -> Unit,
-    onSettings: () -> Unit, onContacts: () -> Unit, onHistory: () -> Unit, onMicrophone: () -> Unit,
+    onSettings: () -> Unit, onContacts: () -> Unit, onMicrophone: () -> Unit,
     people: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().testTag("reader-controls-panel").padding(12.dp)) {
         ReaderRow {
@@ -249,7 +253,19 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
             IconButton(onClose) { Glyph(R.drawable.reader_close, "К тексту") }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val context = LocalContext.current
+            Group {
+                GlassesSwitch(state, actions)
+                HorizontalDivider()
+                ReaderRow({ context.openEven() }) {
+                    Glyph(R.drawable.reader_glasses); Text("Открыть Even", Modifier.weight(1f)); Glyph(R.drawable.reader_right)
+                }
+                if (!state.g2Enabled) Detail("Очки заменят микрофон телефона. Другие приложения на телефоне смогут получать субтитры и имена без пароля.")
+                else state.glasses?.let { GlassesHint(it) }
+            }
             Group(people)
+            Detail("Чьи голоса узнавать")
+            VoiceModes(state, actions)
             Detail("Разговор")
             Group {
                 val modes = listOf(SpeakerMode.FULL, SpeakerMode.LITE, SpeakerMode.TEXT_ONLY)
@@ -262,11 +278,12 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                     Glyph(R.drawable.reader_type); Text("Размер текста", Modifier.weight(1f))
                     CaptionSizeControls(state.preferences.textSizeSp, actions.onTextSize)
                 }
-                HorizontalDivider()
-                ReaderRow(if (state.g2Enabled) onSettings else onMicrophone) {
-                    Glyph(R.drawable.reader_mic); Text("Микрофон")
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Detail(if (state.g2Enabled) "Очки Even G2" else state.actualInput) }
-                    Glyph(R.drawable.reader_right)
+                if (!state.g2Enabled) {
+                    HorizontalDivider()
+                    ReaderRow(onMicrophone) {
+                        Glyph(R.drawable.reader_mic); Text("Микрофон", Modifier.weight(1f))
+                        Detail(state.actualInput); Glyph(R.drawable.reader_right)
+                    }
                 }
             }
             Group {
@@ -281,25 +298,16 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 ToggleRow("Узнавать знакомых по голосу", state.preferences.automaticRecognition, actions.onAutomaticRecognition)
             }
             Group {
-                listOf(Triple("История", R.drawable.reader_history, onHistory), Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->
+                listOf(Triple("Контакты", R.drawable.reader_contacts, onContacts), Triple("Настройки", R.drawable.reader_settings, onSettings)).forEachIndexed { index, (title, icon, navigate) ->
                     if (index > 0) HorizontalDivider()
                     ReaderRow(navigate) { Glyph(icon); Text(title, Modifier.weight(1f)); Glyph(R.drawable.reader_right) }
                 }
             }
             if (state.canUndoBinding) TextButton(onClick = actions.onUndoBinding) { Text("Отменить последнее назначение имени") }
         }
-        val context = LocalContext.current
-        if (state.g2Enabled && !state.listening && !state.paused && !state.g2Stopped)
-            Detail("Начните разговор в плагине «Пара слов» в Even.")
-        if (state.g2Enabled && (state.listening || state.paused))
-            TextButton({ context.openEven() }) { Text("Открыть Even") }
+        if (state.g2Enabled && !state.listening && !state.paused && !state.g2Stopped) return@Column
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val button = Modifier.weight(1f).heightIn(min = 50.dp)
-            if (state.g2Enabled && !state.listening && !state.paused) {
-                FilledTonalButton({ context.openEven() }, button) { Text("Открыть Even") }
-                if (state.g2Stopped) Button({ actions.onStart(); onClose() }, button, enabled = !state.busy) { Text("Начать") }
-                return@Row
-            }
             FilledTonalButton({ if (state.listening) actions.onPause() else actions.onStart(); onClose() }, button,
                 enabled = state.listening || !state.busy, colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(6.dp)) {

@@ -138,6 +138,40 @@ class G2ControlsTest {
         compose.runOnIdle { assertEquals(1, starts) }
     }
 
+    @Test fun drawerControlsGlassesAndModesWithoutOpeningSettings() {
+        val state = androidx.compose.runtime.mutableStateOf(AppUiState())
+        var mode: SpeakerMode? = null
+        compose.setContent { CaptionsApp(state.value, AppActions(
+            onG2 = { state.value = state.value.copy(g2Enabled = it) }, onMode = { mode = it })) }
+        compose.onNodeWithTag("reader-menu").performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeBy(1000)
+        val toggle = compose.onNodeWithContentDescription("Очки Even G2")
+        toggle.assertIsOff().assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        toggle.assertIsOn()
+        compose.onNodeWithText("Открыть Even").assertIsDisplayed()
+        compose.onNodeWithText("Только мой").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(SpeakerMode.OWNER, mode) }
+        toggle.performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        toggle.assertIsOff()
+        compose.onNodeWithText("История").assertDoesNotExist()
+        compose.onNodeWithText("Настройки").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Открыть историю").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun unboundGlassesOwnerIsNotANewContact() {
+        val own = UiCaption("1", org.localcaptions.core.G2Owner.SELF, "Я", "Это говорю я", isSelf = true)
+        compose.setContent { CaptionsApp(AppUiState(g2Enabled = true, listening = true, captions = listOf(own)), AppActions()) }
+        compose.onNodeWithText("Я").performClick()
+        compose.onNodeWithText("Назвать").assertDoesNotExist()
+        compose.onNodeWithText("Приглушить").performClick()
+        compose.onNodeWithTag("reader-transcript").performTouchInput { click(androidx.compose.ui.geometry.Offset(24f, 24f)) }
+        compose.onNodeWithTag("reader-speaker-panel").assertDoesNotExist()
+        compose.onNodeWithTag("reader-menu").performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithText("Новый голос").assertDoesNotExist()
+        compose.onNode(hasText("Я") and hasAnyAncestor(hasTestTag("reader-controls-panel"))).assertHasNoClickAction()
+    }
+
     @Test fun waitingForGlassesOffersEvenInsteadOfStartingPhoneMicrophone() {
         compose.setContent { CaptionsApp(AppUiState(g2Enabled = true), AppActions()) }
         compose.onNodeWithText("Начать").assertDoesNotExist()

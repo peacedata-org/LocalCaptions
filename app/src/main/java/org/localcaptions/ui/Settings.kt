@@ -41,21 +41,40 @@ private fun RetentionChoice(title: String, value: org.localcaptions.core.Retenti
     }
 }
 
+@Composable
+internal fun GlassesSwitch(state: AppUiState, actions: AppActions) {
+    Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Очки Even G2", style = MaterialTheme.typography.titleMedium)
+            Text(state.glasses?.label ?: "Выключены")
+        }
+        Switch(state.g2Enabled, actions.onG2, enabled = !state.busy && state.enrollment == null,
+            modifier = Modifier.semantics { contentDescription = "Очки Even G2" })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VoiceModes(state: AppUiState, actions: AppActions) {
+    val selected = state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(SpeakerMode.OWNER to "Только мой", SpeakerMode.LITE to "Знакомые голоса",
+            SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
+            FilterChip(selected = selected == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
+                enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable) &&
+                    !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: () -> Unit) {
     var installConsent by remember { mutableStateOf<UiModel?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Чьи голоса узнавать", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        VoiceModes(state, actions)
         val selected = state.activeMode.takeIf { state.listening || state.paused } ?: state.preferences.speakerMode
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(SpeakerMode.OWNER to "Только мой", SpeakerMode.LITE to "Знакомые голоса",
-                SpeakerMode.FULL to "Все собеседники", SpeakerMode.TEXT_ONLY to "Только текст").forEach { (mode, title) ->
-                FilterChip(selected = selected == mode, onClick = { actions.onMode(mode) }, label = { Text(title) },
-                    enabled = !state.busy && (mode != SpeakerMode.FULL || state.fullModeAvailable) &&
-                        !(state.g2Enabled && state.dictation && mode == SpeakerMode.TEXT_ONLY), modifier = Modifier.heightIn(min = 48.dp))
-            }
-        }
         if (selected == SpeakerMode.OWNER) {
             val enrolled = state.contacts.any { it.isSelf && state.profileCounts.getOrDefault(it.id, 0) > 0 }
             Text(when {
@@ -66,14 +85,7 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
             })
         }
         HorizontalDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Очки Even G2", style = MaterialTheme.typography.titleMedium)
-                Text(state.glasses?.label ?: "Выключены")
-            }
-            Switch(state.g2Enabled, actions.onG2, enabled = !state.busy && state.enrollment == null,
-                modifier = Modifier.semantics { contentDescription = "Очки Even G2" })
-        }
+        GlassesSwitch(state, actions)
         state.glasses?.let { GlassesHint(it) }
         Text("Очки заменят микрофон телефона. Пока они включены, другие приложения на телефоне могут получить субтитры и имена без пароля.",
             style = MaterialTheme.typography.bodyMedium)
