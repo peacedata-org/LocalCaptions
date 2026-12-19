@@ -2,6 +2,7 @@ plugins { id("com.android.application"); kotlin("android"); id("org.jetbrains.ko
 // Models are bundled offline, including on the transitive litert-gpu → litert path.
 configurations.configureEach { exclude(group = "com.google.android.play", module = "ai-delivery") }
 val soc = providers.gradleProperty("soc").orElse("universal").get()
+val emu = providers.gradleProperty("emu").orElse("false").get().toBoolean()
 val htpVersions = mapOf("sm8550" to 73, "sm8650" to 75, "sm8750" to 79, "sm8850" to 81)
 val aot = soc in htpVersions
 require(aot || soc == "universal") { "Unknown -Psoc=$soc" }
@@ -16,14 +17,15 @@ android {
         versionName = "0.1.0"
         buildConfigField("String", "HTP_SOC", "\"$soc\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        ndk { abiFilters += if (emu) listOf("x86_64") else listOf("arm64-v8a") }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        // The upstream STATIC AAR still ships a dynamic x86 ORT. This ARM64-only app never packages it.
-        jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**")
+        // The upstream STATIC AAR still ships a dynamic x86 ORT. Default build is ARM64-only; -Pemu=true targets x86_64 emulator.
+        jniLibs.excludes += if (emu) listOf("lib/x86/**", "lib/arm64-v8a/**", "lib/armeabi-v7a/**")
+        else listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**")
         jniLibs.useLegacyPackaging = true
         jniLibs.excludes += listOf("libQnnDsp*", "libQnnGpu", "libQnnHtpV6*", "libQnnHtpV85*").map { "**/$it.so" }
         if (aot) {

@@ -155,10 +155,10 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         } }
         catch (e: Exception) { withContext(asrWorker) { recognizer.stop() }; throw e }
         active = true
-        // G2 sends 50 ms frames. Give the speaker worker the same 1.2 s burst budget as the phone.
+        // G2 sends 50 ms frames. Give both workers the same 1.2 s burst budget as the phone.
         fun queue(externalCapacity: Int) = if (externalVad == null) Channel<Input>(12) else
             Channel<Input>(externalCapacity, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
-        val aq = queue(10).also { asrQueue = it }
+        val aq = queue(24).also { asrQueue = it }
         val sq = queue(24).also { speakerQueue = it }
         asrJob = scope.launch(asrWorker) {
             var expected: Long? = null

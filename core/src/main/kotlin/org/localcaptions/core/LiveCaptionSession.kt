@@ -85,7 +85,7 @@ open class LiveCaptionSession(
     private fun card(r: AsrResult, g: Group): Caption {
         val guest = if (g.name == null) voiceTrack.guestNumber(g.start, g.end) else null
         val speakerId = g.name?.let { registry.resolve("named:$it") }
-            ?: guest?.let { registry.resolve("guest:$it") }
+            ?: guest?.let { "guest:$it" }
         return Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
             speakerId, g.name, isFinal = r.isFinal, uncertain = g.name == null && guest == null)
     }
@@ -105,7 +105,10 @@ open class LiveCaptionSession(
         for (r in ready) {
             val cards = groups(r).flatMap { g ->
                 val shown = card(r, g)
-                if (g.name != null) { remember(shown, extract); return@flatMap listOf(shown) }
+                if (g.name != null || namingConfig.useHybrid) {
+                    if (shown.speakerId != null) remember(shown, extract)
+                    return@flatMap listOf(shown)
+                }
                 val unsure = voiceTrack.leaning(g.start, g.end) != null
                 val part = r.copy(segmentId = shown.id, startMs = g.start, endMs = g.end, text = shown.text,
                     words = if (r.validWordTimes()) r.words.slice(g.words) else emptyList())

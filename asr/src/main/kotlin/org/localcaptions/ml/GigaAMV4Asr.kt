@@ -47,7 +47,37 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
         silenceSamples = if (energy < 0.000004) silenceSamples + chunk.pcm.size else 0
         val output = engine.accept(chunk.pcm, false)
         if (output.totalTokensEmitted != lastTokenCount) { lastTokenCount = output.totalTokensEmitted; lastTokenEndMs = latestEndMs }
-        return publish(output, force = false)
+        val looping = hasRepetitionLoop(output.text)
+        val quietEndpoint = silenceSamples >= 19200 && latestEndMs - lastTokenEndMs >= 1000
+        val results = publish(output, force = looping)
+        val elapsedSinceOrigin = latestEndMs - (originMs ?: latestEndMs)
+        if (looping || (quietEndpoint && elapsedSinceOrigin >= 60_000L)) {
+            refreshEngine()
+        }
+        return results
+    }
+
+    private fun refreshEngine() {
+        engine.reset()
+        originMs = latestEndMs
+        committedChars = 0
+        lastTokenCount = 0
+        lastTokenEndMs = latestEndMs
+        silenceSamples = 0
+        partial = null
+    }
+
+    private fun hasRepetitionLoop(text: String): Boolean {
+        val words = text.trim().lowercase().split(Regex("[\\s,.;:!?\"'«»()]+")).filter { it.isNotEmpty() }
+        if (words.size < 4) return false
+        val n = words.size
+        // 1-word repetition (e.g. "пришла пришла пришла ...")
+        if (words[n - 1] == words[n - 2] && words[n - 2] == words[n - 3] && words[n - 3] == words[n - 4]) return true
+        if (n >= 5 && words[n - 2] == words[n - 3] && words[n - 3] == words[n - 4] && words[n - 4] == words[n - 5]) return true
+        // 2-word cycle repetition (e.g. "okay yeah okay yeah okay yeah")
+        if (n >= 6 && words[n - 1] == words[n - 3] && words[n - 3] == words[n - 5] &&
+            words[n - 2] == words[n - 4] && words[n - 4] == words[n - 6]) return true
+        return false
     }
 
     private fun publish(output: GigaAmEngine.Output, force: Boolean): List<AsrResult> {
