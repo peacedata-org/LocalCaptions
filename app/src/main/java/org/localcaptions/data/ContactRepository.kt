@@ -72,13 +72,15 @@ class ContactRepository internal constructor(internal val database: ContactDatab
     suspend fun saveCalibration(profile: VoiceProfile, consent: Boolean) = withContext(Dispatchers.IO) {
         require(consent && profile.id.startsWith("g2:") && profile.quality.cleanSpeechMs >= 3000)
         database.withTransaction {
-            dao.profiles(profile.contactId).filter { it.id.startsWith("g2:") }.forEach { dao.deleteProfile(it.id) }
+            dao.profiles(profile.contactId).filter { it.id.startsWith("g2:") && it.modelId == profile.modelId && it.modelVersion == profile.modelVersion }.forEach { dao.deleteProfile(it.id) }
             writeProfile(profile)
         }
     }
 
     internal suspend fun insertProtectedProfile(profile: VoiceProfile): String? {
-        val existing = dao.allProfiles().filterNot { it.id.startsWith("g2:") }.map(::decode)
+        val existing = dao.allProfiles().filter {
+            !it.id.startsWith("g2:") && it.modelId == profile.modelId && it.modelVersion == profile.modelVersion
+        }.map(::decode)
         val retained = retainedProfiles(existing, profile, if (dao.isOwner(profile.contactId)) 16 else 8)
         val ids = retained.mapTo(hashSetOf()) { it.id }
         existing.filter { it.contactId == profile.contactId && it.id !in ids }.forEach { dao.deleteProfile(it.id) }

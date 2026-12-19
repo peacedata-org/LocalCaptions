@@ -97,8 +97,9 @@ class PreferenceRepository(context: Context) {
         val G2 = booleanPreferencesKey("even_g2")
         val SUMMARIES = booleanPreferencesKey("save_summaries")
         val BLUETOOTH = booleanPreferencesKey("bluetooth_input_accepted")
-        val WEARER_CONTACT_ID = stringPreferencesKey("wearer_contact_id")
-        val WEARER_RMS_DB = floatPreferencesKey("wearer_rms_db")
-        val WEARER_PROFILE_ID = stringPreferencesKey("g2_calibration_profile_id")
+        private val voiceSuffix = if (org.localcaptions.BuildConfig.G2_REDIM) "_redimnet2_b3" else ""
+        val WEARER_CONTACT_ID = stringPreferencesKey("wearer_contact_id$voiceSuffix")
+        val WEARER_RMS_DB = floatPreferencesKey("wearer_rms_db$voiceSuffix")
+        val WEARER_PROFILE_ID = stringPreferencesKey("g2_calibration_profile_id$voiceSuffix")
     }
 }

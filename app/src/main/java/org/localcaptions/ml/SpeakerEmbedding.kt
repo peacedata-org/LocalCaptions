@@ -5,12 +5,6 @@ import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import java.io.File
 import kotlin.math.sqrt
 
-interface SpeakerEmbedding : AutoCloseable {
-    val modelId: String
-    val modelVersion: String
-    fun extract(samples: FloatArray, sampleRate: Int = 16000): FloatArray
-}
-
 /** CAM++ via Sherpa-ONNX CPU. Short/noisy/overlapping input must be rejected by the caller's quality policy. */
 class SherpaEmbedding(
     modelFile: File, numThreads: Int = 2,
@@ -29,7 +23,7 @@ class SherpaEmbedding(
     }
 
     /** Short probes for caption boundaries and corroboration, never enrollment. */
-    internal fun captionVector(samples: FloatArray): FloatArray {
+    override fun captionVector(samples: FloatArray): FloatArray {
         check(!closed)
         require(samples.size >= 11200)
         return compute(samples, 16000)

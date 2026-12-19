@@ -156,10 +156,11 @@ data class AppPreferences(
         copy(wearerContactId = id, wearerRmsDb = null, wearerProfileId = null)
 
     /** Never apply a phone RMS or another person's calibration to an incoming glasses stream. */
-    fun glassesCalibration(profiles: List<VoiceProfile>): WearerCalibration? {
+    fun glassesCalibration(profiles: List<VoiceProfile>, modelId: String = "campplus",
+        version: String = "zh-en-16k-advanced-2023"): WearerCalibration? {
         val db = wearerRmsDb?.takeIf { it.isFinite() && it <= 0f } ?: return null
         val profile = profiles.firstOrNull { it.id == wearerProfileId && it.contactId == wearerContactId &&
-            it.quality.usable && it.modelId == "campplus" && it.modelVersion == "zh-en-16k-advanced-2023" } ?: return null
+            it.quality.usable && it.modelId == modelId && it.modelVersion == version } ?: return null
         return WearerCalibration(profile.embedding, db.toDouble())
     }
 

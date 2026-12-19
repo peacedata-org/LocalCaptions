@@ -29,7 +29,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val uiDirty = Channel<Unit>(Channel.CONFLATED)
     private val recognizer = SessionEngine<StreamingAsr>()
     private val asr get() = recognizer.value
-    private val embedder = SessionEngine<SherpaEmbedding>()
+    private val embedder = SessionEngine<SpeakerEmbedding>()
     private val embedding get() = embedder.value
     private val gate = SessionEngine<SileroSpeechGate>()
     private val speechGate get() = gate.value
@@ -107,8 +107,11 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private fun resetTracking() {
         wearerMismatchReported = false
         val glasses = externalVad != null
-        configureTracking(NameTracking(useHybrid = true, glassesMode = glasses,
-            wearerCalibration = if (glasses && preferences.automaticRecognition) preferences.glassesCalibration(profiles) else null))
+        val calibration = if (glasses && preferences.automaticRecognition) {
+            val model = models.models.single { it.id == models.speakerModel(true) }
+            preferences.glassesCalibration(profiles, model.id, model.version)
+        } else null
+        configureTracking(NameTracking(useHybrid = true, glassesMode = glasses, wearerCalibration = calibration))
     }
 
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
@@ -235,7 +238,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     val rtf = metricsSnapshot().rtf
                     val audioNs = capturedSamples * (1e9 / 16000)
                     onMetrics(("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d" +
-                        " · ASR: %.2f · Nemotron: %.2f · CAM++: %.2f · VAD: %.2f").format(
+                        " · ASR: %.2f · Nemotron: %.2f · Голос: %.2f · VAD: %.2f").format(
                         rtf, dropped, store.allCaptions().size, asrComputeNs / audioNs,
                         nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs))
                 }
@@ -328,11 +331,10 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         registry.newEpoch()
         try {
             if (mode != SpeakerMode.TEXT_ONLY) {
-                val file = models.directory("campplus").listFiles()?.firstOrNull { it.extension == "onnx" }
-                    ?: error("CAM++ не установлен")
+                val glasses = externalVad != null
                 val vadFile = models.directory("silero").listFiles()?.firstOrNull { it.extension == "onnx" }
                     ?: error("Silero VAD не установлен")
-                embedder.start(file.path) { SherpaEmbedding(file) }
+                embedder.start(models.speakerModel(glasses)) { models.openSpeaker(glasses) }
                 gate.start(vadFile.path) { SileroSpeechGate(vadFile) }
             }
             if (mode == SpeakerMode.FULL) {
@@ -385,7 +387,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         when (currentMode) {
             SpeakerMode.TEXT_ONLY -> Unit
             SpeakerMode.LITE -> processLite(chunk)
-            SpeakerMode.OWNER -> advanceOwner(chunk, ::measuredEmbedding)
+            SpeakerMode.OWNER -> embedding?.let { advanceOwner(chunk, it.modelId, it.modelVersion, ::measuredEmbedding) }
             SpeakerMode.FULL -> {
                 val start = System.nanoTime()
                 val raw = try { full?.acceptAudio(chunk).orEmpty() }
@@ -405,7 +407,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                 val confirmed = raw.mapNotNull { a -> registry.known(a.sessionSpeakerId)?.let { a.copy(sessionSpeakerId = it) } }
                 currentFullSpeakers.addAll(confirmed.map { it.sessionSpeakerId })
                 identifyFull(confirmed, chunk.endMs)
-                advanceNames(chunk, extract = ::measuredEmbedding)
+                embedding?.let { advanceNames(chunk, it.modelId, it.modelVersion, ::measuredEmbedding) }
                 realign()
             }
         }

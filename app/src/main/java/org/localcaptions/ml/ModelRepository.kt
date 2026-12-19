@@ -15,6 +15,7 @@ class ModelRepository(private val context: Context) {
     val models: List<Model> by lazy {
         val json = JSONObject(context.assets.open("models/catalog.json").bufferedReader().use { it.readText() })
         val entries = json.getJSONArray("models")
+        if (BuildConfig.G2_REDIM) entries.put(JSONObject(context.assets.open("models/redimnet2-b3.json").bufferedReader().use { it.readText() }))
         List(entries.length()) { index ->
             val entry = entries.getJSONObject(index)
             val files = entry.getJSONArray("artifacts")
@@ -55,8 +56,17 @@ class ModelRepository(private val context: Context) {
             return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
         }
 
+    fun speakerModel(glasses: Boolean) = if (glasses && BuildConfig.G2_REDIM) ReDimNet2Embedding.MODEL_ID else "campplus"
+
+    fun openSpeaker(glasses: Boolean): SpeakerEmbedding {
+        val id = speakerModel(glasses)
+        check(isInstalled(id)) { "Модель голоса $id не установлена" }
+        val file = File(directory(id), models.single { it.id == id }.artifacts.single { it.path.endsWith(".onnx") }.path.substringAfterLast('/'))
+        return if (id == ReDimNet2Embedding.MODEL_ID) ReDimNet2Embedding(file) else SherpaEmbedding(file)
+    }
+
     fun directory(id: String): File {
-        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4")) { "Unknown model: $id" }
+        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4", ReDimNet2Embedding.MODEL_ID)) { "Unknown model: $id" }
         return File(context.noBackupFilesDir, "models/$id")
     }
 

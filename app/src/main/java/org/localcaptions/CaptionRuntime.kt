@@ -171,7 +171,7 @@ internal class CaptionRuntime(private val app: Application) {
                         }
                     } }
                 }
-                update { it.copy(g2Enabled = true, loading = it.loading.settled(), status = "Ожидание подключения очков") }
+                update { it.copy(g2Enabled = true, profileCounts = profileCounts(true), loading = it.loading.settled(), status = "Ожидание подключения очков") }
                 device.start()
             }
         }
@@ -188,7 +188,7 @@ internal class CaptionRuntime(private val app: Application) {
                             session = null
                             withContext(Dispatchers.IO) { device.close() }
                             endExternal()
-                            update { it.copy(g2Enabled = false, g2Stopped = false, paused = false, status = "Очки отключены") }
+                            update { it.copy(g2Enabled = false, profileCounts = profileCounts(false), g2Stopped = false, paused = false, status = "Очки отключены") }
                         }
                     }
                 } finally { done() }
@@ -336,8 +336,10 @@ internal class CaptionRuntime(private val app: Application) {
         val (c, p) = repository.snapshot()
         pipeline.updateContacts(c, p)
         contacts = c; profiles = p
-        update { it.copy(contacts = c, profileCounts = p.groupingBy { it.contactId }.eachCount()) }
+        update { it.copy(contacts = c, profileCounts = profileCounts(it.g2Enabled)) }
     }
+    private fun profileCounts(glasses: Boolean) = profiles.filter { it.modelId == models.speakerModel(glasses) }
+        .groupingBy { it.contactId }.eachCount()
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
@@ -429,8 +431,12 @@ internal class CaptionRuntime(private val app: Application) {
     private fun refreshModels() {
         val tone = models.isInstalled("tone"); val camp = models.isInstalled("campplus"); val full = models.isInstalled("nemotron")
         val giga = models.isInstalled("gigaam-v4")
+        val redim = if (BuildConfig.G2_REDIM) UiModel(ReDimNet2Embedding.MODEL_ID, "ReDimNet2-B3 · G2",
+            "Проверка голосов с очков", "Отдельные образцы для очков. На телефоне используется CAM++.",
+            models.isInstalled(ReDimNet2Embedding.MODEL_ID)) else null
         update { it.copy(liteModeAvailable = camp, fullModeAvailable = full,
-            models = listOf(
+            models = listOfNotNull(
+                redim,
                 UiModel("t-one", "T-one · русский", "Потоковые субтитры", "Локальная ONNX-модель, 8 кГц. Входит в APK; сегментные отметки времени приблизительные.", tone, selectableAsr = true),
                 UiModel("campplus", "CAM++", "Знакомые голоса", "Голосовые векторы локально. Пороги требуют проверки на ваших голосах.", camp),
                 UiModel("nemotron", "Nemotron · FULL", "До 8 собеседников", "LiteRT GPU FP32, low-latency, AOSC/FIFO. Совместимость и скорость проверяются на телефоне.", full),
@@ -723,7 +729,7 @@ internal class CaptionRuntime(private val app: Application) {
                 pauseLocked(null); resumeAfterEnrollment = true
             }
             enrollment?.close()
-            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker).also { enrollment = it }
+            val recorder = EnrollmentRecorder(models, pipeline::singleEnrollmentSpeaker, glassesActive).also { enrollment = it }
             recorder.onUpdate = progressUpdate@{ progress ->
                 if (enrollment !== recorder) return@progressUpdate
                 val wasRecording = state.value.enrollment?.recording == true
@@ -834,7 +840,7 @@ internal class CaptionRuntime(private val app: Application) {
                     }
                     check(quality.usableForProfile && quality.cleanSpeechMs >= 3000)
                     val db = 20f * kotlin.math.log10(quality.rms)
-                    SherpaEmbedding(java.io.File(models.directory("campplus"), "campplus.onnx")).use { engine ->
+                    models.openSpeaker(glasses = true).use { engine ->
                         val vector = engine.extract(audio.pcm)
                         try {
                             VoiceProfile(id = "g2:${java.util.UUID.randomUUID()}", contactId = owner.id,
@@ -861,7 +867,7 @@ internal class CaptionRuntime(private val app: Application) {
         try {
             val target = contacts.firstOrNull { it.id == id } ?: throw IllegalStateException("Контакт удалён")
             check(audio != null)
-            val probe = VoiceProbe(models).also { probeEvaluator = it }
+            val probe = VoiceProbe(models, glassesActive).also { probeEvaluator = it }
             val result = probe.evaluate(audio, target, contacts, profiles)
             update { it.copy(enrollment = it.enrollment?.copy(busy = false, qualityMessage = result)) }
         } catch (failure: Exception) { logFailure("VM.finishProbe", failure);

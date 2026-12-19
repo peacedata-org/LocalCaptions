@@ -69,6 +69,28 @@ class OwnerModeTest {
         assertEquals(calibrated, calibrated.selectWearer("owner"))
     }
 
+    @Test fun alternateGlassesModelCannotUseThePhoneVectorEvenWithIdenticalDimensions() {
+        val p = AppPreferences(wearerContactId = "owner", wearerRmsDb = -15f, wearerProfileId = "g2:test")
+        val b3 = VoiceProfile("g2:test", "owner", "redimnet2-b3", "vox2-lm-16k-onnx", floatArrayOf(1f, 0f), ProfileQuality(4000))
+        val saved = listOf(b3)
+        assertNull(p.glassesCalibration(saved))
+        assertNull(p.glassesCalibration(saved, b3.modelId, "old"))
+        assertNotNull(p.glassesCalibration(saved, b3.modelId, b3.modelVersion))
+        val session = object : LiveCaptionSession() {
+            fun feed(id: String, version: String): Int {
+                contacts = listOf(Contact.self()); profiles = saved; setOwnerOnly(true)
+                var calls = 0
+                advanceOwner(AudioChunk("test", 0, 16000, FloatArray(16000) { .1f }), id, version) {
+                    calls++; floatArrayOf(1f, 0f)
+                }
+                return calls
+            }
+        }
+        assertEquals(0, session.feed("campplus", "zh-en-16k-advanced-2023"))
+        assertEquals(0, session.feed(b3.modelId, "old"))
+        assertEquals(1, session.feed(b3.modelId, b3.modelVersion))
+    }
+
     @Test fun hybridCanLabelMissingRoleWithoutHidingOrSplittingThePhrase() {
         val owner = G2Owner()
         repeat(30) { i -> owner.add(ExternalFrame(i * 800L, ShortArray(800), null, null)) }

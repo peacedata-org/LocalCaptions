@@ -13,11 +13,10 @@ import org.localcaptions.core.EnrollmentQualityEvaluator
 import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
 import org.localcaptions.ml.ModelRepository
-import org.localcaptions.ml.SherpaEmbedding
 import org.localcaptions.ml.SileroSpeechGate
 
 /** Held-out voice check. No microphone ownership, persistent writes, model training or transcript. */
-class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
+class VoiceProbe(private val models: ModelRepository, private val glasses: Boolean = false) : AutoCloseable {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "captions-voice-test") }.asCoroutineDispatcher()
     private val closed = AtomicBoolean(false)
 
@@ -37,10 +36,8 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
     private fun evaluateOnWorker(audio: AudioChunk, selected: Contact,
                                  contacts: List<Contact>, profiles: List<VoiceProfile>): String {
         val target = contacts.firstOrNull { it.id == selected.id } ?: return "Контакт уже удалён. Выберите другой контакт."
-        check(models.isInstalled("campplus") && models.isInstalled("silero")) {
-            "Установите и проверьте модели CAM++ и Silero перед проверкой голоса."
-        }
-        SherpaEmbedding(File(models.directory("campplus"), "campplus.onnx")).use { engine ->
+        check(models.isInstalled("silero")) { "Установите и проверьте Silero перед проверкой голоса." }
+        models.openSpeaker(glasses).use { engine ->
             val compatible = profiles.filter { it.modelId == engine.modelId && it.modelVersion == engine.modelVersion && it.quality.usable }
             if (compatible.none { it.contactId == target.id })
                 return "У контакта нет пригодного профиля для текущей модели. Сначала запишите голосовой образец."

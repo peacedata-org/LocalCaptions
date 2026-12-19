@@ -37,10 +37,15 @@ def fetch(url, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", action="store_true", help="Download missing/corrupt public weights; default only verifies")
+    parser.add_argument("--g2-redim", action="store_true", help="Include optional ReDimNet2-B3 weights for G2 comparison")
     args = parser.parse_args()
     catalog = json.loads((ASSETS / "catalog.json").read_text())
     artifacts = [(ROOT / RUNTIME["path"], RUNTIME)]
     artifacts += [(ASSETS / artifact["path"], artifact) for model in catalog["models"] for artifact in model["artifacts"]]
+    if args.g2_redim:
+        extra = ROOT / "app/src/redim/assets/models"
+        config = json.loads((extra / "redimnet2-b3.json").read_text())
+        artifacts += [(extra / item["path"], item) for item in config["artifacts"]]
     failed = []
     with tempfile.TemporaryDirectory(prefix="localcaptions-models-") as temp_dir:
         cache = {}

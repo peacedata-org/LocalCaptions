@@ -45,8 +45,9 @@ open class LiveCaptionSession(
         }
     }
 
-    protected fun advanceOwner(chunk: AudioChunk, extract: (FloatArray) -> FloatArray?) {
-        if (advanceNames(chunk, extract = extract)) realign() else if (g2Owner != null) onChanged()
+    protected fun advanceOwner(chunk: AudioChunk, modelId: String = MODEL, modelVersion: String = VERSION,
+        extract: (FloatArray) -> FloatArray?) {
+        if (advanceNames(chunk, modelId, modelVersion, extract)) realign() else if (g2Owner != null) onChanged()
     }
 
     protected fun finishOwner() { voiceTrack.flush(); realign() }
@@ -82,7 +83,10 @@ open class LiveCaptionSession(
     private fun wearerId() = preferences.wearerContactId?.takeIf { g2Owner != null }
         ?: contacts.firstOrNull { it.isSelf }?.id
 
+    private var liteModel = MODEL
+    private var liteVersion = VERSION
     private fun track(chunk: AudioChunk, modelId: String, modelVersion: String, extract: (FloatArray) -> FloatArray?) {
+        liteModel = modelId; liteVersion = modelVersion
         captionVoices.append(chunk)
         synchronized(lock) { tracking = true }
         if (advanceNames(chunk, modelId, modelVersion, extract)) showNames()
@@ -141,15 +145,15 @@ open class LiveCaptionSession(
         val id = c.speakerId ?: return
         val ms = minOf(c.endMs - c.startMs, 5000)
         if (!preferences.saveSummaries || ms < 1500 || !historySamples.improves(id, ms)) return
-        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, MODEL, VERSION) }
+        captionVoices.vector(c.startMs, c.startMs + ms, extract)?.let { historySamples.offer(id, it, ms, liteModel, liteVersion) }
     }
 
     private fun anonymous(evidence: LiteWindow.Decision.Evidence): String? {
         val id = liteMemory.resolve(evidence, { store.binding(it)?.source == BindingSource.MANUAL }) {
-            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = MODEL,
-                modelVersion = VERSION, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
+            checkNotNull(registry.resolveEvidence("lite:${++liteNext}", VoiceProfile(contactId = "lite", modelId = liteModel,
+                modelVersion = liteVersion, embedding = evidence.vector, quality = ProfileQuality(evidence.speechMs))))
         }
-        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, MODEL, VERSION)
+        if (id != null && preferences.saveSummaries) historySamples.offerLite(id, evidence, liteModel, liteVersion)
         return id
     }
 
