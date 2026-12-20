@@ -166,6 +166,41 @@ class HybridVoiceTrackerTest {
     }
 
     @Test
+    fun namedGuestIsRecognizedAndTheirNumberNeverPassesToAnotherVoice() {
+        val session = object : LiveCaptionSession(naming = NameTracking(useHybrid = true, glassesMode = true)) {
+            var sec = 0
+            fun talk(seconds: Int, voice: FloatArray) = repeat(seconds) {
+                advanceLite(AudioChunk("s", sec++ * 16_000L, 16_000, tone(16_000, .07f)), "campplus", "zh-en-16k-advanced-2023", { 1f }, { voice.copyOf() })
+            }
+            fun caption(id: String, start: Long, end: Long): Caption {
+                acceptResult(AsrResult(id, start, end, id, isFinal = true))
+                return visibleCaptions().single { it.text == id }
+            }
+            fun save(contact: Contact, samples: List<VoiceProfile>) {
+                contacts = contacts + contact; profiles = profiles + samples; clearLiteAudio(sameVoices = true)
+            }
+            fun loseAudio() { sec += 5; clearLiteAudio() }
+        }
+        session.talk(5, basis(0))
+        assertTrue(session.guestProfiles("guest:1", "anna").isEmpty())
+        session.talk(9, basis(0))
+        assertEquals("guest:1", session.caption("before", 10_000, 12_000).speakerId)
+        val samples = session.guestProfiles("guest:1", "anna")
+        assertEquals(5, samples.size)
+        assertTrue(samples.all { it.contactId == "anna" && cosine(it.embedding, basis(0)) > .99 })
+
+        // Saving restarts the naming, not the voices: Anna is named, the next person is number 2.
+        session.save(Contact(id = "anna", name = "Анна"), samples)
+        session.talk(8, basis(0))
+        assertEquals("anna", session.caption("after", 18_000, 20_000).contactId)
+        session.talk(12, basis(1))
+        session.caption("second", 30_000, 32_000).let { assertEquals("guest:2" to null, it.speakerId to it.contactId) }
+        session.loseAudio()
+        session.talk(12, basis(2))
+        assertEquals("guest:3", session.caption("third", 47_000, 49_000).speakerId)
+    }
+
+    @Test
     fun wearerCalibrationHidesWearerFromSecondZero() {
         val wearerVec = basis(0)
         val cal = WearerCalibration(embedding = wearerVec, rmsDb = -13.0)

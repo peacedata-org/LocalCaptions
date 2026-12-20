@@ -8,6 +8,8 @@ package org.localcaptions.core
 internal interface VoiceTracker {
     val settleMs: Long
     fun clear()
+    /** New contacts or voice samples in the middle of a conversation. */
+    fun contactsChanged() = clear()
     fun accept(
         chunk: AudioChunk,
         contacts: List<String>,

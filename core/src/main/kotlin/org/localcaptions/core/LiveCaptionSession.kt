@@ -43,9 +43,9 @@ open class LiveCaptionSession(
         voiceTrack = if (config.useHybrid) HybridVoiceTracker(config) else VoiceTrack(config)
         synchronized(lock) { tracking = false }
     }
-    protected fun clearLiteAudio() {
+    protected fun clearLiteAudio(sameVoices: Boolean = false) {
         liteWindow.clear(); captionVoices.clear()
-        voiceTrack.clear()
+        if (sameVoices) voiceTrack.contactsChanged() else voiceTrack.clear()
         synchronized(lock) { tracking = false }
     }
 
@@ -85,7 +85,7 @@ open class LiveCaptionSession(
     private fun card(r: AsrResult, g: Group): Caption {
         val guest = if (g.name == null) voiceTrack.guestNumber(g.start, g.end) else null
         val speakerId = g.name?.let { registry.resolve("named:$it") }
-            ?: guest?.let { "guest:$it" }
+            ?: guest?.let { "$GUEST$it" }
         return Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
             speakerId, g.name, isFinal = r.isFinal, uncertain = g.name == null && guest == null)
     }
@@ -385,9 +385,12 @@ open class LiveCaptionSession(
     /** True when sustained loud close-talk speech does not match the calibrated wearer profile. */
     fun wearerMismatch(): Boolean = voiceTrack.wearerMismatch()
 
-    /** Export purity-gated 2.0 s embeddings for a promoted anonymous guest to save into Contacts. */
-    fun exportGuestProfiles(guestNumber: Int, maxSamples: Int = 5): List<FloatArray> =
-        voiceTrack.exportGuestProfiles(guestNumber, maxSamples)
+    /** Several voice samples of «Собеседник N» from this conversation; empty until enough clean speech. */
+    fun guestProfiles(speakerId: String, contactId: String): List<VoiceProfile> =
+        voiceTrack.exportGuestProfiles(speakerId.removePrefix(GUEST).toInt()).map { vector ->
+            try { VoiceProfile(contactId = contactId, modelId = activeModelId, modelVersion = activeModelVersion,
+                embedding = vector, quality = ProfileQuality(2000)) } finally { vector.fill(0f) }
+        }
 
     @Volatile var g2Owner: G2Owner? = null
     fun visibleCaptions(): List<Caption> {
