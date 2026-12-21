@@ -29,7 +29,7 @@ scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-buil
 
 - Image: `docker/Dockerfile`. Gradle cache: the Docker volume `localcaptions-gradle`.
 - `<serial>`: from `adb devices`. Pixel 7 Pro is the performance baseline. Verify the selected model and serial before authorized device checks. Never interrupt a conversation, uninstall on signature mismatch or capture private audio in tests.
-- Model weights are not in Git; they live under `app/src/main/assets/models/`. Follow [README.md](README.md) for the original model archive, then run `python3 tools/provision_models.py --download`. Source-only releases lack weights, and the downloader alone cannot restore local GigaAM exports.
+- Model weights are not in Git; they live under `app/src/main/assets/models/`. Follow [the build guide](docs/guide.md) for the original model archive, then run `python3 tools/provision_models.py --download`. Source-only releases lack weights, and the downloader alone cannot restore local GigaAM exports.
 
 ## Measuring changes
 
