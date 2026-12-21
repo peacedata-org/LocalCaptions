@@ -5,7 +5,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = 'peacedata-org/LocalCaptions'
+REPO = 'peacedata-org/paraslov'
 
 
 def entries(text):
