@@ -298,8 +298,12 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                     }
                     HorizontalDivider()
                     ReaderRow(onMicrophone) {
-                        Glyph(R.drawable.reader_mic); Text("Микрофон", Modifier.weight(1f))
-                        Detail(state.actualInput); Glyph(R.drawable.reader_right)
+                        Glyph(R.drawable.reader_mic)
+                        Column(Modifier.weight(1f)) {
+                            Text("Микрофон")
+                            Detail(state.actualInput)
+                        }
+                        Glyph(R.drawable.reader_right)
                     }
                 }
             }
