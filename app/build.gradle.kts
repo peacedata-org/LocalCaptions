@@ -1,6 +1,16 @@
 plugins { id("com.android.application"); kotlin("android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
 // Models are bundled offline, including on the transitive litert-gpu → litert path.
 configurations.configureEach { exclude(group = "com.google.android.play", module = "ai-delivery") }
+// The first changelog entry is the build identity and its offline user-facing text.
+val changes = providers.fileContents(rootProject.layout.projectDirectory.file("CHANGELOG.md")).asText.get().replace("\r\n", "\n")
+val release = changes.substringAfter("\n## ").substringBefore("\n## ").trim()
+val (releaseName, releaseCode) = requireNotNull(Regex("""(\d+\.\d+\.\d+) \((\d+)\)""").matchEntire(release.substringBefore('\n'))) {
+    "Expected ## x.y.z (versionCode) in CHANGELOG.md"
+}.destructured
+val releaseNotes = release.substringAfter('\n', "").trim().lines().joinToString("\n\n") {
+    require(it.startsWith("- ") && it.length > 2) { "Expected one change per line in CHANGELOG.md" }
+    "• " + it.drop(2)
+}.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 val soc = providers.gradleProperty("soc").orElse("universal").get()
 val emu = providers.gradleProperty("emu").orElse("false").get().toBoolean()
 val htpVersions = mapOf("sm8550" to 73, "sm8650" to 75, "sm8750" to 79, "sm8850" to 81)
@@ -13,8 +23,9 @@ android {
         applicationId = "org.localcaptions"
         minSdk = 34
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = releaseCode.toInt()
+        versionName = releaseName
+        buildConfigField("String", "RELEASE_NOTES", "\"$releaseNotes\"")
         buildConfigField("String", "HTP_SOC", "\"$soc\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += if (emu) listOf("x86_64") else listOf("arm64-v8a") }

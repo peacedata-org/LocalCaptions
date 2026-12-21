@@ -49,9 +49,10 @@ Every recognition change must report before/after tuning and held-out rows from 
 ## Git workflow (mandatory)
 
 - The root checkout stays on `main`, clean and up to date (`git pull --ff-only`). Never develop there.
-- Work in a worktree: `git worktree add .worktrees/<topic> -b <topic> main`. `.worktrees/` is gitignored.
+- Work in a worktree: `git fetch origin && git worktree add .worktrees/<topic> -b <topic> origin/dev`. `.worktrees/` is gitignored.
 - Make atomic commits: one logical change per commit, with a message explaining what and why. Commit as you go.
-- Open a PR to `main`, run `scripts/ci.sh` before merging, merge with a merge commit (keep atomic history, no squash), then delete the branch and worktree and pull `main` in the root.
+- Feature PRs target `dev`. Only promote a verified version from `dev` to stable `main` via PR. Run `scripts/ci.sh` before merging, use merge commits, never squash. Keep both long-lived branches. Remove only finished, clean feature worktrees and branches.
+- Follow [docs/releases.md](docs/releases.md). CHANGELOG.md drives versionName, increasing versionCode, offline “Что нового” and GitHub Releases. Never move a published tag or attach local diagnostics or signing material.
 
 ## Rules
 

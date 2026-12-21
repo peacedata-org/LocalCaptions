@@ -15,11 +15,14 @@ import androidx.compose.runtime.*
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import org.localcaptions.ui.ModelLoading
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.core.view.WindowCompat
 import org.localcaptions.core.ThemeMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.localcaptions.ui.CaptionsApp
 import org.localcaptions.ui.Onboarding
+import org.localcaptions.ui.ReleaseNotice
+import org.localcaptions.ui.WhatsNew
 import org.localcaptions.ui.calmColors
 import androidx.compose.material3.MaterialTheme
 
@@ -81,7 +84,11 @@ class MainActivity : ComponentActivity() {
         var firstComposition = false
         splash.setKeepOnScreenCondition { !firstComposition }
         if (BuildConfig.DEBUG) model.debugInputWav = intent.getStringExtra("debugInputWav")
+        val notice = ReleaseNotice(getSharedPreferences("release-notice", MODE_PRIVATE))
+        val info = packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        val pending = notice.pending(BuildConfig.VERSION_CODE, info.lastUpdateTime > info.firstInstallTime)
         setContent {
+            var showNews by remember { mutableStateOf(pending) }
             val state by model.state.collectAsStateWithLifecycle()
             val dark = when (state.preferences.theme) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -111,6 +118,16 @@ class MainActivity : ComponentActivity() {
             }
             if (!state.preferences.onboardingComplete && !(BuildConfig.DEBUG && model.debugInputWav != null)) {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { Onboarding(state, actions) }
+                return@setContent
+            }
+            if (showNews && !state.listening && !state.paused && state.enrollment == null && model.debugInputWav == null) {
+                MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) {
+                    androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) { }
+                    WhatsNew {
+                        notice.acknowledge(BuildConfig.VERSION_CODE)
+                        showNews = false
+                    }
+                }
                 return@setContent
             }
             CaptionsApp(state, actions.copy(onDevicePlayback = ::requestPlayback,
