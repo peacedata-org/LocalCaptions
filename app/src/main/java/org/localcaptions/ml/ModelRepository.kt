@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
 import org.localcaptions.BuildConfig
+import org.localcaptions.core.VoiceModel
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONObject
@@ -55,14 +56,20 @@ class ModelRepository(private val context: Context) {
             return Hexagon(context.applicationInfo.nativeLibraryDir, context.assets, "models/nemotron-htp/nemotron3_diar_encoder_htp_$soc.tflite")
         }
 
-    fun directory(id: String): File {
-        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4", "redimnet2-b3")) { "Unknown model: $id" }
-        return File(context.noBackupFilesDir, "models/$id")
+    fun openSpeaker(model: VoiceModel): SpeakerEmbedding {
+        val id = model.id
+        check(isInstalled(id)) { "Модель голоса $id не установлена" }
+        val file = File(directory(id), models.single { it.id == id }.artifacts.single { it.path.endsWith(".onnx") }.path.substringAfterLast('/'))
+        return when (model) {
+            VoiceModel.CAM -> SherpaEmbedding(file)
+            VoiceModel.B3 -> ReDimNet2Embedding(file)
+        }
     }
 
-    /** Optional ReDimNet2-B3 speaker model if bundled in assets/models/ or pushed to models/redimnet2-b3/. */
-    fun optionalSpeakerModel(): File? =
-        directory("redimnet2-b3").listFiles()?.firstOrNull { it.isFile && it.extension == "onnx" }
+    fun directory(id: String): File {
+        require(id in setOf("tone", "campplus", "nemotron", "silero", "titanet-small", "gigaam-v4", ReDimNet2Embedding.MODEL_ID)) { "Unknown model: $id" }
+        return File(context.noBackupFilesDir, "models/$id")
+    }
 
     fun isInstalled(id: String): Boolean {
         val model = models.firstOrNull { it.id == id } ?: return false
@@ -106,27 +113,6 @@ class ModelRepository(private val context: Context) {
             marker.writeText(model.version)
             check(marker.renameTo(File(dir, ".verified")))
         }
-        installOptionalRedimnet(onProgress)
-    }
-
-    private fun installOptionalRedimnet(onProgress: (String) -> Unit) {
-        val assetName = "redimnet2-b3-vox2-lm.onnx"
-        val hasAsset = runCatching { context.assets.list("models")?.contains(assetName) == true }.getOrDefault(false)
-        if (!hasAsset) return
-        val dir = directory("redimnet2-b3").also { if (!it.isDirectory) it.mkdirs() }
-        val destination = File(dir, assetName)
-        if (destination.isFile && destination.length() > 0L) return
-        onProgress("Установка ReDimNet2-B3…")
-        val temp = File(dir, "$assetName.part")
-        try {
-            context.assets.open("models/$assetName").use { input ->
-                temp.outputStream().use { output ->
-                    input.copyTo(output, 128 * 1024)
-                    output.fd.sync()
-                }
-            }
-            temp.renameTo(destination)
-        } finally { temp.delete() }
     }
 
     fun verify(id: String): Boolean {

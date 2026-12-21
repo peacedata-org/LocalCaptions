@@ -30,7 +30,7 @@ import org.localcaptions.R
 @Composable
 internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message: String?,
     marker: (UiCaption) -> Color, menuClick: () -> Unit, muted: (UiCaption) -> Boolean, toggleMute: (UiCaption) -> Unit, speakerClick: (UiCaption) -> Unit,
-    glasses: GlassesStatus?, onSettings: () -> Unit) {
+    glasses: GlassesStatus?) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
         val d = LocalDensity.current
         val cutout = WindowInsets.displayCutout.getTop(d)
@@ -59,7 +59,7 @@ internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message
                 Icon(painterResource(R.drawable.reader_menu), "Открыть управление разговором", Modifier.size(18.dp))
             }
             if (glasses != null) Box(Modifier.absoluteOffset(x = with(d) { slots.menu.toDp() } + 48.dp)
-                .width(40.dp).fillMaxHeight().clickable(role = Role.Button, onClick = onSettings), contentAlignment = Alignment.Center) {
+                .width(40.dp).fillMaxHeight().clickable(role = Role.Button, onClick = menuClick), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.reader_glasses), "Очки Even G2: "+glasses.label, Modifier.size(20.dp),
                     tint = LocalContentColor.current.copy(alpha = if (glasses.audio) 1f else .45f))
             }
@@ -85,7 +85,7 @@ internal fun ReaderHeader(safe: WindowInsets, speakers: List<UiCaption>, message
                                 DropdownMenu(menuOpen, { menuOpen = false }) {
                                     DropdownMenuItem(text = { Text(if (muted(c)) "Вернуть" else "Приглушить") },
                                         onClick = { menuOpen = false; toggleMute(c) })
-                                    DropdownMenuItem(text = { Text("Назвать") }, onClick = { menuOpen = false; speakerClick(c) })
+                                    if (!c.isSelf) DropdownMenuItem(text = { Text("Назвать") }, onClick = { menuOpen = false; speakerClick(c) })
                                 }
                             }
                         }

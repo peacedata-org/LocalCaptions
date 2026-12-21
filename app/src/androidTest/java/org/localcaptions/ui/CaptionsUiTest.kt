@@ -54,6 +54,9 @@ class CaptionsUiTest {
         capturePublicFixture("large-font-light-before-caption-assert.png")
         compose.onNodeWithText("Встречаемся сегодня после обеда.").assertIsDisplayed()
         openDrawer()
+        val mic = compose.onNodeWithText("Микрофон", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val input = compose.onNodeWithText(state.actualInput, useUnmergedTree = true)
+        assertTrue(input.getUnclippedBoundsInRoot().top >= mic.getUnclippedBoundsInRoot().bottom)
         compose.onNodeWithText("Тема").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(ThemeMode.DARK, state.preferences.theme) }
         compose.onNodeWithText("Тёмная").assertIsDisplayed()
@@ -303,8 +306,7 @@ class CaptionsUiTest {
         val summary = summaryFixture("fixture")
         var deleted: String? = null
         compose.setContent { CaptionsApp(AppUiState(summaries = listOf(summary)), AppActions(onDeleteSummary = { deleted = it })) }
-        openDrawer()
-        compose.onNodeWithText("История").performScrollTo().performClick()
+        openHistory()
         compose.onNodeWithText("8 декабря 2026").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("18:10 – 18:15").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Ключевые реплики").performScrollTo().assertIsDisplayed()
@@ -326,8 +328,7 @@ class CaptionsUiTest {
             CaptionsApp(AppUiState(summaries = listOf(summaryFixture("fixture"))),
                 AppActions(onDeleteAllSummaries = { clearCalls++ }, onSaveSummaries = { save = it }))
         }
-        openDrawer()
-        compose.onNodeWithText("История").performScrollTo().performClick()
+        openHistory()
         compose.onNodeWithContentDescription("Сохранять разговоры").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(false, save); assertEquals(0, clearCalls) }
         compose.onNodeWithText("Очистить историю").performScrollTo().performClick()
@@ -342,14 +343,19 @@ class CaptionsUiTest {
         var state by mutableStateOf(AppUiState(listening = true, summaries = listOf(summaryFixture("fixture")),
             captions = listOf(UiCaption("one", "speaker-one", "Рыжий лис", "Текущий разговор продолжается."))))
         compose.setContent { CaptionsApp(state, AppActions()) }
-        compose.onNodeWithText("История").assertIsNotDisplayed()
-        openDrawer()
-        compose.onNodeWithText("История").performScrollTo().performClick()
+        compose.onNodeWithText("История разговоров").assertDoesNotExist()
+        openHistory()
         compose.onNodeWithText("История разговоров").assertIsDisplayed()
         compose.runOnIdle { state = state.copy(captions = listOf(state.captions.single().copy(text = "Новые слова поступили во время просмотра истории."))) }
         compose.onNodeWithText("← К чтению").performClick()
         compose.onNodeWithText("Новые слова поступили во время просмотра истории.").assertIsDisplayed()
-        compose.onNodeWithText("История").assertIsNotDisplayed()
+        compose.onNodeWithText("История разговоров").assertDoesNotExist()
+    }
+
+    private fun openHistory() {
+        openDrawer()
+        compose.onNodeWithText("Настройки").performScrollTo().performClick()
+        compose.onNodeWithText("Открыть историю").performScrollTo().performClick()
     }
 
     private fun openDrawer() = compose.onNodeWithTag("reader-menu").performClick()

@@ -64,8 +64,13 @@ internal fun <T> List<T>.recentRows(isFinal: (T) -> Boolean): List<T> {
     return if (current in 0 until size - 20) listOf(this[current]) + takeLast(19) else takeLast(20)
 }
 
-internal fun snapshotJson(snapshot: CaptionSnapshot): String {
-    val prefix = """{"version":1,"captions":["""
+internal fun snapshotJson(snapshot: CaptionSnapshot, phoneBattery: Int? = null, sound: String? = null): String {
+    val prefix = buildString {
+        append("""{"version":1,""")
+        if (phoneBattery != null && phoneBattery in 0..100) append("\"phoneBattery\":$phoneBattery,")
+        if (sound != null) append("\"sound\":").append(JSONObject.quote(sound.take(32))).append(',')
+        append("\"captions\":[")
+    }
     val suffix = "]}"
     val captions = snapshot.captions.recentRows { it.isFinal }
     val current = captions.indexOfLast { !it.isFinal }

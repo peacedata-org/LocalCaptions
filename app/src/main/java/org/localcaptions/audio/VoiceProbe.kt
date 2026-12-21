@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.localcaptions.core.AudioChunk
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactMatcher
 import org.localcaptions.core.MatchThresholds
@@ -15,10 +16,9 @@ import org.localcaptions.core.SpeechSpan
 import org.localcaptions.core.VoiceProfile
 import org.localcaptions.ml.ModelRepository
 import org.localcaptions.ml.SileroSpeechGate
-import org.localcaptions.ml.openSpeakerEmbedding
 
 /** Held-out voice check. No microphone ownership, persistent writes, model training or transcript. */
-class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
+class VoiceProbe(private val models: ModelRepository, private val voiceModel: VoiceModel = VoiceModel.CAM) : AutoCloseable {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "captions-voice-test") }.asCoroutineDispatcher()
     private val closed = AtomicBoolean(false)
 
@@ -38,10 +38,8 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
     private fun evaluateOnWorker(audio: AudioChunk, selected: Contact,
                                  contacts: List<Contact>, profiles: List<VoiceProfile>): String {
         val target = contacts.firstOrNull { it.id == selected.id } ?: return "Контакт уже удалён. Выберите другой контакт."
-        check(models.isInstalled("campplus") && models.isInstalled("silero")) {
-            "Установите и проверьте модели CAM++ и Silero перед проверкой голоса."
-        }
-        openSpeakerEmbedding(models).use { engine ->
+        check(models.isInstalled("silero")) { "Установите и проверьте Silero перед проверкой голоса." }
+        models.openSpeaker(voiceModel).use { engine ->
             val compatible = profiles.filter { it.modelId == engine.modelId && it.modelVersion == engine.modelVersion && it.quality.usable }
             if (compatible.none { it.contactId == target.id })
                 return "У контакта нет пригодного профиля для текущей модели. Сначала запишите голосовой образец."
@@ -49,9 +47,9 @@ class VoiceProbe(private val models: ModelRepository) : AutoCloseable {
                 val spans = vad.speechSpans(audio.pcm, audio.startMs)
                 val quality = EnrollmentQualityEvaluator().evaluate(audio, spans)
                 when {
-                    EnrollmentIssue.NO_SPEECH in quality.issues -> return "Речь не обнаружена. Произнесите новую естественную фразу ближе к телефону."
-                    EnrollmentIssue.CLIPPING in quality.issues -> return "Сигнал перегружен. Отодвиньте телефон и повторите проверку."
-                    EnrollmentIssue.TOO_QUIET in quality.issues -> return "Голос слишком тихий. Поднесите телефон ближе и повторите проверку."
+                    EnrollmentIssue.NO_SPEECH in quality.issues -> return "Речь не обнаружена. Произнесите новую естественную фразу ближе к микрофону."
+                    EnrollmentIssue.CLIPPING in quality.issues -> return "Сигнал перегружен. Говорите чуть тише и повторите проверку."
+                    EnrollmentIssue.TOO_QUIET in quality.issues -> return "Голос слишком тихий. Говорите ближе к микрофону и повторите проверку."
                     !quality.usableForProfile -> return "Запись не прошла проверку качества. Повторите в тихом месте, без других говорящих."
                 }
                 val speech = compactSpeech(audio, spans)

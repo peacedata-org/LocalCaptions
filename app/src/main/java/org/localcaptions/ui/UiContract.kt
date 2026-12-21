@@ -1,6 +1,8 @@
 package org.localcaptions.ui
 
 import org.localcaptions.core.AppPreferences
+import org.localcaptions.core.enrollmentPhrases
+import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.Contact
 import org.localcaptions.core.Retention
 import org.localcaptions.core.SummaryUtterance
@@ -50,6 +52,10 @@ internal fun AppActions.recordOwner(state: AppUiState) {
     if (owner == null) onSaveAndEnroll(org.localcaptions.core.Contact.self()) else onStartEnrollment(owner.id)
 }
 
+private val calibrationPrompt = enrollmentPhrases.take(2).joinToString(" ")
+internal val UiEnrollment.readingPrompt: String
+    get() = if (calibrating) calibrationPrompt else enrollmentPhrases[phraseIndex]
+
 data class UiEnrollment(
     val contactId: String,
     val recording: Boolean = false,
@@ -60,6 +66,7 @@ data class UiEnrollment(
     val canSave: Boolean = false,
     val busy: Boolean = false,
     val isProbe: Boolean = false,
+    val calibrating: Boolean = false,
     val phraseIndex: Int = 0,
     val matched: Set<Int> = emptySet(),
     val retry: Boolean = false,
@@ -68,6 +75,10 @@ data class UiEnrollment(
 
 data class AppUiState(
     val g2Enabled: Boolean = false,
+    val phoneFallback: Boolean = false,
+    val devicePlayback: Boolean = false,
+    val sound: String? = null,
+    val g2Stopped: Boolean = false,
     val glasses: GlassesStatus? = null,
     val dictation: Boolean = false,
     val preferencesLoaded: Boolean = false,
@@ -75,10 +86,13 @@ data class AppUiState(
     val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
     val preferences: AppPreferences = AppPreferences(),
     val listening: Boolean = false,
+    val continuePhone: Boolean = false,
+    val phoneBackground: Boolean = false,
     val busy: Boolean = false,
     val status: String = "Готово к разговору",
     val error: String? = null,
     val captions: List<UiCaption> = emptyList(),
+    val contactsLoading: Boolean = false,
     val contacts: List<Contact> = emptyList(),
     val profileCounts: Map<String, Int> = emptyMap(),
     val inputs: List<UiAudioInput> = emptyList(),
@@ -89,6 +103,11 @@ data class AppUiState(
     val fullModeAvailable: Boolean = false,
     val liteModeAvailable: Boolean = false,
     val signalLevel: Float = 0f,
+    val reportRecording: Boolean = false,
+    val reportBusy: Boolean = false,
+    val reportBackground: Boolean = false,
+    val reportPreviewMinutes: Int = 0,
+    val reportCounts: Map<org.localcaptions.data.ReportPart, Int> = emptyMap(),
     val diagnosticSummary: String = "Технические метрики появятся во время разговора",
     val paused: Boolean = false,
     val summaries: List<ConversationSummary> = emptyList(),
@@ -98,10 +117,20 @@ data class AppUiState(
     val activeMode: SpeakerMode? = null,
 )
 
+internal const val G2_NOTICE = "Очки заменят микрофон телефона. Если во время разговора пропадёт связь с очками, автоматически включится микрофон телефона. Пока очки включены, другие приложения на телефоне могут получить субтитры и имена без пароля."
+
+internal val AppUiState.fallbackStatus: String?
+    get() = if (phoneFallback) "Включён резервный микрофон телефона" else null
+
+internal val AppUiState.canChooseG2VoiceModel: Boolean
+    get() = preferencesLoaded && !busy && !listening && !paused && enrollment == null
+
 /** All persistent changes and audio work belong to the host, never to composables. */
 data class AppActions(
     val g2FrameAgeMs: () -> Long? = { null },
     val onG2: (Boolean) -> Unit = {},
+    val onDevicePlayback: () -> Unit = {},
+    val onG2VoiceModel: (VoiceModel) -> Unit = {},
     val onDictation: (Boolean) -> Unit = {},
     val onFinishOnboarding: () -> Unit = {},
     val onStart: () -> Unit = {},
@@ -137,8 +166,14 @@ data class AppActions(
     val onUndoBinding: () -> Unit = {},
     val onInstallModel: (String) -> Unit = {},
     val onCancelInstall: (String) -> Unit = {},
+    val onReportRecording: (Boolean) -> Unit = {},
+    val onReportPreview: (Int) -> Unit = {},
+    val onReportBackground: () -> Unit = {},
+    val onClearReport: () -> Unit = {},
+    val onShareReport: (Int, Set<org.localcaptions.data.ReportPart>) -> Unit = { _, _ -> },
     val onDismissError: () -> Unit = {},
     val onPause: () -> Unit = {},
+    val onPhoneBackground: () -> Unit = {},
     val onTextRetention: (Retention) -> Unit = {},
     val onVoiceRetention: (Retention) -> Unit = {},
     val transcript: (String) -> Flow<List<SummaryUtterance>> = { flowOf(emptyList()) },

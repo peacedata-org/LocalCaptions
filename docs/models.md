@@ -49,7 +49,7 @@ Sherpa возвращает временные отметки символов C
 
 Проверка артефактов Google Maven: `com.google.ai.edge.litert:litert-npu-runtime-qualcomm` появился в 2.3.0; на момент проверки доступны 2.3.0, 2.3.2, 2.4.0, 2.4.1. AAR 2.4.1 содержит `libLiteRtCompilerPlugin_Qualcomm.so`, `libLiteRtDispatch_Qualcomm.so` для arm64, LICENSE и THIRD_PARTY_NOTICE; POM указывает Apache-2.0. Он **не** содержит QAIRT (`libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpPrepare.so`, соответствующие HTP stub/skel для ревизии DSP). Имена HTP/System подтверждены также строками в обеих библиотеках AAR. В текущем APK есть только LiteRT, JNI и CL/GL accelerator; проверенные каталоги `/vendor/lib64`, `/vendor/dsp`, `/vendor/lib/rfsa/adsp` не показали QNN-библиотек. Это не исключает их наличия в других областях прошивки или ограниченного доступа к ним.
 
-**Выбор бэкенда:** обычная сборка использует LiteRT 2.4.1 + QAIRT 2.53.0. На SM8650 и SM8850 encoder работает на HTP с заранее скомпилированным FP16-графом. Если загрузка или выполнение не удаётся, используется GPU FP32; на остальных SoC сразу выбирается GPU. Сборка `-PgpuOnly=true` не содержит QAIRT. См. [замеры](hexagon-spike.md) и [условия распространения](../third_party/hexagon/README.md).
+**Выбор бэкенда:** обычная сборка использует LiteRT 2.4.1 + QAIRT 2.53.0. На SM8650 и SM8850 encoder работает на HTP с заранее скомпилированным FP16-графом. Если загрузка или выполнение не удаётся, используется GPU FP32; на остальных SoC сразу выбирается GPU. Универсальная сборка включает QAIRT для поддерживаемых Snapdragon. См. [замеры](hexagon-spike.md) и [условия распространения](../third_party/hexagon/README.md).
 
 ## Тесты
 

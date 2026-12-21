@@ -97,6 +97,13 @@ class G2OwnerTest {
         assertEquals(parts.first().endMs, parts.last().startMs)
     }
 
+    @Test fun glassesRoleCanIdentifyAnUnknownVoiceButCannotEraseOverlap() {
+        val unknown = card.copy(speakerId = null, contactId = null, uncertain = true)
+        val owner = replay { true }
+        assertEquals(G2Owner.SELF, owner.split(unknown, null).single().speakerId)
+        assertTrue(owner.split(unknown.copy(overlap = true), null).single().overlap)
+    }
+
     @Test fun ignoresBriefFlipAndUsesOwnerProfileOnlyAsConfirmation() {
         val self = card.copy(contactId = "owner")
         assertEquals("owner", replay { it !in 18..20 }.split(self, "owner").single().contactId)

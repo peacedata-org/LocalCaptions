@@ -24,6 +24,8 @@ sync_models() {
 
 check() {
   sync_models
+  step "Version and release notes"
+  python3 tools/release.py
   step "Model artifacts (SHA-256)"
   python3 tools/provision_models.py >/dev/null
   step "Voice benchmark scoring (no corpus required)"

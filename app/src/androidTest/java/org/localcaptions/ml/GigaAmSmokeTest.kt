@@ -29,7 +29,7 @@ class GigaAmSmokeTest {
                 val first = feed(engine, "gigaam-public", samples)
                 assertTrue("Expected streaming partial before final", first.any { !it.isFinal && it.text.isNotBlank() })
                 assertTrue("Expected final reference speech", first.any { it.isFinal && it.text.contains("бригад", ignoreCase = true) })
-                assertTrue(first.all { !it.exactWordTimings && it.words.isEmpty() })
+                assertEmissionTimings(first)
                 assertTrue(first.all { it.startMs in 0L..6000L && it.endMs in it.startMs..6000L })
                 assertTrue("Flush must be idempotent", engine.flush().isEmpty())
                 val oldIds = first.map { it.segmentId }.toSet()
@@ -38,6 +38,7 @@ class GigaAmSmokeTest {
                 assertNull(engine.finalResult())
                 val origin = 100_000L
                 val second = feed(engine, "gigaam-public", samples, origin)
+                assertEmissionTimings(second)
                 assertTrue("Reset must not reuse displayed caption IDs", second.none { it.segmentId in oldIds })
                 assertTrue("Reset must preserve the incoming PCM timeline", second.all { it.startMs >= origin * 1000 / 16000 })
                 assertTrue(second.any { it.isFinal && it.text.contains("бригад", ignoreCase = true) })
@@ -55,6 +56,25 @@ class GigaAmSmokeTest {
             }
             Log.i("LocalCaptionsSmoke", "GigaAM public fixture partial/final/reset checks passed")
         } finally { samples.fill(0f) }
+    }
+
+    private fun assertEmissionTimings(results: List<AsrResult>) {
+        assertTrue("Expected emission timings on final reference speech", results.any {
+            it.isFinal && it.text.contains("бригад", ignoreCase = true) && it.emissionWordTimings
+        })
+        for (result in results) {
+            assertFalse("Emission frames are not exact word boundaries", result.exactWordTimings)
+            assertEquals(result.words.isNotEmpty(), result.emissionWordTimings)
+            if (result.words.isEmpty()) continue
+            assertTrue("Emission groups must cover the transcript",
+                result.words.joinToString(" ") { it.text } == result.text.trim().replace(Regex("\\s+"), " "))
+            var previousEnd = result.startMs
+            for (word in result.words) {
+                assertTrue("Invalid emission interval", word.startMs >= previousEnd &&
+                    word.endMs > word.startMs && word.endMs <= result.endMs)
+                previousEnd = word.endMs
+            }
+        }
     }
 
     /** Explicitly opt in with -e gigaamWavPath /app-readable/file.wav; no mic is accessed. */

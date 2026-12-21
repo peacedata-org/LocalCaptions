@@ -72,7 +72,7 @@ class AudioCapture(private val context: Context) : Closeable {
         val requested = preferredId
         onRoute(if (actual == null) "Фактический вход пока неизвестен" else {
             val name = label(actual)
-            if (requested != null && requested != actual.id) "$name · система выбрала другой вход" else name
+            if (differentInput(requested, actual)) "$name · система выбрала другой вход" else name
         })
     }
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
@@ -84,8 +84,9 @@ class AudioCapture(private val context: Context) : Closeable {
     }
     init { manager.registerAudioDeviceCallback(deviceCallback, handler) }
     private fun inputsRaw() = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }
-    fun inputs(): List<AudioInput> = listOf(AudioInput(null, "Автоматически (системный)", "Выбор Android")) +
-        inputsRaw().map { AudioInput(it.id, label(it), "Доступный аудиовход · ${it.productName}", isBluetooth(it)) }.distinctBy { it.id }
+    // Keep every physical port ID for saved preferences; only the picker groups phone ports.
+    fun inputs(): List<AudioInput> = listOf(AudioInput(null, "Автоматически", "Android выберет микрофон сам")) +
+        inputsRaw().mapNotNull { input(it) }.distinctBy { it.id }
     fun builtInId(): Int? = inputsRaw().firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }?.id
     @Synchronized fun selectInput(id: Int?) {
         val device = if (id == null) null else inputsRaw().firstOrNull { it.id == id }
@@ -123,7 +124,11 @@ class AudioCapture(private val context: Context) : Closeable {
         communicationDeviceId = null
     }
     fun start(sessionId: String, requestedInput: Int?, onChunk: (AudioChunk) -> Unit) = startAt(sessionId, requestedInput, 0, onChunk)
-    @Synchronized fun startAt(sessionId: String, requestedInput: Int?, startSample: Long, onChunk: (AudioChunk) -> Unit) {
+    fun startBuiltIn(onChunk: (AudioChunk) -> Unit) {
+        startAt("g2-backup", checkNotNull(builtInId()), 0, onChunk, requireBuiltIn = true)
+    }
+    @Synchronized fun startAt(sessionId: String, requestedInput: Int?, startSample: Long, onChunk: (AudioChunk) -> Unit,
+        requireBuiltIn: Boolean = false) {
         check(!running.get()) { "Микрофон уже занят" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "Разрешите доступ к микрофону" }
         preferredId = requestedInput
@@ -144,7 +149,10 @@ class AudioCapture(private val context: Context) : Closeable {
         catch (e: Exception) { releaseCommunication(); throw e }
         try {
             check(r.state == AudioRecord.STATE_INITIALIZED) { "Не удалось открыть микрофон" }
-            if (!r.setPreferredDevice(device)) onError("Предпочтительный вход не принят Android")
+            if (!r.setPreferredDevice(device)) {
+                check(!requireBuiltIn) { "Built-in microphone unavailable" }
+                onError("Предпочтительный вход не принят Android")
+            }
             r.addOnRoutingChangedListener(routeListener, handler)
             r.registerAudioRecordingCallback(context.mainExecutor, recordingCallback)
             r.startRecording()
@@ -154,7 +162,7 @@ class AudioCapture(private val context: Context) : Closeable {
             resumeCapture = { id -> startAt(sessionId, id, nextSample, onChunk) }
             running.set(true)
             val actual = r.routedDevice
-            onRoute(if (actual == null) "Фактический вход определяется…" else if (requestedInput != null && actual.id != requestedInput)
+            onRoute(if (actual == null) "Фактический вход определяется…" else if (differentInput(requestedInput, actual))
                 "${label(actual)} · система выбрала другой вход" else label(actual))
             thread = Thread({
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
@@ -166,6 +174,9 @@ class AudioCapture(private val context: Context) : Closeable {
                         val count = r.read(data, 0, data.size, AudioRecord.READ_BLOCKING)
                         if (!running.get()) break
                         check(count > 0) { "Захват микрофона прерван ($count)" }
+                        if (requireBuiltIn) check(r.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                            "Android did not route the built-in microphone"
+                        }
                         val pcm = FloatArray(count) { data[it] / 32768f }
                         val chunk = AudioChunk(sessionId, sample, sampleRate, pcm)
                         sample += count
@@ -240,11 +251,29 @@ class AudioCapture(private val context: Context) : Closeable {
         onLevel(0f)
     }
     override fun close() { stop(); manager.unregisterAudioDeviceCallback(deviceCallback) }
-    private fun label(device: AudioDeviceInfo) = when (device.type) {
-        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Микрофон телефона"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth: ${device.productName}"
-        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB: ${device.productName}"
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Проводной микрофон: ${device.productName}"
-        else -> device.productName.toString().ifBlank { "Аудиовход ${device.id}" }
+    private fun differentInput(requested: Int?, actual: AudioDeviceInfo) =
+        requested != null && requested != actual.id && !(actual.type == AudioDeviceInfo.TYPE_BUILTIN_MIC &&
+            inputsRaw().any { it.id == requested && it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC })
+
+    private fun input(device: AudioDeviceInfo) = physicalInput(device.id, device.type, device.productName.toString(), android.os.Build.MODEL)
+    private fun label(device: AudioDeviceInfo) = input(device)?.name ?: "Другой вход Android"
+}
+
+internal const val PHONE_MIC = "Микрофон телефона"
+
+internal fun physicalInput(id: Int, type: Int, product: String, phoneModel: String): AudioInput? {
+    val bluetooth = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+    val kind = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> return AudioInput(id, PHONE_MIC, "")
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth-микрофон"
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB-микрофон"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Микрофон проводной гарнитуры"
+        AudioDeviceInfo.TYPE_LINE_ANALOG -> "Линейный вход"
+        AudioDeviceInfo.TYPE_LINE_DIGITAL -> "Цифровой вход"
+        AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> "Вход HDMI"
+        AudioDeviceInfo.TYPE_DOCK -> "Микрофон док-станции"
+        else -> return null
     }
+    val model = product.trim().takeUnless { it.isBlank() || it.equals(phoneModel, ignoreCase = true) }
+    return AudioInput(id, if (model == null) kind else "$kind: $model", "", bluetooth)
 }

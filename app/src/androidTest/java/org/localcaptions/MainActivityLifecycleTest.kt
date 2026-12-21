@@ -1,6 +1,7 @@
 package org.localcaptions
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.SystemClock
@@ -17,17 +18,38 @@ import org.junit.runner.RunWith
 import org.localcaptions.core.SpeakerMode
 import org.localcaptions.data.PreferenceRepository
 import org.localcaptions.ui.AppActions
+import org.localcaptions.ui.PHONE_CHOICE
 
 /** Real foreground lifecycle and microphone ownership. Never stores PCM, text, logs or screenshots. */
 @RunWith(AndroidJUnit4::class)
 class MainActivityLifecycleTest {
-    @Test fun backgroundPausesCaptureAndForegroundRequiresExplicitResume() {
+    @Test fun backgroundPausesCaptureAndForegroundRequiresExplicitResume() = exerciseConversation(false)
+
+    @Test fun notifiedConversationSurvivesAppSwitchUntilNotificationPause() = exerciseConversation(true)
+
+    private fun exerciseConversation(notified: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val choices = context.getSharedPreferences(MainActivity::class.java.simpleName, Context.MODE_PRIVATE)
+        val original = choices.all[PHONE_CHOICE] as Boolean?
+        try {
+            choices.edit().putBoolean(PHONE_CHOICE, false).apply()
+            runConversation(context, notified)
+        } finally {
+            val editor = choices.edit()
+            if (original == null) editor.remove(PHONE_CHOICE) else editor.putBoolean(PHONE_CHOICE, original)
+            editor.apply()
+        }
+    }
+
+    private fun runConversation(context: Context, notified: Boolean) {
         // Run AudioCaptureDeviceTest first: that test uses the normal Android permission dialog.
         // This lifecycle check does not grant recording permission through shell or hidden APIs.
         assumeTrue("Run after the normal microphone permission test and allow recording in Android",
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         val manager = context.getSystemService(AudioManager::class.java)
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        if (notified) assumeTrue("Allow conversation notifications first", PhoneCaptionService.prepareChannel(context))
+        fun notification() = notifications.activeNotifications.firstOrNull { it.id == 3 }?.notification
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var model: CaptionsViewModel
             lateinit var actions: AppActions
@@ -55,7 +77,19 @@ class MainActivityLifecycleTest {
                 await("Foreground recording did not start") { model.state.value.listening && !model.state.value.busy }
                 await("AudioRecord did not become active") { manager.activeRecordingConfigurations.isNotEmpty() }
 
+                assertTrue(notification() == null)
+                if (notified) scenario.onActivity { model.startPhone(it) }
+                if (notified) await("No conversation notification") { notification() != null }
                 scenario.moveToState(Lifecycle.State.CREATED)
+                if (notified) {
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    assertTrue(model.state.value.listening)
+                    assertTrue(manager.activeRecordingConfigurations.isNotEmpty())
+                    val pause = checkNotNull(notification()).actions.single()
+                    assertEquals("Пауза", pause.title.toString())
+                    checkNotNull(pause.actionIntent).send()
+                    await("Paused notification still visible") { notification() == null }
+                }
                 await("Background failed to pause and release the microphone") {
                     model.state.value.paused && !model.state.value.listening && manager.activeRecordingConfigurations.isEmpty()
                 }

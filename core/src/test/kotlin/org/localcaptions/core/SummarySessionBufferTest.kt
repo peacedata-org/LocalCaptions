@@ -12,6 +12,15 @@ class SummarySessionBufferTest {
     private fun record(buffer: SummarySessionBuffer, values: List<Caption>, bindings: List<SpeakerBinding> = emptyList()) =
         buffer.record(CaptionStoreSnapshot(values, bindings)) { if (it == "one") "Рыжий лис" else "Тихая сова" }
 
+    @Test fun ownerSpeechStaysReadableButIsNeverAnAssignableHistoryVoice() {
+        val self = Contact.self()
+        val b = SummarySessionBuffer().apply { begin(true) }
+        record(b, listOf(c("glasses", 0, G2Owner.SELF), c("phone", 1000, "two", self.id), c("guest", 2000)))
+        val lines = b.snapshot(listOf(self)).utterances
+        assertEquals(listOf("Я", "Я", "Рыжий лис"), lines.map { it.speakerName })
+        assertEquals(listOf(null, null, "one"), lines.map { it.speakerId })
+    }
+
     @Test fun olderReaderCardsRemainInVolatileSessionInputAndFinalReplacesPartial() {
         val b = SummarySessionBuffer().apply { begin(true) }
         record(b, listOf(c("early", 0), c("latest", 1000, text = "Нужно", final = false)))

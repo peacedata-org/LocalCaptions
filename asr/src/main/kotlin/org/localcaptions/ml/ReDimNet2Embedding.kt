@@ -17,9 +17,9 @@ import org.localcaptions.core.normalizeEmbedding
 class ReDimNet2Embedding(
     modelFile: File,
     numThreads: Int = 2,
-    val modelId: String = MODEL_ID,
-    val modelVersion: String = MODEL_VERSION,
-) : AutoCloseable {
+    override val modelId: String = MODEL_ID,
+    override val modelVersion: String = MODEL_VERSION,
+) : SpeakerEmbedding {
     private val env = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     private val inputName: String
@@ -29,7 +29,7 @@ class ReDimNet2Embedding(
     init {
         require(modelFile.isFile) { "ReDimNet2 model not found: ${modelFile.path}" }
         val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(numThreads)
+            setIntraOpNumThreads(numThreads); setInterOpNumThreads(1)
             addConfigEntry("session.intra_op.allow_spinning", "0")
         }
         session = opts.use { env.createSession(modelFile.absolutePath, it) }
@@ -38,14 +38,14 @@ class ReDimNet2Embedding(
     }
 
     /** Enrollment-grade extraction (>= 1.5 s of 16 kHz mono PCM). */
-    fun extract(samples: FloatArray, sampleRate: Int = 16_000): FloatArray {
+    override fun extract(samples: FloatArray, sampleRate: Int): FloatArray {
         check(!closed)
         require(sampleRate == 16_000 && samples.size >= 24_000) { "Нужно не менее 1,5 с речи (16 кГц)" }
         return compute(samples)
     }
 
     /** Short probe for live caption tracking (>= 0.7 s of 16 kHz mono PCM), never for enrollment. */
-    fun captionVector(samples: FloatArray): FloatArray {
+    override fun captionVector(samples: FloatArray): FloatArray {
         check(!closed)
         require(samples.size >= 11_200) { "Слишком короткий фрагмент для ReDimNet2" }
         return compute(samples)
@@ -56,7 +56,8 @@ class ReDimNet2Embedding(
         val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(samples), longArrayOf(1L, samples.size.toLong()))
         return tensor.use { input ->
             session.run(mapOf(inputName to input)).use { result ->
-                val raw = (result[0].value as Array<FloatArray>)[0]
+                val raw = (result[0].value as Array<*>).single() as FloatArray
+                require(raw.size == 192)
                 normalizeEmbedding(raw)
             }
         }

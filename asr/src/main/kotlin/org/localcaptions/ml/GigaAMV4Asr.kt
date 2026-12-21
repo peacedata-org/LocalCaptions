@@ -21,6 +21,9 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
     private var silenceSamples = 0L
     private var partial: AsrResult? = null
     private var lastFinal: AsrResult? = null
+    private var recentFinals = ""
+    @Volatile var loopRecoveries = 0
+        private set
     private var finished = false
     private var closed = false
     private var started = false
@@ -29,6 +32,7 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
         check(!closed)
         engine.reset()
         this.sessionId = sessionId
+        recentFinals = ""
         generation++; segment = 0; originMs = null; latestEndMs = 0; expectedSample = null
         committedChars = 0; lastTokenCount = 0; lastTokenEndMs = 0
         silenceSamples = 0; partial = null; lastFinal = null; finished = false; started = true
@@ -46,45 +50,36 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
         val energy = if (chunk.pcm.isEmpty()) 0.0 else chunk.pcm.sumOf { it.toDouble() * it } / chunk.pcm.size
         silenceSamples = if (energy < 0.000004) silenceSamples + chunk.pcm.size else 0
         val output = engine.accept(chunk.pcm, false)
-        if (output.totalTokensEmitted != lastTokenCount) { lastTokenCount = output.totalTokensEmitted; lastTokenEndMs = latestEndMs }
-        val looping = hasRepetitionLoop(output.text)
-        val quietEndpoint = silenceSamples >= 19200 && latestEndMs - lastTokenEndMs >= 1000
-        val results = publish(output, force = looping)
-        val elapsedSinceOrigin = latestEndMs - (originMs ?: latestEndMs)
-        if (looping || (quietEndpoint && elapsedSinceOrigin >= 60_000L)) {
-            refreshEngine()
+        val changed = output.totalTokensEmitted != lastTokenCount
+        if (changed) { lastTokenCount = output.totalTokensEmitted; lastTokenEndMs = latestEndMs }
+        val looping = changed && hasGigaAmLoop(recentFinals + output.text.substring(committedChars))
+        val quietRefresh = quietEndpoint && latestEndMs - checkNotNull(originMs) >= 60_000L
+        if (!looping && !quietRefresh) {
+            val results = publish(output, force = false)
+            if (quietEndpoint) recentFinals = ""
+            return results
         }
-        return results
-    }
 
-    private fun refreshEngine() {
+        if (looping) loopRecoveries++
+        // Drain pending mel frames first. The drained ledger already includes the current output.
+        val results = publish(engine.accept(FloatArray(0), true), force = true)
         engine.reset()
         originMs = latestEndMs
         committedChars = 0
         lastTokenCount = 0
         lastTokenEndMs = latestEndMs
         silenceSamples = 0
+        recentFinals = ""
         partial = null
+        return results
     }
 
-    private fun hasRepetitionLoop(text: String): Boolean {
-        val words = text.trim().lowercase().split(Regex("[\\s,.;:!?\"'«»()]+")).filter { it.isNotEmpty() }
-        if (words.size < 4) return false
-        val n = words.size
-        // 1-word repetition (e.g. "пришла пришла пришла ...")
-        if (words[n - 1] == words[n - 2] && words[n - 2] == words[n - 3] && words[n - 3] == words[n - 4]) return true
-        if (n >= 5 && words[n - 2] == words[n - 3] && words[n - 3] == words[n - 4] && words[n - 4] == words[n - 5]) return true
-        // 2-word cycle repetition (e.g. "okay yeah okay yeah okay yeah")
-        if (n >= 6 && words[n - 1] == words[n - 3] && words[n - 3] == words[n - 5] &&
-            words[n - 2] == words[n - 4] && words[n - 4] == words[n - 6]) return true
-        return false
-    }
+    private val quietEndpoint get() = silenceSamples >= 19200 && latestEndMs - lastTokenEndMs >= 1000
 
     private fun publish(output: GigaAmEngine.Output, force: Boolean): List<AsrResult> {
         val results = mutableListOf<AsrResult>()
         val origin = originMs ?: 0L
         var cursor = committedChars
-        val quietEndpoint = silenceSamples >= 19200 && latestEndMs - lastTokenEndMs >= 1000
         while (cursor < output.text.length) {
             var firstChar = cursor
             while (firstChar < output.text.length && output.text[firstChar].isWhitespace()) firstChar++
@@ -110,7 +105,10 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
                 val result = AsrResult("$sessionId:gigaam:$generation:$segment", start, end, text,
                     words = words, isFinal = final, emissionWordTimings = words.isNotEmpty())
                 results += result
-                if (final) { segment++; lastFinal = result; partial = null } else partial = result
+                if (final) {
+                    segment++; lastFinal = result; partial = null
+                    recentFinals = (recentFinals + text + " ").takeLast(128)
+                } else partial = result
             } else partial = null
             if (!final) break
             check(lastChar > cursor) { "GigaAM publication did not advance" }
@@ -136,5 +134,22 @@ class GigaAMV4Asr(modelDir: File, numThreads: Int = 2) : StreamingAsr {
     override fun close() {
         if (closed) return
         closed = true; engine.close(); partial = null; lastFinal = null
+        recentFinals = ""
+    }
+}
+
+private val gigaAmWord = Regex("""[\p{L}\p{N}]+""")
+
+/** Only completed words count: the last subword may still grow on the next frame. */
+internal fun hasGigaAmLoop(text: String): Boolean {
+    val tail = text.takeLast(256)
+    val words = gigaAmWord.findAll(tail)
+        .filter { it.range.last < tail.lastIndex }
+        .map { it.value.lowercase() }.toList()
+    return (1..2).any { period ->
+        val count = if (period == 1) 4 else 6
+        words.size >= count && (words.size - count + period until words.size).all {
+            words[it] == words[it - period]
+        }
     }
 }

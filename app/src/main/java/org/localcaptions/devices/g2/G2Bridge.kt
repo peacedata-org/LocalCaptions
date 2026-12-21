@@ -14,8 +14,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 
-/** 2 s of 50 ms frames. */
-internal const val G2_AUDIO_FRAMES = 40
+internal const val G2_AUDIO_FRAMES = 40 // 2 s of 50 ms audio
 
 /** WebSocket exists only while explicitly enabled. Never binds a wildcard interface. */
 internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink, Closeable {
@@ -36,7 +35,10 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     @Volatile var generation = 0L
         private set
     @Volatile var onControl: (G2Control) -> Unit = {}
+    @Volatile var onTransportLost: () -> Unit = {}
+    private var stopped = false
     @Volatile var onFailure: () -> Unit = {}
+    @Volatile var onSent: (String) -> Unit = {}
     private var lastFrameNs: Long? = null
 
     // null: no client; MAX_VALUE: client has not sent audio yet.
@@ -44,7 +46,15 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         if (client == null) null else lastFrameNs?.let { (System.nanoTime() - it) / 1_000_000 } ?: Long.MAX_VALUE
     }
     private var client: WebSocket? = null
-    private var snapshot = snapshotJson(CaptionSnapshot(emptyList()))
+    private var latest = CaptionSnapshot(emptyList())
+    private var battery: Int? = null
+    private var sound: String? = null
+    private var snapshot = snapshotJson(latest)
+    fun status(percent: Int?, signal: String?) = synchronized(lock) {
+        if (battery == percent && sound == signal) return@synchronized
+        battery = percent; sound = signal
+        if (streaming) publish(latest)
+    }
     private val heads = java.util.TreeMap<Long, G2Control.Head>()
     private var sequence: Long? = null
     private var streaming = false
@@ -56,7 +66,14 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         nextSample = null
         audio.cancel()
         audio = Channel(G2_AUDIO_FRAMES)
-        snapshot = snapshotJson(CaptionSnapshot(emptyList()))
+        latest = CaptionSnapshot(emptyList())
+        sound = null
+        snapshot = snapshotJson(latest, battery)
+    }
+    private fun disconnect() {
+        val lost = streaming
+        sequence = null; streaming = false; pendingGap = false; discardAudio()
+        if (lost) onTransportLost()
     }
     fun sink(epoch: Long) = object : CaptionSink {
         override fun publish(snapshot: CaptionSnapshot) = synchronized(lock) {
@@ -65,21 +82,22 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     }
     private val server = object : WebSocketServer(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)) {
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
-            synchronized(lock) {
-                val replacing = client != null
-                client?.close(1000, "replaced")
+            val previous = synchronized(lock) {
+                if (stopped) return
+                val old = client
                 client = conn
-                sequence = null; streaming = false; pendingGap = false; discardAudio()
-                if (replacing) onControl(G2Control.Stop)
-                conn.send(snapshot)
+                disconnect()
+                conn.send(snapshot); onSent(snapshot)
+                old
             }
+            previous?.close(1000, "replaced")
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             android.util.Log.i("G2", "closed code=$code remote=$remote reason=$reason")
             synchronized(lock) {
                 if (client !== conn) return
-                client = null; sequence = null; streaming = false; pendingGap = false; discardAudio()
-                onControl(G2Control.Stop)
+                client = null
+                disconnect()
             }
         }
         override fun onMessage(conn: WebSocket, message: String) {
@@ -134,24 +152,29 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         scope.launch {
             while (isActive) {
                 delay(3_000)
-                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.send(snapshot) } }
+                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.let { it.send(snapshot); onSent(snapshot) } } }
             }
         }
     }
     override fun publish(snapshot: CaptionSnapshot) {
-        val json = snapshotJson(snapshot)
         synchronized(lock) {
+            latest = snapshot
+            val json = snapshotJson(snapshot, battery, sound)
             if (json == this.snapshot && snapshot.captions.isNotEmpty()) return
             this.snapshot = json
-            runCatching { client?.takeUnless { it.hasBufferedData() }?.send(json) }
+            runCatching { client?.takeUnless { it.hasBufferedData() }?.let { it.send(json); onSent(json) } }
         }
     }
     fun clear() = publish(CaptionSnapshot(emptyList()))
     override fun close() {
-        clear()
         // onClose enters lock while Java-WebSocket holds its connection monitor.
         // Never take those locks in reverse order when both endpoints close.
-        val closing = synchronized(lock) { client.also { client = null } }
+        val closing = synchronized(lock) {
+            stopped = true
+            clear()
+            streaming = false
+            client.also { client = null }
+        }
         closing?.close(1000, "stopped")
         audio.close()
         scope.cancel()

@@ -38,6 +38,33 @@ class G2SnapshotsTest {
         assertEquals("t1", G2Snapshots().build(listOf(second), emptySet()).captions.single().turnId)
     }
 
+    @Test fun emptyDisplayClearsTheGlassesWithoutLosingTurnIds() {
+        val mapper = G2Snapshots()
+        val rows = listOf(UiCaption("me", G2Owner.SELF, "Я", "да", isSelf = true))
+        val before = mapper.build(rows, emptySet())
+        assertTrue(mapper.build(emptyList(), emptySet()).captions.isEmpty())
+        assertEquals(before, mapper.build(rows, emptySet()))
+    }
+
+    @Test fun ownerOnlyKeepsGuestDirectionsOnOneNeutralTrackWithoutNamesOrMutes() {
+        val mapper = G2Snapshots()
+        val guest = UiCaption("a", "slot1", "Анна", "раз", contactId = "secret")
+        val self = UiCaption("b", "slot2", "владелец", "два", isSelf = true)
+        val input = listOf(guest, self, guest.copy(id = "c", speakerId = "slot3", contactId = null),
+            self.copy(id = "d", overlap = true), self.copy(id = "e", uncertain = true))
+        val before = mapper.build(input, emptySet()) { 45 }.captions
+        val rows = mapper.build(input, setOf("slot1", G2Owner.SELF), ownerOnly = true) { if (it.id == "a") -45 else 30 }.captions
+        assertEquals(before.map { it.turnId }, rows.map { it.turnId })
+        assertEquals(input.map { it.text }, rows.map { it.text })
+        assertEquals("Я", rows[1].speakerName)
+        assertEquals(ExternalSpeakerKind.SELF, rows[1].speaker.kind)
+        assertEquals(listOf(-45, null, 30, 30, 30), rows.map { it.direction })
+        assertTrue(rows.all { !it.muted && it.speaker.icon == null })
+        assertTrue(rows.filterIndexed { i, _ -> i != 1 }.all {
+            it.speaker == rows.first().speaker && it.speaker.kind == ExternalSpeakerKind.UNKNOWN && it.speakerName == "Собеседник"
+        })
+    }
+
     @Test fun unknownAndOverlappingNeverExposeAName() {
         val row = UiCaption("c", "private:1:1", "Имя", "текст", overlap = true)
         val result = G2Snapshots().build(listOf(row), emptySet()).captions.single()
