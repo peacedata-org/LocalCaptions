@@ -75,6 +75,9 @@ data class UiEnrollment(
 
 data class AppUiState(
     val g2Enabled: Boolean = false,
+    val phoneFallback: Boolean = false,
+    val devicePlayback: Boolean = false,
+    val sound: String? = null,
     val g2Stopped: Boolean = false,
     val glasses: GlassesStatus? = null,
     val dictation: Boolean = false,
@@ -108,6 +111,11 @@ data class AppUiState(
     val activeMode: SpeakerMode? = null,
 )
 
+internal const val G2_NOTICE = "Очки заменят микрофон телефона. Если во время разговора пропадёт связь с очками, автоматически включится микрофон телефона. Пока очки включены, другие приложения на телефоне могут получить субтитры и имена без пароля."
+
+internal val AppUiState.fallbackStatus: String?
+    get() = if (phoneFallback) "Включён резервный микрофон телефона" else null
+
 internal val AppUiState.canChooseG2VoiceModel: Boolean
     get() = preferencesLoaded && !busy && !listening && !paused && enrollment == null
 
@@ -115,6 +123,7 @@ internal val AppUiState.canChooseG2VoiceModel: Boolean
 data class AppActions(
     val g2FrameAgeMs: () -> Long? = { null },
     val onG2: (Boolean) -> Unit = {},
+    val onDevicePlayback: () -> Unit = {},
     val onG2VoiceModel: (VoiceModel) -> Unit = {},
     val onDictation: (Boolean) -> Unit = {},
     val onFinishOnboarding: () -> Unit = {},

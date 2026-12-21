@@ -12,8 +12,8 @@ android {
         applicationId = "org.localcaptions"
         minSdk = 34
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
         buildConfigField("String", "HTP_SOC", "\"$soc\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a") }

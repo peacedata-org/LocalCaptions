@@ -9,6 +9,7 @@
     <!-- Local file-based LiteRT inference has no model-download foreground service. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" tools:node="remove" />
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
     <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="Пара слов" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/Theme.LocalCaptions" android:supportsRtl="true" android:usesCleartextTraffic="false">
@@ -19,6 +20,7 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/report_paths" />
         </provider>
+        <service android:name=".PlaybackService" android:foregroundServiceType="mediaProjection" android:exported="false" />
         <service android:name=".CaptionService" android:foregroundServiceType="microphone" android:exported="false" />
         <service android:name=".ml.NpuCompiler" android:process=":npu_compiler" android:exported="false" />
     </application>

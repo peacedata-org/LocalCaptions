@@ -166,12 +166,14 @@ internal fun CaptionReader(
         Column(Modifier.fillMaxSize().padding(bottom = 52.dp).then(if (locked) Modifier.clearAndSetSemantics { } else Modifier).testTag("caption-reader").semantics {
             contentDescription = "Лента субтитров"; customActions = accessibilityActions
         }) {
-            ReaderHeader(safeContent, identified, state.error ?: if (state.g2Enabled && state.paused) "Субтитры на паузе" else if (identified.isEmpty() && state.captions.isEmpty())
+            ReaderHeader(safeContent, identified, state.sound ?: state.error ?: if (state.g2Enabled && state.paused) "Субтитры на паузе" else if (identified.isEmpty() && state.captions.isEmpty())
                 (if (state.listening) "Слушаю…" else state.status) else null, ::marker, openControls, ::muted, { c ->
                     val contact = state.contacts.firstOrNull { it.id == c.contactId }
                     if (contact == null) c.speakerId?.let(actions.onMuteVoice) else actions.onSaveContact(contact.copy(type =
                         if (muted(c)) ContactType.NORMAL else ContactType.EXCLUDED))
                 }, onSpeaker, state.glasses)
+            if (state.devicePlayback) Text("Звук устройства", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            state.fallbackStatus?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
             HorizontalDivider()
             val foreground = MaterialTheme.colorScheme.onSurface
             val gray = MaterialTheme.colorScheme.onSurfaceVariant
@@ -260,7 +262,8 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 ReaderRow({ context.openEven() }) {
                     Glyph(R.drawable.reader_glasses); Text("Открыть Even", Modifier.weight(1f)); Glyph(R.drawable.reader_right)
                 }
-                if (!state.g2Enabled) Detail("Очки заменят микрофон телефона. Другие приложения на телефоне смогут получать субтитры и имена без пароля.")
+                state.fallbackStatus?.let { Detail(it) }
+                if (!state.g2Enabled) Detail(G2_NOTICE)
                 else state.glasses?.let { GlassesHint(it) }
             }
             Group(people)
@@ -278,7 +281,15 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                     Glyph(R.drawable.reader_type); Text("Размер текста", Modifier.weight(1f))
                     CaptionSizeControls(state.preferences.textSizeSp, actions.onTextSize)
                 }
-                if (!state.g2Enabled) {
+                if (!state.g2Enabled && !state.devicePlayback) {
+                    HorizontalDivider()
+                    ReaderRow(if (!state.busy && state.enrollment == null) ({ actions.onDevicePlayback(); onClose() }) else null) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Звук устройства")
+                            Detail("Видео и музыка, если приложение разрешает. Не звонки.")
+                        }
+                        Glyph(R.drawable.reader_right)
+                    }
                     HorizontalDivider()
                     ReaderRow(onMicrophone) {
                         Glyph(R.drawable.reader_mic); Text("Микрофон", Modifier.weight(1f))

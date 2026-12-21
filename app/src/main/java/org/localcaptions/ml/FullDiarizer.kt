@@ -1,7 +1,9 @@
 package org.localcaptions.ml
 
 import android.util.Log
+import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.Environment
+import java.util.Locale
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -12,6 +14,18 @@ import org.localcaptions.ml.nemotron.MelFrontend
 import org.localcaptions.ml.nemotron.Nemotron3Diarizer
 import org.localcaptions.core.fullSpeakerActivity
 import org.localcaptions.ml.nemotron.Step
+
+internal fun nemotronSummary(requestedHtp: Boolean, usingHtp: Boolean, step: Step?): String {
+    val encoder = when {
+        usingHtp -> "HTP"
+        requestedHtp -> "GPU(HTP fallback)"
+        else -> "GPU"
+    }
+    val backend = "A=GPU B=$encoder"
+    if (step == null) return backend
+    return backend + String.format(Locale.ROOT, " A/B/step=%.2f/%.2f/%.2fms",
+        step.frontendMs, step.encoderMs, step.totalMs)
+}
 
 interface FullDiarizer : AutoCloseable {
     fun start(sessionId: String, startMs: Long = 0)
@@ -52,6 +66,11 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
     private val environment = backend.first
     private val engine = backend.second
     val encoderAccelerator get() = engine.encoderAccelerator
+    private val requestedHtp = hexagon != null
+    private fun summary(step: Step?) = nemotronSummary(requestedHtp, encoderAccelerator == Accelerator.NPU, step)
+    @Volatile private var snapshot = summary(null)
+    /** Last completed streaming step; readers never access the thread-confined engine. */
+    val diagnosticSummary: String get() = snapshot
     private var diarizer: Nemotron3Diarizer? = null
     private var sessionId = ""
     private var epoch = 0
@@ -69,6 +88,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
         this.sessionId = sessionId
         originMs = startMs
         expectedSample = null
+        snapshot = summary(null)
         epoch++
         finished = false
         diarizer?.clearSignal()
@@ -80,13 +100,17 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
 
     /** Called on the engine owner thread. Keep enrollment out of the conversation's speaker cache. */
     fun singleSpeaker(audio: AudioChunk): Boolean {
+        val before = encoderAccelerator
         val phrase = newStream()
         return try {
             val activity = (phrase.push(audio.pcm) + phrase.finish()).flatMap { step ->
                 fullSpeakerActivity(audio.sessionId, 0, audio.startMs + step.firstFrame * 10L, step.numFrames, step.logits)
             }
             activity.isNotEmpty() && activity.all { !it.overlap && it.sessionSpeakerId == activity.first().sessionSpeakerId }
-        } finally { phrase.clearSignal() }
+        } finally {
+            if (before != encoderAccelerator) snapshot = summary(null)
+            phrase.clearSignal()
+        }
     }
 
     override fun acceptAudio(chunk: AudioChunk): List<SpeakerActivity> {
@@ -110,6 +134,7 @@ class NemotronFullDiarizer(private val modelDir: File, hexagon: ModelRepository.
     }
 
     private fun activities(steps: List<Step>): List<SpeakerActivity> = buildList {
+        steps.lastOrNull()?.let { snapshot = summary(it) }
         for (step in steps) {
             onPosteriorStep?.invoke(originMs + step.firstFrame * 10L, step.numFrames, step.logits.copyOf())
             addAll(fullSpeakerActivity(sessionId, epoch, originMs + step.firstFrame * 10L,

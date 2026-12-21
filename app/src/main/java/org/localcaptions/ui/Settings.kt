@@ -48,7 +48,7 @@ internal fun GlassesSwitch(state: AppUiState, actions: AppActions) {
             Text("Очки Even G2", style = MaterialTheme.typography.titleMedium)
             Text(state.glasses?.label ?: "Выключены")
         }
-        Switch(state.g2Enabled, actions.onG2, enabled = !state.busy && state.enrollment == null,
+        Switch(state.g2Enabled, actions.onG2, enabled = !state.busy && !state.devicePlayback && state.enrollment == null,
             modifier = Modifier.semantics { contentDescription = "Очки Even G2" })
     }
 }
@@ -87,7 +87,8 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         HorizontalDivider()
         GlassesSwitch(state, actions)
         state.glasses?.let { GlassesHint(it) }
-        Text("Очки заменят микрофон телефона. Пока они включены, другие приложения на телефоне могут получить субтитры и имена без пароля.",
+        state.fallbackStatus?.let { Text(it) }
+        Text(G2_NOTICE,
             style = MaterialTheme.typography.bodyMedium)
         val defaultOwnerId = state.contacts.firstOrNull { it.isSelf }?.id
         val selectedWearerId = state.preferences.wearerContactId ?: defaultOwnerId

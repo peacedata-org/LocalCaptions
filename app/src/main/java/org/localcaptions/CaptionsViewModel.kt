@@ -45,6 +45,14 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     var debugInputWav by runtime::debugInputWav
     fun actions(requestMicrophone: (() -> Unit) -> Unit) = runtime.actions(requestMicrophone)
     fun showError(message: String) = runtime.showError(message)
+    val blockAutoMic get() = runtime.blockAutoMic
+    private var awaitingPlayback = false
+    fun requestPlayback(): Boolean {
+        if (awaitingPlayback || !runtime.preparePlayback()) return false
+        awaitingPlayback = true
+        return true
+    }
+    fun consumePlaybackRequest() = awaitingPlayback.also { awaitingPlayback = false }
     fun autoStart() = runtime.autoStart()
     private val owner = Any()
     fun onForeground() = runtime.onForeground(owner)

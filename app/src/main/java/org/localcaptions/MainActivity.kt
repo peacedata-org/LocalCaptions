@@ -41,6 +41,35 @@ class MainActivity : ComponentActivity() {
         val pending = pendingMicrophone; pendingMicrophone = null
         if (granted) pending?.invoke() else model.showError("Без разрешения на микрофон субтитры не смогут услышать речь. Разрешение запрашивается только для записи.")
     }
+    private val projection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (!model.consumePlaybackRequest()) return@registerForActivityResult
+        val grant = result.data
+        if (result.resultCode != RESULT_OK || grant == null) {
+            model.showError("Доступ к звуку устройства отменён.")
+        } else runCatching {
+            startForegroundService(Intent(this, PlaybackService::class.java).putExtra("grant", grant))
+        }.onFailure { model.showError("Не удалось запустить звук устройства.") }
+    }
+    private fun askProjection() {
+        runCatching {
+            projection.launch(getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                .createScreenCaptureIntent())
+        }.onFailure {
+            model.consumePlaybackRequest()
+            model.showError("Не удалось запросить доступ к звуку устройства.")
+        }
+    }
+    private val playbackPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) askProjection() else {
+            model.consumePlaybackRequest()
+            model.showError("Для звука устройства Android требует разрешение на запись аудио.")
+        }
+    }
+    private fun requestPlayback() {
+        if (!model.requestPlayback()) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) askProjection()
+        else playbackPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -80,7 +109,8 @@ class MainActivity : ComponentActivity() {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { Onboarding(state, actions) }
                 return@setContent
             }
-            CaptionsApp(state, actions.copy(onShareReport = { minutes, parts ->
+            CaptionsApp(state, actions.copy(onDevicePlayback = ::requestPlayback,
+                onStart = if (state.devicePlayback) ::requestPlayback else actions.onStart, onShareReport = { minutes, parts ->
                 lifecycleScope.launch {
                     val send = model.report(minutes, parts) ?: return@launch
                     if (resumed) runCatching { startActivity(Intent.createChooser(send, "Отправить отчёт")) }
@@ -91,6 +121,7 @@ class MainActivity : ComponentActivity() {
                 else actions.onInput(id)
             }), resumed = resumed, onAutoStart = {
                 when {
+                    model.blockAutoMic && !state.preferences.g2Enabled -> Unit
                     BuildConfig.DEBUG && model.debugInputWav != null -> model.autoStart()
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> model.autoStart()
                     !requestedAutomatically && pendingMicrophone == null -> {

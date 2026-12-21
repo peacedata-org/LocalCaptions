@@ -68,13 +68,88 @@ internal class CaptionRuntime(private val app: Application) {
         @Volatile var output: CaptionSink? = null
         var tracks = G2Snapshots()
         val features = G2Features()
-        val input = G2Input { frame -> reports.frame(frame); features.add(frame); pipeline.acceptExternal(frame) }
+        private val timeline = G2AudioTimeline()
+        private val recovery = G2Recovery()
+        @Volatile private var phoneToken: Any? = null
+        private var watching: Job? = null
+        @Volatile private var shuttingDown = false
+        @Volatile private var blocked = true
+        private var lastConversationMs = 0L
+        fun blockBackup() {
+            blocked = true
+            if (phoneToken != null) capture.requestStop()
+        }
+        private fun battery() = app.getSystemService(android.os.BatteryManager::class.java)
+            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+        private var charge: Int? = null
+        fun status() = device.status(charge, state.value.sound)
+        val input = G2Input { frame ->
+            lastConversationMs = android.os.SystemClock.elapsedRealtime()
+            recovery.frame()
+            val aligned = timeline.glasses(frame)
+            reports.frame(aligned); features.add(aligned); pipeline.acceptExternal(aligned)
+        }
 
-        fun pause(value: Boolean) {
+        private suspend fun releasePhone() {
+            if (phoneToken == null) return
+            phoneToken = null
+            withContext(NonCancellable + Dispatchers.IO) { capture.stop() }
+            reports.log("fallback phone stopped", true)
+            update { it.copy(phoneFallback = false, status = "Ожидание звука с очков") }
+        }
+
+        suspend fun suspendBackup() {
+            recovery.suspendCapture()
+            releasePhone()
+        }
+
+        private suspend fun checkInput() {
+            val current = state.value
+            val age = android.os.SystemClock.elapsedRealtime() - lastConversationMs
+            if (!recovery.takeOver(age, current.listening, blocked || shuttingDown || session !== this || output == null ||
+                    current.paused || current.busy || current.g2Stopped || current.enrollment != null ||
+                    sampleWatch != null || current.dictation || phoneToken != null)) return
+            val token = Any()
+            phoneToken = token
+            reports.log("fallback phone requested ageMs=$age", true)
+            try {
+                withContext(Dispatchers.IO) {
+                    if (blocked || shuttingDown) return@withContext
+                    capture.startBuiltIn { chunk ->
+                        if (blocked || shuttingDown || phoneToken !== token) return@startBuiltIn
+                        val frame = timeline.phone(chunk)
+                        reports.samples(AudioChunk(chunk.sessionId, frame.startSample, 16000, chunk.pcm), ReportPart.TALK, false)
+                        pipeline.acceptExternal(frame, phone = true)
+                    }
+                }
+                if (blocked || shuttingDown) { suspendBackup(); return }
+                update { it.copy(phoneFallback = true, status = "Микрофон телефона", error = null) }
+            } catch (failure: Exception) {
+                suspendBackup()
+                if (failure is CancellationException) throw failure
+                logFailure("G2.phoneFallback", failure)
+                showError("Пропал звук очков. Микрофон телефона недоступен. Проверьте подключение Even.")
+            }
+        }
+
+        private fun watchAudio() {
+            watching?.cancel()
+            watching = sessionScope.launch {
+                while (isActive) {
+                    delay(200)
+                    if (phoneToken == null && (device.frameAgeMs() ?: Long.MAX_VALUE) >= 1200)
+                        operations.withLock { checkInput() }
+                }
+            }
+        }
+
+        suspend fun pause(value: Boolean) {
             input.pause(value)
+            if (value) { blockBackup(); suspendBackup() } else blocked = false
             update { it.copy(listening = !value && output != null, paused = value,
                 status = when {
                     value -> "Субтитры на паузе · очки подключены"
+                    phoneToken != null -> "Микрофон телефона"
                     output == null -> "Ожидание подключения очков"
                     else -> "Звук с очков Even G2"
                 }) }
@@ -82,6 +157,7 @@ internal class CaptionRuntime(private val app: Application) {
 
         suspend fun endConversation() {
             input.pause(true)
+            suspendBackup()
             synchronized(this@CaptionRuntime) {
                 update { it.copy(g2Stopped = true, listening = false, paused = false, busy = true) }
                 device.clear()
@@ -117,6 +193,7 @@ internal class CaptionRuntime(private val app: Application) {
         }
 
         private suspend fun startRecognition(dictation: Boolean) {
+            timeline.reset()
             val ready = state.value
             pipeline.startExternal(ready.preferences.g2StartMode(ready.fullModeAvailable, dictation), features::vad)
             tracks = G2Snapshots()
@@ -124,6 +201,8 @@ internal class CaptionRuntime(private val app: Application) {
         }
 
         private suspend fun endExternal() {
+            watching?.cancel(); watching = null
+            suspendBackup()
             output = null
             if (sampleWatch != null) lostSampleLocked()
             receiver?.cancelAndJoin()
@@ -148,24 +227,55 @@ internal class CaptionRuntime(private val app: Application) {
                     if (session === this@G2Session) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
                 } }
                 device.onSent = reports::sent
+                sessionScope.launch {
+                    while (isActive) {
+                        charge = runCatching { battery() }.getOrNull()
+                        status()
+                        delay(60_000)
+                    }
+                }
+                device.onTransportLost = {
+                    reports.log("G2 transport lost", true)
+                    sessionScope.launch { operations.withLock {
+                        if (session === this@G2Session && sampleWatch != null) lostSampleLocked()
+                        else checkInput()
+                    } }
+                }
                 device.onControl = { control ->
+                    if (control == G2Control.Stop) blockBackup()
                     if (control !is G2Control.Head) reports.log("G2 control=${control.javaClass.simpleName}")
                     val epoch = device.generation
                     if (control != G2Control.Gap) sessionScope.launch { operations.withLock session@{
-                        if (session !== this@G2Session || device.generation != epoch) return@session
-                        endExternal()
-                        if (control !is G2Control.Start) return@session
+                        if (session !== this@G2Session) return@session
+                        if (control !is G2Control.Start) { endExternal(); return@session }
+                        if (device.generation != epoch) return@session
+                        val continuing = output != null && !state.value.g2Stopped &&
+                            state.value.dictation == (control.mode == G2Mode.DICTATION)
+                        if (continuing) {
+                            if (sampleWatch != null) lostSampleLocked()
+                            receiver?.cancelAndJoin()
+                            timeline.reconnect()
+                        } else endExternal()
                         try {
                             val stopped = state.value.g2Stopped
-                            if (!stopped) startRecognition(control.mode == G2Mode.DICTATION)
+                            if (!stopped && !continuing) startRecognition(control.mode == G2Mode.DICTATION)
                             if (device.generation != epoch) return@session
                             output = device.sink(epoch)
                             if (!stopped) pause(input.paused)
                             val source: ExternalAudioSource = device
                             val frames = source.frames
                             if (device.generation != epoch) return@session
-                            receiver = sessionScope.launch(Dispatchers.Default) {
-                                frames.collect(input::accept)
+                            watchAudio()
+                            receiver = sessionScope.launch {
+                                frames.collect { frame ->
+                                    if (device.generation != epoch || shuttingDown) return@collect
+                                    if (phoneToken != null) operations.withLock {
+                                        if (device.generation != epoch) return@collect
+                                        releasePhone()
+                                        update { it.copy(status = "Звук с очков Even G2") }
+                                    }
+                                    if (device.generation == epoch && !shuttingDown) input.accept(frame)
+                                }
                             }
                         } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) {
                             endExternal()
@@ -179,6 +289,8 @@ internal class CaptionRuntime(private val app: Application) {
         }
 
         fun finish(disable: Boolean, done: () -> Unit) {
+            shuttingDown = true
+            blockBackup()
             scope.launch {
                 try {
                     operations.withLock {
@@ -253,6 +365,7 @@ internal class CaptionRuntime(private val app: Application) {
         scope.launch {
             state.map { ui ->
                 "listening=${ui.listening} paused=${ui.paused} g2=${ui.g2Enabled} mode=${ui.activeMode} " +
+                    "backup=${ui.phoneFallback} playback=${ui.devicePlayback} " +
                     "voice=${ui.preferences.voiceModel(ui.g2Enabled).id} asr=${ui.preferences.asrModel} npu=${ui.npu.status} " +
                     "dictation=${ui.dictation} calibrated=${ui.preferences.wearerProfileId != null} error=${ui.error != null}"
             }.distinctUntilChanged().collect { reports.log(it) }
@@ -274,7 +387,7 @@ internal class CaptionRuntime(private val app: Application) {
         capture.onRoute = { name ->
             val previous = state.value.actualInput
             update { it.copy(actualInput = name) }
-            if (state.value.listening && previous != name) scope.launch {
+            if (session == null && state.value.listening && previous != name) scope.launch {
                 operations.withLock {
                     runCatching { pipeline.resetSpeakerEpoch() }.onFailure { logFailure("VM.resetEpoch", it); showError("Определение голосов после смены микрофона недоступно") }
                 }
@@ -288,7 +401,7 @@ internal class CaptionRuntime(private val app: Application) {
             if (state.value.listening) pause(message)
             else if (state.value.enrollment?.recording == true) { showError(message); stopEnrollment() }
         }
-        pipeline.onError = { message -> reports.log("pipeline error", true); update { it.copy(error = message) } }
+        pipeline.onError = { message -> reports.log("pipeline error: $message", true); update { it.copy(error = message) } }
         pipeline.onModeChanged = { mode ->
             update { it.copy(activeMode = mode) }
             if (session == null) preference { if (it.autoFull) it else it.copy(speakerMode = mode) }
@@ -298,6 +411,20 @@ internal class CaptionRuntime(private val app: Application) {
             if (session == null) preference { it.copy(fullRealtimeResults = it.fullRealtimeResults + (if (healthy) "+$key" else "-$key")) }
         }
         pipeline.onStatus = { message -> update { it.copy(status = message) } }
+        var signalTimeout: Job? = null
+        pipeline.onSignal = {
+            scope.launch {
+                if (!state.value.listening || state.value.enrollment != null) return@launch
+                signalTimeout?.cancel()
+                update { it.copy(sound = "Писк") }
+                session?.status()
+                signalTimeout = scope.launch {
+                    delay(2000)
+                    update { it.copy(sound = null) }
+                    session?.status()
+                }
+            }
+        }
         pipeline.onMetrics = { metrics ->
             val summary = metrics + " · thermal: ${power.currentThermalStatus}"
             val last = state.value.captions.lastOrNull()
@@ -576,13 +703,56 @@ internal class CaptionRuntime(private val app: Application) {
         recordSummaryCaptions()
         summaryBuffer.setEnabled(enabled)
     }
-    fun autoStart() { if (state.value.preferences.g2Enabled) setG2(true) else if (!manuallyPaused) start(automatic = true) }
-    private fun start(automatic: Boolean = false) { scope.launch { operations.withLock {
+    private var playback: PlaybackSource? = null
+    // Keep auto-start disarmed even if Android kills the process during consent or capture.
+    private val sourcePrefs = app.getSharedPreferences("audio-source", 0)
+    val blockAutoMic get() = sourcePrefs.getBoolean("playback", false)
+    fun preparePlayback(): Boolean {
+        val current = state.value
+        if (glassesActive || current.preferences.g2Enabled || current.busy || current.enrollment != null ||
+            playback != null || stopping) {
+            showError("Сначала отключите очки и завершите текущую запись.")
+            return false
+        }
+        manuallyPaused = true
+        sourcePrefs.edit().putBoolean("playback", true).apply()
+        if (!current.devicePlayback && (current.listening || current.paused)) stop()
+        return true
+    }
+    // The last Activity may already be gone. Keep the runtime alive through pipeline teardown.
+    fun releasePlaybackLease() { scope.launch { operations.withLock { captions.release() } } }
+    fun startPlayback(input: PlaybackSource) = start(media = input)
+    fun interruptPlayback(input: PlaybackSource) {
+        if (playback === input) stop()
+    }
+    private suspend fun finishPlayback() {
+        val input = playback ?: return
+        playback = null
+        input.finish()
+    }
+    fun autoStart() {
+        if (state.value.preferences.g2Enabled) setG2(true)
+        else if (!manuallyPaused && !blockAutoMic) start(automatic = true)
+    }
+    private fun start(automatic: Boolean = false, media: PlaybackSource? = null) { scope.launch { operations.withLock {
+        if (media != null) {
+            val current = state.value
+            if (glassesActive || !current.canStartPlayback() || stopping || !blockAutoMic) {
+                showError("Не удалось переключить источник. Повторите запрос звука устройства.")
+                media.finish()
+                return@withLock
+            }
+            playback = media
+            manuallyPaused = true
+        } else if (state.value.devicePlayback || (automatic && blockAutoMic)) return@withLock
         if (glassesActive) {
             if (!automatic && state.value.enrollment == null) session?.resume()
             return@withLock
         }
-        if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
+        if (media == null) {
+            if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
+            sourcePrefs.edit().remove("playback").apply()
+        }
         update { it.copy(busy = true, error = null, loading = LoadStage.CAPTURE, status = "Запуск моделей…") }
         try {
             val chosenAsr = state.value.preferences.asrModel
@@ -607,24 +777,26 @@ internal class CaptionRuntime(private val app: Application) {
             }
             val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
-                reports.samples(chunk, ReportPart.TALK, false)
+                if (media == null) reports.samples(chunk, ReportPart.TALK, false)
                 pipeline.accept(chunk)
             }
             val wav = if (BuildConfig.DEBUG) debugInputWav else null
             update { it.copy(loading = LoadStage.CAPTURE) }
-            withContext(Dispatchers.IO) {
+            if (media != null) media.start(session, startSample, onChunk)
+            else withContext(Dispatchers.IO) {
                 check(screenVisible) { "Откройте экран приложения перед началом записи" }
                 if (wav != null) capture.startDebugWav(session, wav, startSample, onChunk)
                 else capture.startAt(session, validInput(), startSample, onChunk)
             }
-            check(screenVisible) { "Разговор прерван при открытии микрофона" }
+            check(media != null || screenVisible) { "Разговор прерван при открытии микрофона" }
             if (!resuming) {
                 conversationStartedAt = System.currentTimeMillis()
                 conversationZoneId = java.time.ZoneId.systemDefault().id
                 summaryBuffer.begin(summaryPreferenceEnabled)
                 recordSummaryCaptions()
             }
-            update { it.copy(listening = true, paused = false, busy = false, loading = null, startedAt = conversationStartedAt, status = "Идёт разговор") }
+            update { it.copy(listening = true, paused = false, busy = false, loading = null, startedAt = conversationStartedAt,
+                devicePlayback = media != null, status = if (media != null) "Звук устройства" else "Идёт разговор") }
         } catch (failure: Exception) { logFailure("VM.start", failure);
             withContext(Dispatchers.IO) { capture.stop() }
             if (!state.value.paused) {
@@ -632,7 +804,10 @@ internal class CaptionRuntime(private val app: Application) {
                 pipeline.stop(); activeSession = null
             }
             update { it.copy(listening = false, busy = false, loading = null, status = "Не удалось начать разговор",
-                error = "Не удалось запустить выбранный режим. Проверьте микрофон; для FULL попробуйте LITE или «Только текст».") }
+                error = if (media != null) "Не удалось запустить звук устройства. Повторите запрос."
+                    else "Не удалось запустить выбранный режим. Проверьте микрофон; для FULL попробуйте LITE или «Только текст».") }
+        } finally {
+            if (media != null && !state.value.listening) finishPlayback()
         }
     } } }
     private fun validInput(): Int? {
@@ -653,6 +828,7 @@ internal class CaptionRuntime(private val app: Application) {
     }
     fun stop() {
         if (glassesActive) {
+            session?.blockBackup()
             scope.launch { operations.withLock { if (state.value.enrollment == null) session?.endConversation() } }
             return
         }
@@ -660,12 +836,14 @@ internal class CaptionRuntime(private val app: Application) {
         val endedAt = System.currentTimeMillis()
         capture.requestStop()
         scope.launch { operations.withLock {
+            if (playback != null || state.value.devicePlayback) manuallyPaused = true
             val startedAt = conversationStartedAt
             var enginesStopped = false
             var savedSummary = false
             update { it.copy(busy = true, status = "Завершение разговора…") }
             try {
                 withContext(Dispatchers.IO) { capture.stop() }
+                finishPlayback()
                 pipeline.stop(::recordSummaryCaptions)
                 enginesStopped = true
                 if (activeSession != null && startedAt != null && summaryPreferenceEnabled) {
@@ -697,7 +875,7 @@ internal class CaptionRuntime(private val app: Application) {
                 summaryBuffer.clear()
                 conversationStartedAt = null
                 activeSession = null
-                update { it.copy(listening = false, paused = false, busy = false, savingSummary = false,
+                update { it.copy(listening = false, paused = false, busy = false, savingSummary = false, devicePlayback = false,
                     captions = emptyList(), mutedVoices = emptySet(), signalLevel = 0f,
                     status = if (savedSummary) "Разговор завершён · текст сохранён в истории" else "Разговор завершён · текст очищен") }
                 stopping = false
@@ -751,7 +929,7 @@ internal class CaptionRuntime(private val app: Application) {
         return false
     }
 
-    private fun startSampleLocked(part: ReportPart, accept: (AudioChunk) -> Unit) {
+    private suspend fun startSampleLocked(part: ReportPart, accept: (AudioChunk) -> Unit) {
         check(screenVisible)
         val g2 = session
         fun deliver(chunk: AudioChunk) {
@@ -766,6 +944,7 @@ internal class CaptionRuntime(private val app: Application) {
             }
             return
         }
+        g2.suspendBackup()
         g2.input.sample(::deliver)
         sampleWatch = scope.launch {
             while (isActive) {
@@ -936,15 +1115,29 @@ internal class CaptionRuntime(private val app: Application) {
         }.onFailure { logFailure("VM.rememberSpeaker", it); showError("Недостаточно чистой речи одного человека. Остановите разговор и запишите образец в карточке контакта.") }
     } } }
     private fun pause(message: String?) {
-        if (glassesActive) { session?.pause(true); return }
+        if (glassesActive) {
+            val active = session ?: return
+            active.blockBackup()
+            scope.launch { operations.withLock {
+                if (session === active && state.value.listening) {
+                    active.pause(true)
+                    if (message != null) showError(message)
+                }
+            } }
+            return
+        }
         capture.requestStop()
         scope.launch { operations.withLock { if (state.value.listening) pauseLocked(message) } }
     }
     private suspend fun pauseLocked(message: String?) {
+        if (playback != null) {
+            manuallyPaused = true
+            finishPlayback()
+        }
         pauseAtMs = android.os.SystemClock.elapsedRealtime()
         withContext(Dispatchers.IO) { capture.stop() }
         update { it.copy(listening = false, paused = true, signalLevel = 0f,
-            status = "Разговор на паузе · микрофон освобождён", error = message ?: it.error) }
+            status = if (it.devicePlayback) "Звук устройства на паузе" else "Разговор на паузе · микрофон освобождён", error = message ?: it.error) }
     }
     /** Foreground-only capture; a paused conversation remains volatile until ended or process death. */
     fun onForeground(owner: Any) {
@@ -964,6 +1157,7 @@ internal class CaptionRuntime(private val app: Application) {
             if (state.value.enrollment?.recording == true) cancelEnrollment()
             return
         }
+        if (playback != null) return
         // AudioRecord must stop now, even when operations is occupied compiling a GPU graph.
         // Serialized cleanup below can finish later; it cannot start another capture in the background.
         capture.requestStop()

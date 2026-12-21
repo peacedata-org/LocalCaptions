@@ -19,7 +19,16 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val asrWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-asr") }.asCoroutineDispatcher()
     private val speakerWorker = Executors.newSingleThreadExecutor { Thread(it, "captions-speakers") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private data class Input(val chunk: AudioChunk, val gap: Boolean = false)
+    internal data class Input(val chunk: AudioChunk, val gap: Boolean = false, val phone: Boolean = false) {
+        fun resume(queue: Channel<Input>, expected: Long?, reset: () -> Unit): AudioChunk {
+            if (!gap && (expected == null || expected == chunk.startSample)) return chunk
+            // Leave room for new frames so DROP_OLDEST cannot trigger a reset on every read.
+            var latest = chunk
+            if (!gap && expected != null) while (true) latest = queue.tryReceive().getOrNull()?.chunk ?: break
+            reset()
+            return latest
+        }
+    }
     private var asrQueue: Channel<Input>? = null
     private var speakerQueue: Channel<Input>? = null
     private var asrJob: Job? = null
@@ -33,7 +42,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private val embedding get() = embedder.value
     private val gate = SessionEngine<SileroSpeechGate>()
     private val speechGate get() = gate.value
-    private var full: FullDiarizer? = null
+    @Volatile private var full: FullDiarizer? = null
+    private var backupMic = false
     @Volatile private var currentMode = SpeakerMode.TEXT_ONLY
     val effectiveMode: SpeakerMode get() = currentMode
     private var sessionId = ""
@@ -48,6 +58,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     @Volatile private var active = false
     @Volatile private var capturedSamples = 0L
     @Volatile private var asrEndMs = 0L
+    @Volatile private var streamStats = ""
     @Volatile private var dropped = 0
     @Volatile private var asrComputeNs = 0L
     @Volatile private var speakerComputeNs = 0L
@@ -72,6 +83,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     var onStatus: (String) -> Unit = {}
     var onError: (String) -> Unit = {}
     var onMetrics: (String) -> Unit = {}
+    var onSignal: () -> Unit = {}
     var onModeChanged: (SpeakerMode) -> Unit = {}
     var onFullRealtime: (Boolean) -> Unit = {}
     suspend fun updateContacts(value: List<Contact>, vectors: List<VoiceProfile>) = withContext(speakerWorker) {
@@ -106,7 +118,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
 
     private fun resetTracking() {
         wearerMismatchReported = false
-        val glasses = externalVad != null
+        val glasses = externalVad != null && !backupMic
         val calibration = if (glasses && preferences.automaticRecognition) {
             preferences.glassesCalibration(profiles)
         } else null
@@ -116,6 +128,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
         stopSession(keepEngines = vad != null && externalVad != null)
         externalVad = vad
+        backupMic = false
         resetTracking()
         takeHistorySamples()
         sessionId = UUID.randomUUID().toString()
@@ -152,24 +165,46 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         } }
         catch (e: Exception) { withContext(asrWorker) { recognizer.stop() }; throw e }
         active = true
-        // G2 sends 50 ms frames. Give the speaker worker the same 1.2 s burst budget as the phone.
-        fun queue(externalCapacity: Int) = if (externalVad == null) Channel<Input>(12) else
-            Channel<Input>(externalCapacity, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
-        val aq = queue(10).also { asrQueue = it }
-        val sq = queue(24).also { speakerQueue = it }
+        // G2 sends 50 ms frames. Give both workers the same 1.2 s burst budget as the phone.
+        fun queue() = if (externalVad == null) Channel<Input>(12) else
+            Channel<Input>(24, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
+        val aq = queue().also { asrQueue = it }
+        val sq = queue().also { speakerQueue = it }
+        streamStats = ""
         asrJob = scope.launch(asrWorker) {
+            val signals = SignalDetector()
+            var resets = 0
+            var latinFinals = 0
+            var zeros = 0L
+            var samples = 0L
+            var peak = 0f
+            val giga = asr as? GigaAMV4Asr
+            val initialLoops = giga?.loopRecoveries ?: 0
             var expected: Long? = null
             try {
-                for ((chunk, gap) in aq) {
-                    if (gap || (expected != null && expected != chunk.startSample)) {
-                        // A gap cannot be fed into a stateful stream as contiguous audio.
+                for (input in aq) {
+                    val chunk = input.resume(aq, expected) {
+                        resets++
+                        signals.reset()
                         asr?.flush()?.forEach(::acceptResult)
                         asr?.reset()
                     }
                     expected = chunk.startSample + chunk.pcm.size
                     val t = System.nanoTime()
+                    if (signals.accept(chunk)) onSignal()
                     val emitted = asr?.acceptAudio(chunk).orEmpty()
                     emitted.forEach(::acceptResult)
+                    latinFinals += emitted.count { row -> row.isFinal && row.text.any { it in 'a'..'z' || it in 'A'..'Z' } }
+                    for (sample in chunk.pcm) {
+                        if (sample == 0f) zeros++
+                        peak = maxOf(peak, kotlin.math.abs(sample))
+                    }
+                    samples += chunk.pcm.size
+                    if (samples >= 16000) {
+                        streamStats = "peak16=${(peak * 32768).toInt()} zeroPct=${zeros * 100 / samples} " +
+                            "gaps=$resets loops=${(giga?.loopRecoveries ?: 0) - initialLoops} latinFinals=$latinFinals"
+                        samples = 0; zeros = 0; peak = 0f
+                    }
                     if (emitted.isNotEmpty()) uiDirty.trySend(Unit)
                     asrEndMs = chunk.endMs
                     asrComputeNs += System.nanoTime() - t
@@ -190,9 +225,10 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         }
         speakerJob = scope.launch(speakerWorker) {
             try {
-                for ((chunk, gap) in sq) {
+                for ((chunk, gap, phone) in sq) {
                     val t = System.nanoTime()
                     try {
+                        if (backupMic != phone) { backupMic = phone; resetTracking() }
                         processSpeaker(chunk, gap)
                         uiDirty.trySend(Unit)
                         if (!wearerMismatchReported && wearerMismatch()) {
@@ -239,7 +275,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     onMetrics(("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d" +
                         " · ASR: %.2f · Nemotron: %.2f · Голос: %.2f · VAD: %.2f").format(
                         rtf, dropped, store.allCaptions().size, asrComputeNs / audioNs,
-                        nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs))
+                        nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs) + " $streamStats lagMs=${(latestMs - asrEndMs).coerceAtLeast(0)}" +
+                        ((full as? NemotronFullDiarizer)?.diagnosticSummary?.let { " · $it" } ?: ""))
                 }
             }
         }
@@ -250,14 +287,14 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     fun accept(chunk: AudioChunk) = accept(chunk, false)
 
     /** Called by one external source, never alongside microphone capture. */
-    fun acceptExternal(frame: ExternalFrame) {
+    fun acceptExternal(frame: ExternalFrame, phone: Boolean = false) {
         g2Owner?.add(frame)
         frame.role?.let { role -> offerWearerHint(frame.startSample / 16, if (role == SpeakerRole.SELF) 1.0 else -1.0) }
         val pcm = FloatArray(frame.pcm.size) { frame.pcm[it] / 32768f }
-        accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore)
+        accept(AudioChunk(sessionId, frame.startSample, 16000, pcm), frame.gapBefore, phone)
     }
 
-    private fun accept(chunk: AudioChunk, gap: Boolean) {
+    private fun accept(chunk: AudioChunk, gap: Boolean, phone: Boolean = false) {
         if (!active) return
         latestMs = chunk.endMs
         capturedSamples += chunk.pcm.size
@@ -266,7 +303,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             while (recentAudio.isNotEmpty() && chunk.endMs - recentAudio.first().startMs > 30_000) recentAudio.removeFirst()
         }
         if (asrQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
-        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
+        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(Input(chunk, gap, phone))?.isSuccess != true) reportDrop()
     }
     private fun reportDrop() = synchronized(audioLock) {
         if (!active) return@synchronized
@@ -373,7 +410,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                 full?.start(sessionId, chunk.startMs)
         }
         expectedSpeakerSample = chunk.startSample + chunk.pcm.size
-        externalVad?.let { report ->
+        if (!backupMic) externalVad?.let { report ->
             chunk.pcm.copyInto(vadWindow, vadOffset)
             vadOffset += chunk.pcm.size
             if (vadOffset == vadWindow.size) {

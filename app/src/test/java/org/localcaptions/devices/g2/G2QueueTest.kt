@@ -34,6 +34,36 @@ class G2QueueTest {
         shutdown.get(5, TimeUnit.SECONDS)
     }
 
+    @Test(timeout = 30_000) fun transportLossIsDistinctFromExplicitStopAndServerShutdown() {
+        val bridge = G2Bridge(0)
+        val events = java.util.concurrent.LinkedBlockingQueue<String>()
+        bridge.onControl = { events.add(if (it is G2Control.Start) "start" else "stop") }
+        bridge.onTransportLost = { events.add("lost") }
+        fun expect(event: String) = assertEquals(event, events.poll(5, TimeUnit.SECONDS))
+        fun connect() = object : WebSocketClient(URI("ws://127.0.0.1:${bridge.port}")) {
+            override fun onOpen(handshake: ServerHandshake) {}
+            override fun onClose(code: Int, reason: String, remote: Boolean) {}
+            override fun onError(ex: Exception) {}
+            override fun onMessage(message: String) {}
+        }.apply {
+            assertTrue(connectBlocking(5, TimeUnit.SECONDS))
+            send("""{"type":"start","mode":"conversation"}""")
+        }
+        bridge.start()
+        try {
+            assertTrue(bridge.ready.await(5, TimeUnit.SECONDS))
+            val first = connect(); expect("start")
+            val second = connect(); expect("lost"); expect("start")
+            first.closeBlocking()
+            second.closeBlocking(); expect("lost")
+            val third = connect(); expect("start")
+            third.send("""{"type":"stop"}"""); expect("stop")
+            third.closeBlocking()
+            connect(); expect("start")
+        } finally { stop(bridge) }
+        assertTrue(events.isEmpty())
+    }
+
     private fun frame(sequence: Int): ByteArray = ByteBuffer.allocate(1620).order(ByteOrder.LITTLE_ENDIAN).apply {
         put(1); put(1); put(0); put(0); putInt(sequence); putLong(sequence * 800L)
         putShort(Short.MIN_VALUE); putShort(800); repeat(800) { putShort(0) }
@@ -104,16 +134,17 @@ class G2QueueTest {
             assertTrue(client.connectBlocking(5, TimeUnit.SECONDS))
             client.send("{\"type\":\"start\",\"mode\":\"conversation\"}")
             assertTrue(started.await(5, TimeUnit.SECONDS))
-            repeat(12) { client.send(frame(it)) }
+            val sent = G2_AUDIO_FRAMES + 2
+            repeat(sent) { client.send(frame(it)) }
             client.sendPing()
             assertTrue(pong.await(5, TimeUnit.SECONDS))
             assertEquals(1L, invalid.count)
-            val received = withTimeout(5_000) { bridge.frames.take(10).toList() }
+            val received = withTimeout(5_000) { bridge.frames.take(G2_AUDIO_FRAMES).toList() }
             assertEquals(2 * 800L, received.first().startSample)
-            assertEquals(11 * 800L, received.last().startSample)
+            assertEquals((sent - 1) * 800L, received.last().startSample)
             assertTrue(received.first().gapBefore)
             assertFalse(received.last().gapBefore)
-            client.send(frame(12)); client.send(frame(14))
+            client.send(frame(sent)); client.send(frame(sent + 2))
             val afterGap = withTimeout(5_000) { bridge.frames.take(2).toList() }
             assertFalse(afterGap[0].gapBefore)
             assertTrue(afterGap[1].gapBefore)

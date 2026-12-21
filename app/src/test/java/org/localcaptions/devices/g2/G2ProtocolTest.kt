@@ -35,6 +35,14 @@ class G2ProtocolTest {
         assertEquals(G2Control.Head(800, "moving", -12),
             parseControl("""{"type":"head","sample":800,"motion":"moving","roll":-12}"""))
     }
+    @Test fun statusIsOptionalAndZeroBatteryIsValid() {
+        val empty = CaptionSnapshot(emptyList())
+        val json = JSONObject(snapshotJson(empty, 0, "Писк"))
+        assertEquals(0, json.getInt("phoneBattery"))
+        assertEquals("Писк", json.getString("sound"))
+        assertFalse(JSONObject(snapshotJson(empty, -1)).has("phoneBattery"))
+        assertFalse(JSONObject(snapshotJson(empty)).has("sound"))
+    }
     @Test fun snapshotHasOnlyAllowedFieldsAndLimits() {
         val row = ExternalCaption("a".repeat(90), ExternalSpeaker("s1", ExternalSpeakerKind.VOICE, 21),
             "b".repeat(600), true, false, false, false, true, -49, "t42")

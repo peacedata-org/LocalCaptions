@@ -123,7 +123,11 @@ class AudioCapture(private val context: Context) : Closeable {
         communicationDeviceId = null
     }
     fun start(sessionId: String, requestedInput: Int?, onChunk: (AudioChunk) -> Unit) = startAt(sessionId, requestedInput, 0, onChunk)
-    @Synchronized fun startAt(sessionId: String, requestedInput: Int?, startSample: Long, onChunk: (AudioChunk) -> Unit) {
+    fun startBuiltIn(onChunk: (AudioChunk) -> Unit) {
+        startAt("g2-backup", checkNotNull(builtInId()), 0, onChunk, requireBuiltIn = true)
+    }
+    @Synchronized fun startAt(sessionId: String, requestedInput: Int?, startSample: Long, onChunk: (AudioChunk) -> Unit,
+        requireBuiltIn: Boolean = false) {
         check(!running.get()) { "Микрофон уже занят" }
         check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "Разрешите доступ к микрофону" }
         preferredId = requestedInput
@@ -144,7 +148,10 @@ class AudioCapture(private val context: Context) : Closeable {
         catch (e: Exception) { releaseCommunication(); throw e }
         try {
             check(r.state == AudioRecord.STATE_INITIALIZED) { "Не удалось открыть микрофон" }
-            if (!r.setPreferredDevice(device)) onError("Предпочтительный вход не принят Android")
+            if (!r.setPreferredDevice(device)) {
+                check(!requireBuiltIn) { "Built-in microphone unavailable" }
+                onError("Предпочтительный вход не принят Android")
+            }
             r.addOnRoutingChangedListener(routeListener, handler)
             r.registerAudioRecordingCallback(context.mainExecutor, recordingCallback)
             r.startRecording()
@@ -166,6 +173,9 @@ class AudioCapture(private val context: Context) : Closeable {
                         val count = r.read(data, 0, data.size, AudioRecord.READ_BLOCKING)
                         if (!running.get()) break
                         check(count > 0) { "Захват микрофона прерван ($count)" }
+                        if (requireBuiltIn) check(r.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                            "Android did not route the built-in microphone"
+                        }
                         val pcm = FloatArray(count) { data[it] / 32768f }
                         val chunk = AudioChunk(sessionId, sample, sampleRate, pcm)
                         sample += count

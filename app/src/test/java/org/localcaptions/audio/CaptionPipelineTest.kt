@@ -14,6 +14,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class CaptionPipelineTest {
+    @Test fun explicitGapKeepsTheWholeNewUtterance() {
+        val first = CaptionPipeline.Input(AudioChunk("a", 0, 16000, FloatArray(800)), gap = true)
+        val second = CaptionPipeline.Input(AudioChunk("a", 800, 16000, FloatArray(800)))
+        val queue = kotlinx.coroutines.channels.Channel<CaptionPipeline.Input>(2)
+        queue.trySend(second)
+        assertSame(first.chunk, first.resume(queue, null) {})
+        assertSame(second, queue.tryReceive().getOrNull())
+    }
+
+    @Test fun overflowResetsOnceThenAcceptsContiguousAudio() {
+        fun input(i: Int) = CaptionPipeline.Input(AudioChunk("test", i * 800L, 16000, FloatArray(800)))
+        val queue = kotlinx.coroutines.channels.Channel<CaptionPipeline.Input>(2,
+            kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+        repeat(3) { queue.trySend(input(it)) }
+        var resets = 0
+        val latest = queue.tryReceive().getOrThrow().resume(queue, 0L) { resets++ }
+        assertEquals(1600L, latest.startSample)
+        queue.trySend(input(3)); queue.trySend(input(4))
+        val next = queue.tryReceive().getOrThrow().resume(queue, 2400L) { resets++ }
+        assertEquals(2400L, next.startSample)
+        assertEquals(1, resets)
+    }
+
     private val pipeline = CaptionPipeline(ModelRepository(RuntimeEnvironment.getApplication()))
     private fun updateContacts(contacts: List<Contact>, profiles: List<VoiceProfile> = emptyList()) =
         kotlinx.coroutines.runBlocking { pipeline.updateContacts(contacts, profiles) }
