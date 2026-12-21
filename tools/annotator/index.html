@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Разметка голосов · Пара слов</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script defer src="editor.js"></script>
+<header>
+  <h1>Разметка голосов</h1>
+  <select id="files" disabled aria-label="Запись"></select>
+  <span id="status" role="status">Загрузка…</span>
+  <button id="retry" hidden>Повторить</button>
+</header>
+<main inert>
+  <section>
+    <button id="play" title="Пробел">▶ Слушать</button>
+    <button id="loop" aria-pressed="false" title="Повтор выбранной реплики (L)">↻ Цикл</button>
+    <strong id="clock"></strong><span id="duration"></span>
+    <button id="undo" title="Ctrl+Z">↶ Отменить</button>
+    <button id="out" aria-label="Отдалить">−</button><output id="span"></output><button id="in" aria-label="Приблизить">+</button>
+    <button id="all">Вся запись</button>
+  </section>
+  <p id="error" role="alert"></p>
+  <audio preload="metadata"></audio>
+  <div class="row"><aside>Обзор</aside><div id="overview"><canvas id="mini"></canvas><i></i></div></div>
+  <div class="row"><div id="names"><aside>Время</aside><aside id="source">Сигнал</aside><div id="voices"></div></div>
+    <div id="plot"><canvas id="wave"></canvas><b></b></div>
+  </div>
+  <div class="row"><button id="add">+ Голос</button><input id="scroll" type="range" min="0" step="any" aria-label="Положение окна"></div>
+  <section>
+    <button id="prev" aria-label="Предыдущая реплика">‹</button><button id="next" aria-label="Следующая реплика">›</button>
+    <output id="count"></output><button id="create">+ Реплика</button>
+    <label>Голос <select id="assign"></select></label>
+    <label>Начало, с <input type="number" step="0.01" min="0" id="start"></label>
+    <label>Конец, с <input type="number" step="0.01" min="0" id="end"></label>
+    <button id="remove">Удалить</button>
+    <label class="text">Текст реплики<textarea id="words" rows="2"></textarea></label>
+  </section>
+  <section>
+    <button id="import">Импорт…</button><input hidden type="file" accept=".json,.tsv,.txt" id="upload">
+    Экспорт <button id="json">JSON</button><button id="tsv">Audacity TSV</button>
+    <button id="save">Сохранить</button>
+  </section>
+  <p>Протяните по дорожке или сигналу, чтобы создать реплику. Тяните за середину для переноса, за края — для обрезки. Щелчок по шкале ставит курсор.</p>
+  <p>Пробел — пуск / пауза · L — цикл · ← → — шаг 1 с · + / − — масштаб · Del — удалить · Ctrl+Z — отменить · Колесо — прокрутка, с Ctrl — масштаб.</p>
+  <p>TSV: начало и конец в секундах, затем метка «Имя: текст». Одноимённые голоса объединяются, переносы строк заменяются пробелами. Для точной копии используйте JSON.</p>
+</main>
+</html>

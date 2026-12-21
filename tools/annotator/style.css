@@ -1,0 +1,57 @@
+:root {
+  color-scheme: dark;
+  --panel: #202936;
+  --line: #405064;
+  --accent: #85e2d4;
+  --wave: 164px;
+  --lane: 58px;
+  font: 14px/1.45 system-ui, sans-serif;
+  background: #101721;
+  color: #edf4ff;
+}
+* { box-sizing: border-box }
+body { margin: 0 }
+header, section, aside, .voice, label { display: flex; align-items: center; gap: 8px }
+header, section { padding: 12px 16px; flex-wrap: wrap; background: var(--panel); border-bottom: 1px solid var(--line) }
+h1 { font-size: 17px; margin: 0 16px 0 0 }
+#status { margin-left: auto; color: var(--accent) }
+#error, #status.failed { color: #ffaf96 }
+#error:empty { display: none }
+p { color: #becddd; margin: 12px 16px }
+button, input, select, textarea {
+  min-width: 0; max-width: 100%; padding: 7px 10px; font: inherit; color: inherit;
+  border: 1px solid #718398; border-radius: 5px; background: #121b27; accent-color: var(--accent);
+}
+button, select { background: #303e50; cursor: pointer }
+button:hover:enabled { background: #465870 }
+button:disabled, input:disabled, textarea:disabled { opacity: .53; cursor: default }
+:focus-visible { outline: 2px solid #ffd587; outline-offset: 2px }
+#play, #loop[aria-pressed=true] { color: #09241f; background: var(--accent); font-weight: 650 }
+#clock { font: bold 21px monospace; color: var(--accent) }
+#duration, output { font-variant-numeric: tabular-nums; color: #c5d3e2 }
+#undo { margin-left: auto }
+.row { display: grid; grid-template-columns: clamp(110px, 17vw, 224px) minmax(0, 1fr); border-bottom: 1px solid var(--line) }
+aside, .voice { padding: 0 9px; background: var(--panel); border-bottom: 1px solid var(--line); height: 32px; color: #c5d3e2 }
+.row:first-of-type aside, #overview { height: 60px }
+#source { height: var(--wave) }
+.voice { height: var(--lane); border-left: 5px solid var(--color); padding: 0 4px; gap: 3px }
+.voice.active { background: #37495e }
+.voice input { width: 100%; padding: 6px 3px; background: transparent; border-color: transparent; color: white }
+.voice input:hover { border-color: #8190a3 }
+.voice button { color: white; padding: 6px; flex: none }
+#overview, #plot { position: relative; touch-action: none; user-select: none; cursor: crosshair }
+canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+i, b { position: absolute; top: 0; bottom: 0; pointer-events: none }
+i { background: #85e2d423; border: 2px solid var(--accent); min-width: 3px }
+b { width: 2px; background: #ffbd71 }
+#scroll { width: 100%; margin: 0 }
+#assign { max-width: min(185px, 60vw) }
+input[type=number] { width: 110px }
+.text { flex: 1 1 360px }
+textarea { flex: 1; resize: vertical }
+@media (max-width: 640px) {
+  :root { --wave: 112px }
+  header, section { padding: 8px; gap: 6px }
+  #undo, #status { margin-left: 0 }
+  .text { display: grid }
+}
