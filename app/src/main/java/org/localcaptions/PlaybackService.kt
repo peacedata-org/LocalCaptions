@@ -44,7 +44,7 @@ class PlaybackService : Service() {
             val input = PlaybackSource(projection, runtime) {
                 source = null
                 stopSelf()
-                runtime.releasePlaybackLease()
+                runtime.releaseServiceLease()
             }
             source = input
             runtime.startPlayback(input)

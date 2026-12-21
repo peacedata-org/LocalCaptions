@@ -373,6 +373,7 @@ internal class CaptionRuntime(private val app: Application) {
         scope.launch { while (isActive) {
             delay(1000)
             refreshReportState()
+            if (phoneReady && !PhoneCaptionService.notificationsEnabled(app)) phoneUnavailable()
         } }
         val npuProbe = scope.launch {
             val status = withContext(Dispatchers.IO) {
@@ -762,7 +763,7 @@ internal class CaptionRuntime(private val app: Application) {
         return true
     }
     // The last Activity may already be gone. Keep the runtime alive through pipeline teardown.
-    fun releasePlaybackLease() { scope.launch { operations.withLock { captions.release() } } }
+    fun releaseServiceLease() { scope.launch { operations.withLock { captions.release() } } }
     fun startPlayback(input: PlaybackSource) = start(media = input)
     fun interruptPlayback(input: PlaybackSource) {
         if (playback === input) stop()
@@ -776,6 +777,46 @@ internal class CaptionRuntime(private val app: Application) {
         if (state.value.preferences.g2Enabled) setG2(true)
         else if (!manuallyPaused && !blockAutoMic) start(automatic = true)
     }
+    var phoneRequest: String? = null
+        private set
+    var phoneReady: Boolean
+        get() = state.value.phoneBackground
+        set(value) = update { it.copy(phoneBackground = value) }
+
+    fun startPhone(activity: MainActivity) {
+        val current = state.value
+        if (!screenVisible || !current.listening || current.busy || current.paused || stopping || manuallyPaused ||
+            glassesActive || playback != null || current.devicePlayback || current.enrollment != null ||
+            phoneRequest != null || debugInputWav != null) return
+        runCatching {
+            check(activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+            check(PhoneCaptionService.prepareChannel(app))
+            phoneRequest = java.util.UUID.randomUUID().toString()
+            // Started while visible; service promotes itself before backgrounding is allowed.
+            checkNotNull(activity.startService(android.content.Intent(activity, PhoneCaptionService::class.java)
+                .putExtra("session", phoneRequest)))
+        }.onFailure { phoneUnavailable() }
+    }
+
+    fun pausePhone(id: String) {
+        if (phoneRequest != id) return
+        manuallyPaused = true
+        pause(null)
+    }
+
+    private fun releasePhoneService() {
+        if (phoneRequest == null) return
+        phoneRequest = null
+        phoneReady = false
+        app.stopService(android.content.Intent(app, PhoneCaptionService::class.java))
+    }
+
+    fun phoneUnavailable() {
+        releasePhoneService()
+        if (!screenVisible) { manuallyPaused = true; pause(null) }
+        showError("Разговор доступен только на экране приложения. Для работы в фоне разрешите уведомления «Разговор с микрофона».")
+    }
+
     private fun start(automatic: Boolean = false, media: PlaybackSource? = null) { scope.launch { operations.withLock {
         if (media != null) {
             val current = state.value
@@ -819,7 +860,7 @@ internal class CaptionRuntime(private val app: Application) {
             }
             val onChunk: (AudioChunk) -> Unit = { chunk ->
                 lastCapturedSample = chunk.startSample + chunk.pcm.size
-                if (media == null) reports.samples(chunk, ReportPart.TALK, false)
+                if (media == null && reports.foreground) reports.samples(chunk, ReportPart.TALK, false)
                 pipeline.accept(chunk)
             }
             val wav = if (BuildConfig.DEBUG) debugInputWav else null
@@ -877,6 +918,7 @@ internal class CaptionRuntime(private val app: Application) {
         if (stopping) return; stopping = true
         val endedAt = System.currentTimeMillis()
         capture.requestStop()
+        releasePhoneService()
         scope.launch { operations.withLock {
             if (playback != null || state.value.devicePlayback) manuallyPaused = true
             val startedAt = conversationStartedAt
@@ -1172,6 +1214,7 @@ internal class CaptionRuntime(private val app: Application) {
         scope.launch { operations.withLock { if (state.value.listening) pauseLocked(message) } }
     }
     private suspend fun pauseLocked(message: String?) {
+        releasePhoneService()
         if (playback != null) {
             manuallyPaused = true
             finishPlayback()
@@ -1181,7 +1224,6 @@ internal class CaptionRuntime(private val app: Application) {
         update { it.copy(listening = false, paused = true, signalLevel = 0f,
             status = if (it.devicePlayback) "Звук устройства на паузе" else "Разговор на паузе · микрофон освобождён", error = message ?: it.error) }
     }
-    /** Foreground-only capture; a paused conversation remains volatile until ended or process death. */
     fun onForeground(owner: Any) {
         foreground.resume(owner)
         reports.foreground = true; reports.log("foreground")
@@ -1201,15 +1243,18 @@ internal class CaptionRuntime(private val app: Application) {
             return
         }
         if (playback != null) return
+        if (phoneReady && state.value.listening && PhoneCaptionService.notificationsEnabled(app)) return
+        releasePhoneService()
         // AudioRecord must stop now, even when operations is occupied compiling a GPU graph.
         // Serialized cleanup below can finish later; it cannot start another capture in the background.
         capture.requestStop()
         if (state.value.enrollment?.recording == true) stopEnrollment()
-        if (state.value.listening) pause(null)
+        if (state.value.listening) { manuallyPaused = true; pause(null) }
     }
     fun close() {
         if (failureReports === reports) failureReports = null
         reports.close()
+        releasePhoneService()
         scope.cancel()
         power.removeThermalStatusListener(thermalListener)
         capture.requestStop()

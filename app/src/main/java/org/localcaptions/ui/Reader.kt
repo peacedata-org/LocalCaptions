@@ -297,6 +297,15 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                         Glyph(R.drawable.reader_right)
                     }
                     HorizontalDivider()
+                    if (state.listening && !state.busy && !state.phoneBackground) {
+                        ReaderRow({ actions.onPhoneBackground(); onClose() }) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Продолжать в фоне")
+                                Detail("Микрофон останется включён в других приложениях. Пауза — в уведомлении.")
+                            }
+                        }
+                        HorizontalDivider()
+                    }
                     ReaderRow(onMicrophone) {
                         Glyph(R.drawable.reader_mic)
                         Column(Modifier.weight(1f)) {

@@ -32,6 +32,16 @@ class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var requestedAutomatically = false
     private var pendingBluetooth: (() -> Unit)? = null
+    private val phoneNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        startVisiblePhone()
+    }
+    private fun startVisiblePhone() {
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) model.startPhone(this)
+    }
+    private fun withMicrophone(action: () -> Unit) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
+        else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
+    }
     private val reportNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) model.enableBackgroundReport()
         else model.showError("Запись не включена. Для записи в фоне нужны уведомления. Можно выбрать запись только на экране.")
@@ -108,10 +118,7 @@ class MainActivity : ComponentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
-            val actions = model.actions { action ->
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
-                else { pendingMicrophone = action; request.launch(Manifest.permission.RECORD_AUDIO) }
-            }
+            val actions = model.actions(::withMicrophone)
             if (!state.preferencesLoaded) {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { ModelLoading() }
                 return@setContent
@@ -135,6 +142,11 @@ class MainActivity : ComponentActivity() {
                     if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
                         model.enableBackgroundReport()
                     else reportNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+                onPhoneBackground = {
+                    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+                        startVisiblePhone()
+                    else phoneNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
                 onStart = if (state.devicePlayback) ::requestPlayback else actions.onStart, onShareReport = { minutes, parts ->
                 lifecycleScope.launch {
