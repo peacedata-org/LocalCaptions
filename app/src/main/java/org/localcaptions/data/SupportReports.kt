@@ -26,9 +26,14 @@ internal class SupportReports(
 ) {
     private val outgoing = File(app.cacheDir, "outgoing-reports")
     private val prefs = app.getSharedPreferences("support", 0)
-    @Volatile private var until = prefs.getLong("until", 0)
+    private data class Consent(val until: Long, val background: Boolean) {
+        val valid get() = until - System.currentTimeMillis() in 1..DAY_MS
+    }
+    @Volatile private var consent = Consent(prefs.getLong("until", 0), prefs.getBoolean("background", false))
     @Volatile var foreground = false
-    val enabled: Boolean get() = until - System.currentTimeMillis() in 1..DAY_MS
+    @Volatile var backgroundActive: Boolean = false
+    val enabled: Boolean get() = consent.valid
+    val backgroundEnabled: Boolean get() = consent.run { valid && background }
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<() -> Unit>(160)
     private val drops = AtomicInteger()
@@ -66,22 +71,26 @@ internal class SupportReports(
         }
     }
 
-    fun enable(value: Boolean) {
-        until = if (value) System.currentTimeMillis() + DAY_MS else 0L
-        prefs.edit().putLong("until", until).apply()
-        log("recording=$value", true)
+    fun enable(value: Boolean, background: Boolean = false) {
+        val next = Consent(if (value) System.currentTimeMillis() + DAY_MS else 0L, value && background)
+        consent = next
+        prefs.edit().putLong("until", next.until).putBoolean("background", next.background).apply()
+        log("recording=$value background=${next.background}", true)
     }
 
-    private fun recording() = foreground && enabled
+    private fun recording(part: ReportPart) = consent.run {
+        valid && (foreground || (background && backgroundActive &&
+            (part == ReportPart.TALK || part == ReportPart.G2 || part == ReportPart.TEXT)))
+    }
     fun frame(frame: ExternalFrame) {
-        if (!recording()) return
+        if (!recording(ReportPart.TALK)) return
         val data = ByteBuffer.allocate(frame.pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         data.asShortBuffer().put(frame.pcm)
         audio(ReportPart.TALK, "g2", frame.startSample, data.array(), frame.gapBefore,
             "\"direction\":${frame.direction},\"role\":\"${frame.role?.name ?: "UNKNOWN"}\",\"gap\":${frame.gapBefore},\"walking\":${frame.walking}")
     }
     fun samples(chunk: AudioChunk, part: ReportPart, glasses: Boolean) {
-        if (!recording()) return
+        if (!recording(part)) return
         val data = ByteBuffer.allocate(chunk.pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (v in chunk.pcm) data.putShort((v * 32768).toInt().coerceIn(-32768, 32767).toShort())
         audio(part, if (glasses) "g2" else "phone", chunk.startSample, data.array(), false, "\"direction\":null")
@@ -90,10 +99,12 @@ internal class SupportReports(
         val now = System.currentTimeMillis()
         offer { try { journal.append(part, now, source, note, bytes, start, gap) } finally { bytes.fill(0) } }
     }
-    fun sent(json: String) {
-        if (!recording()) return
+    fun sent(json: String) = snapshot(ReportPart.G2, "sent", json)
+    fun text(json: String) = snapshot(ReportPart.TEXT, "phone", json)
+    private fun snapshot(part: ReportPart, source: String, json: String) {
+        if (!recording(part)) return
         val at = System.currentTimeMillis()
-        offer { journal.append(ReportPart.G2, at, "sent", "{\"timeMs\":$at,\"snapshot\":$json}") }
+        offer { journal.append(part, at, source, "{\"timeMs\":$at,\"snapshot\":$json}") }
     }
 
     private suspend fun <T> ordered(block: () -> T): T {
@@ -101,21 +112,34 @@ internal class SupportReports(
         queue.send { try { done.complete(block()) } catch (e: Exception) { done.completeExceptionally(e) } }
         return done.await()
     }
+    private suspend fun available(minutes: Int) = ordered {
+        journal.select(System.currentTimeMillis(), minutes, ReportPart.entries.toSet())
+    }
+    suspend fun counts(minutes: Int): Map<ReportPart, Int> = available(minutes).fragmentCounts()
+
     suspend fun clear() {
+        backgroundActive = false
         enable(false)
         ordered { journal.clear(); outgoing.listFiles()?.forEach { it.delete() } }
     }
     suspend fun share(minutes: Int, parts: Set<ReportPart>): Intent? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         log("export version=${BuildConfig.VERSION_NAME} queueDrops=${drops.get()}")
-        val files = ordered { journal.select(System.currentTimeMillis(), minutes, parts) }
+        require(parts.isNotEmpty())
+        val all = available(minutes)
+        val counts = all.fragmentCounts()
+        val files = all.filter { it.reportPart in parts }
         if (files.isEmpty()) return@withContext null
         val info = buildString {
             appendLine("ParaSlov ${BuildConfig.VERSION_NAME}; exported=$now; periodMinutes=$minutes; timestamps=Unix milliseconds")
             appendLine("Selected: ${parts.joinToString()}; sorted fragments: start time, input, fragment key")
-            appendLine("Parts: ${files.map { it.name.split('-')[1] }.distinct()}; WAV mono 16000 Hz PCM16; G2 = sent, not confirmed displayed")
+            appendLine("recording=$enabled foreground=$foreground backgroundEnabled=$backgroundEnabled backgroundActive=$backgroundActive queueDrops=${drops.get()}")
+            for ((part, count) in counts) {
+                appendLine("$part available=$count selected=${part in parts} empty=${count == 0}")
+            }
+            appendLine("Parts: ${files.map { it.reportPart }.distinct()}; WAV mono 16000 Hz PCM16; G2 = sent, not confirmed displayed")
             if (ReportPart.LOG in parts) {
-                appendLine("${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} SoC ${Build.SOC_MODEL}; runtimeStart=$sessionStart; queueDrops=${drops.get()}")
+                appendLine("${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} SoC ${Build.SOC_MODEL}; runtimeStart=$sessionStart")
                 runCatching {
                     app.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(app.packageName, 0, 10)
                         .filter { it.timestamp >= now - minutes * 60_000L }.forEach { appendLine("exit ${it.timestamp} reason=${it.reason} status=${it.status} pss=${it.pss}") }
@@ -137,5 +161,5 @@ internal class SupportReports(
             }
         } catch (e: Exception) { zip.delete(); throw e }
     }
-    fun close() { foreground = false; queue.close() }
+    fun close() { foreground = false; backgroundActive = false; queue.close() }
 }

@@ -14,6 +14,14 @@ import java.util.zip.ZipOutputStream
 enum class ReportPart(val title: String) {
     LOG("Ошибки и работа приложения"), TALK("Звук разговоров"), CONTACT("Запись и проверка голосов в контактах"),
     CALIBRATION("Калибровка владельца"), G2("Субтитры и имена, отправленные на очки"),
+    TEXT("Текст и подписи на телефоне"),
+}
+
+internal val File.reportPart: ReportPart get() = ReportPart.valueOf(name.split('-')[1])
+
+internal fun List<File>.fragmentCounts(): Map<ReportPart, Int> {
+    val totals = groupingBy { it.reportPart }.eachCount()
+    return ReportPart.entries.associateWith { totals[it] ?: 0 }
 }
 
 internal const val DAY_MS = 86_400_000L

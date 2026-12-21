@@ -13,7 +13,7 @@ import org.localcaptions.ui.fallbackStatus
 
 class CaptionService : Service() {
     companion object {
-        private const val CHANNEL = "captions"
+        internal const val CHANNEL = "captions"
     }
     private val scope = MainScope()
     private var updates: Job? = null
@@ -45,7 +45,13 @@ class CaptionService : Service() {
         show(null)
         val runtime = captions.acquire { CaptionRuntime(application) }
         updates = scope.launch {
-            runtime.state.map { it.fallbackStatus }.distinctUntilChanged().collect { show(it) }
+            runtime.state.map { state ->
+                val report = if (state.reportBackground && state.listening) "Запись для отчёта включена" else null
+                listOfNotNull(state.fallbackStatus, report).joinToString(" · ").ifEmpty { "Пара слов · Even G2" }
+            }.distinctUntilChanged().collect { status ->
+                if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    getSystemService(NotificationManager::class.java).notify(1, notification.setContentText(status).build())
+            }
         }
         session = runtime.G2Session().also { it.start(intent == null) { stopSelf(startId) } }
         return START_STICKY

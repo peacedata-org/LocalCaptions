@@ -72,6 +72,7 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
         val compactHeight = hasCompactHeight()
         val largeText = LocalDensity.current.fontScale >= 1.5f
         val compactChrome = compactHeight || largeText
+        val settingsState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         var screen by rememberSaveable { mutableIntStateOf(0) }
         var editingContact by rememberSaveable(stateSaver = ContactSaver) { mutableStateOf<Contact?>(null) }
         var editVisible by rememberSaveable { mutableStateOf(false) }
@@ -124,7 +125,9 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                         when (screen) {
                             1 -> ContactsScreen(state, onAdd = { editingContact = null; editVisible = true },
                                 onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
-                            2 -> SettingsScreen(state.copy(glasses = glasses), actions, onHistory = { screen = 3 })
+                            2 -> settingsState.SaveableStateProvider("settings") {
+                                SettingsScreen(state.copy(glasses = glasses), actions, onHistory = { screen = 3 })
+                            }
                             3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                         }
                     }

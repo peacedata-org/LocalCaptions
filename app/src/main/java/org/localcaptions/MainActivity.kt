@@ -29,6 +29,10 @@ class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var requestedAutomatically = false
     private var pendingBluetooth: (() -> Unit)? = null
+    private val reportNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) model.enableBackgroundReport()
+        else model.showError("Запись не включена. Для записи в фоне нужны уведомления. Можно выбрать запись только на экране.")
+    }
     private val requestBluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val pending = pendingBluetooth; pendingBluetooth = null
         if (granted) pending?.invoke() else model.showError("Без разрешения на подключение Bluetooth нельзя использовать микрофон гарнитуры.")
@@ -110,6 +114,11 @@ class MainActivity : ComponentActivity() {
                 return@setContent
             }
             CaptionsApp(state, actions.copy(onDevicePlayback = ::requestPlayback,
+                onReportBackground = {
+                    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+                        model.enableBackgroundReport()
+                    else reportNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
                 onStart = if (state.devicePlayback) ::requestPlayback else actions.onStart, onShareReport = { minutes, parts ->
                 lifecycleScope.launch {
                     val send = model.report(minutes, parts) ?: return@launch

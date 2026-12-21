@@ -361,7 +361,7 @@ internal class CaptionRuntime(private val app: Application) {
 
     init {
         failureReports = reports
-        update { it.copy(reportRecording = reports.enabled) }
+        refreshReportState()
         scope.launch {
             state.map { ui ->
                 "listening=${ui.listening} paused=${ui.paused} g2=${ui.g2Enabled} mode=${ui.activeMode} " +
@@ -372,7 +372,7 @@ internal class CaptionRuntime(private val app: Application) {
         }
         scope.launch { while (isActive) {
             delay(1000)
-            if (state.value.reportRecording != reports.enabled) update { it.copy(reportRecording = reports.enabled) }
+            refreshReportState()
         } }
         val npuProbe = scope.launch {
             val status = withContext(Dispatchers.IO) {
@@ -511,6 +511,43 @@ internal class CaptionRuntime(private val app: Application) {
     private fun update(transform: (AppUiState) -> AppUiState) { mutable.update(transform) }
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
+    private var preview: Job? = null
+    private fun previewReport(minutes: Int) {
+        preview?.cancel()
+        update { it.copy(reportPreviewMinutes = 0, reportCounts = emptyMap()) }
+        preview = scope.launch {
+            try {
+                val counts = reports.counts(minutes)
+                ensureActive()
+                update { it.copy(reportPreviewMinutes = minutes, reportCounts = counts) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(reportPreviewMinutes = minutes) }
+                showError("Не удалось проверить записи для отчёта.")
+            }
+        }
+    }
+
+    private fun notificationsVisible(): Boolean {
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(CaptionService.CHANNEL)?.importance != android.app.NotificationManager.IMPORTANCE_NONE
+    }
+    fun enableBackgroundReport() {
+        if (!notificationsVisible()) { showError("Для записи в фоне разрешите уведомления «Субтитры»."); return }
+        reports.enable(true, background = true)
+        refreshReportState()
+    }
+    private fun refreshReportState() {
+        val ui = state.value
+        val enabled = reports.enabled
+        val background = enabled && reports.backgroundEnabled && notificationsVisible()
+        reports.backgroundActive = background && session != null && ui.g2Enabled && ui.listening && !ui.paused &&
+            !ui.g2Stopped && ui.enrollment == null && !ui.devicePlayback
+        if (ui.reportRecording != enabled || ui.reportBackground != background)
+            update { it.copy(reportRecording = enabled, reportBackground = background) }
+    }
+
     suspend fun report(minutes: Int, parts: Set<ReportPart>): android.content.Intent? {
         if (state.value.reportBusy || parts.isEmpty()) return null
         update { it.copy(reportBusy = true) }
@@ -523,12 +560,13 @@ internal class CaptionRuntime(private val app: Application) {
     }
 
     fun actions(requestMicrophone: (() -> Unit) -> Unit): AppActions = AppActions(
-        onReportRecording = { enabled ->
-            reports.enable(enabled); update { it.copy(reportRecording = reports.enabled) }
-        },
+        onReportPreview = ::previewReport,
+        onReportRecording = { enabled -> reports.enable(enabled); refreshReportState() },
         onClearReport = { scope.launch {
             if (state.value.reportBusy) return@launch
-            update { it.copy(reportBusy = true, reportRecording = false) }
+            preview?.cancel()
+            reports.backgroundActive = false
+            update { it.copy(reportBusy = true, reportRecording = false, reportBackground = false, reportCounts = emptyMap(), reportPreviewMinutes = 0) }
             try { reports.clear() } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 showError("Не удалось удалить записи отчёта.")
@@ -682,6 +720,10 @@ internal class CaptionRuntime(private val app: Application) {
             UiCaption(caption.id, caption.speakerId, name, caption.text, caption.isFinal, caption.overlap, caption.uncertain,
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = owner)
+        }
+        if (current.reportRecording && current.listening && !current.devicePlayback && current.enrollment == null &&
+            (reports.foreground || reports.backgroundActive) && current.captions != visible) {
+            phoneTextChanges(current.captions, visible)?.let(reports::text)
         }
         glasses?.output?.let { sink ->
             val muted = visible.mapNotNull { caption ->
@@ -1152,7 +1194,8 @@ internal class CaptionRuntime(private val app: Application) {
     }
     fun onBackground(owner: Any) {
         if (!foreground.stop(owner)) return
-        reports.foreground = false; reports.log("background", true)
+        refreshReportState()
+        reports.foreground = false; reports.log("background reportActive=${reports.backgroundActive}", true)
         if (glassesActive) {
             if (state.value.enrollment?.recording == true) cancelEnrollment()
             return

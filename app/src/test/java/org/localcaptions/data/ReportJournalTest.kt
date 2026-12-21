@@ -37,6 +37,18 @@ class ReportJournalTest {
         assertTrue(journal.select(now, 1440, ReportPart.entries.toSet()).isEmpty())
     }
 
+    @Test fun countsIncludeFreshFragmentsWithoutDecrypting() {
+        val journal = ReportJournal(folder.newFolder(), pass, { _, _ -> error("unexpected decrypt") })
+        journal.append(ReportPart.TEXT, now - 16 * 60_000, "phone", "{}")
+        journal.append(ReportPart.TEXT, now, "phone", "{}")
+        journal.append(ReportPart.TEXT, now, "phone", "{}")
+        val parts = ReportPart.entries.toSet()
+        val counts = journal.select(now, 15, parts).fragmentCounts()
+        assertEquals(1, counts.getValue(ReportPart.TEXT))
+        assertEquals(0, counts.getValue(ReportPart.G2))
+        assertEquals(2, journal.select(now, 60, parts).fragmentCounts().getValue(ReportPart.TEXT))
+    }
+
     @Test fun wavIs16kMonoLittleEndianAndFrameOffsetsRestartAfterGap() {
         val pcm = byteArrayOf(3, 0, 4, 0)
         for ((i, start) in listOf(9000L, 9002L, 12000L).withIndex()) {

@@ -59,6 +59,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
     @Volatile private var capturedSamples = 0L
     @Volatile private var asrEndMs = 0L
     @Volatile private var streamStats = ""
+    @Volatile private var asrDrops = 0
     @Volatile private var dropped = 0
     @Volatile private var asrComputeNs = 0L
     @Volatile private var speakerComputeNs = 0L
@@ -167,10 +168,11 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         catch (e: Exception) { withContext(asrWorker) { recognizer.stop() }; throw e }
         active = true
         // G2 sends 50 ms frames. Give both workers the same 1.2 s burst budget as the phone.
-        fun queue() = if (externalVad == null) Channel<Input>(12) else
-            Channel<Input>(24, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop() }
-        val aq = queue().also { asrQueue = it }
-        val sq = queue().also { speakerQueue = it }
+        asrDrops = 0
+        fun queue(speech: Boolean) = if (externalVad == null) Channel<Input>(12) else
+            Channel<Input>(24, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST) { reportDrop(speech) }
+        val aq = queue(true).also { asrQueue = it }
+        val sq = queue(false).also { speakerQueue = it }
         streamStats = ""
         asrJob = scope.launch(asrWorker) {
             val signals = SignalDetector()
@@ -276,7 +278,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
                     onMetrics(("RTF вычислений: %.2f · пропущено блоков: %d · буфер текста: %d" +
                         " · ASR: %.2f · Nemotron: %.2f · Голос: %.2f · VAD: %.2f").format(
                         rtf, dropped, store.allCaptions().size, asrComputeNs / audioNs,
-                        nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs) + " $streamStats lagMs=${(latestMs - asrEndMs).coerceAtLeast(0)}" +
+                        nemotronNs / audioNs, embeddingNs / audioNs, vadNs / audioNs) + " $streamStats asrDrops=$asrDrops speakerDrops=${dropped - asrDrops} lagMs=${(latestMs - asrEndMs).coerceAtLeast(0)}" +
                         ((full as? NemotronFullDiarizer)?.diagnosticSummary?.let { " · $it" } ?: ""))
                 }
             }
@@ -303,11 +305,12 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             recentAudio.addLast(chunk)
             while (recentAudio.isNotEmpty() && chunk.endMs - recentAudio.first().startMs > 30_000) recentAudio.removeFirst()
         }
-        if (asrQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop()
-        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(Input(chunk, gap, phone))?.isSuccess != true) reportDrop()
+        if (asrQueue?.trySend(Input(chunk, gap))?.isSuccess != true) reportDrop(true)
+        if (currentMode != SpeakerMode.TEXT_ONLY && speakerQueue?.trySend(Input(chunk, gap, phone))?.isSuccess != true) reportDrop(false)
     }
-    private fun reportDrop() = synchronized(audioLock) {
+    private fun reportDrop(speech: Boolean) = synchronized(audioLock) {
         if (!active) return@synchronized
+        if (speech) asrDrops++
         dropped++
         if (dropped == 1 || dropped % 50 == 0) onError("Часть звука пропущена: вычисления не успевают. Попробуйте экономный режим.")
         Unit
