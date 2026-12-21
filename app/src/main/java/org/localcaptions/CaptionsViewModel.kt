@@ -5,7 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 
 // Main thread only. Activity and foreground service release their leases independently.
 internal class SharedRuntime<T : Any>(private val close: (T) -> Unit) {
-    private var current: T? = null
+    var current: T? = null
+        private set
     private var owners = 0
 
     fun acquire(create: () -> T): T {
@@ -55,6 +56,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun consumePlaybackRequest() = awaitingPlayback.also { awaitingPlayback = false }
     fun enableBackgroundReport() = runtime.enableBackgroundReport()
     fun autoStart() = runtime.autoStart()
+    fun startPhone(activity: MainActivity) = runtime.startPhone(activity)
     private val owner = Any()
     fun onForeground() = runtime.onForeground(owner)
     fun onBackground() = runtime.onBackground(owner)

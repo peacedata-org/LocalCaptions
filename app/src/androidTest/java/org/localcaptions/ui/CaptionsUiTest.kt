@@ -54,6 +54,9 @@ class CaptionsUiTest {
         capturePublicFixture("large-font-light-before-caption-assert.png")
         compose.onNodeWithText("Встречаемся сегодня после обеда.").assertIsDisplayed()
         openDrawer()
+        val mic = compose.onNodeWithText("Микрофон", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val input = compose.onNodeWithText(state.actualInput, useUnmergedTree = true)
+        assertTrue(input.getUnclippedBoundsInRoot().top >= mic.getUnclippedBoundsInRoot().bottom)
         compose.onNodeWithText("Тема").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(ThemeMode.DARK, state.preferences.theme) }
         compose.onNodeWithText("Тёмная").assertIsDisplayed()
