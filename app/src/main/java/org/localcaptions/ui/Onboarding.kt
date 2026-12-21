@@ -20,6 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -31,7 +34,7 @@ import androidx.compose.ui.unit.sp
 import org.localcaptions.R
 import org.localcaptions.core.NpuStatus
 
-private enum class Step { Hello, Mic, Notifications, Size, Result }
+private enum class Step { Hello, Mic, Notifications, Size, Voice, Saved, Result }
 
 @Composable
 internal fun Onboarding(state: AppUiState, actions: AppActions) {
@@ -67,19 +70,42 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
     }
     val status = state.npu.status
     val preparing = status == NpuStatus.PREPARING
-    LaunchedEffect(step, state.busy) {
-        if (step == Step.Size && !state.busy && status == NpuStatus.NOT_READY) actions.onPrepareNpu()
+    val owner = state.contacts.firstOrNull { it.isSelf }
+    val hasVoice = (state.profileCounts[owner?.id] ?: 0) > 0
+    val enrollment = state.enrollment
+    fun advance() {
+        if (status == NpuStatus.UNSUPPORTED) leaving = true else step = Step.Result
+    }
+    // NPU compilation and recording share the runtime operations lock.
+    val offerVoice = microphone && !hasVoice
+    val prepare = step == Step.Result || (step == Step.Size && !offerVoice)
+    LaunchedEffect(prepare, state.busy, leaving) {
+        if (prepare && !leaving && !state.busy && status == NpuStatus.NOT_READY) actions.onPrepareNpu()
     }
     LaunchedEffect(leaving, preparing) { if (leaving && !preparing) actions.onFinishOnboarding() }
-    state.enrollment?.let { EnrollmentDialog(it, state.contacts.firstOrNull { c -> c.id == it.contactId }, actions) }
+    val saved = enrollment?.saved == true && !enrollment.isProbe && !enrollment.calibrating && enrollment.contactId == owner?.id
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(step, enrollment == null, saved, offerVoice) {
+        when (step) {
+            Step.Voice -> if (saved) step = Step.Saved else if (enrollment == null && !offerVoice) advance()
+            Step.Saved -> if (enrollment != null) actions.onCancelEnrollment() else {
+                kotlinx.coroutines.delay(accessibility?.calculateRecommendedTimeoutMillis(2200L, containsText = true) ?: 2200L)
+                advance()
+            }
+            else -> Unit
+        }
+    }
+    if (enrollment != null && !saved) EnrollmentDialog(enrollment, state.contacts.firstOrNull { it.id == enrollment.contactId }, actions)
     val colors = MaterialTheme.colorScheme
     val (title, description) = when (step) {
         Step.Hello -> "Читайте, что говорят рядом" to "Телефон показывает речь крупным текстом даже без интернета."
         Step.Mic -> "Доступ к микрофону" to "Микрофон нужен, чтобы превращать речь рядом в субтитры."
         Step.Notifications -> "Уведомления" to "Если вы продолжите разговор в фоне, в уведомлении будет видно, что микрофон включён. Там же можно нажать «Пауза»."
         Step.Size -> "Размер субтитров" to "Выберите, как вам удобнее читать."
+        Step.Voice -> "Мой голос" to "Прочитайте несколько фраз вслух, чтобы приложение отличало вашу речь от речи собеседников."
+        Step.Saved -> "Ваш голос сохранён" to "Теперь приложение сможет узнавать вашу речь."
         Step.Result -> when (status) {
-            NpuStatus.PREPARING -> "Готовим распознавание" to "После этой разовой настройки телефон будет быстрее распознавать речь и тратить меньше заряда."
+            NpuStatus.NOT_READY, NpuStatus.PREPARING -> "Готовим распознавание" to "После этой разовой настройки телефон будет быстрее распознавать речь и тратить меньше заряда."
             NpuStatus.READY -> "Готово" to "Телефон настроен. В следующий раз ждать не придётся."
             else -> "Не получилось" to "Приложение будет работать как обычно."
         }
@@ -93,14 +119,15 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
             HorizontalDivider()
             key(step, title) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 32.dp)) {
-                    if (step == Step.Result && !preparing) Surface(shape = CircleShape) {
+                    if (step == Step.Saved) Text("✓", fontSize = 42.sp)
+                    if (step == Step.Result && !preparing && status != NpuStatus.NOT_READY) Surface(shape = CircleShape) {
                         Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) { Text(if (status == NpuStatus.READY) "✓" else "↻", fontSize = 26.sp) }
                     }
                     if (step == Step.Result && !preparing) Spacer(Modifier.height(22.dp))
-                    Text(title, Modifier.semantics { heading() }, fontSize = 36.sp, lineHeight = 39.sp, letterSpacing = (-1.6).sp, fontWeight = FontWeight.Medium)
+                    Text(title, Modifier.semantics { heading(); if (step == Step.Saved) liveRegion = LiveRegionMode.Polite }, fontSize = 36.sp, lineHeight = 39.sp, letterSpacing = (-1.6).sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(15.dp))
                     Text(description, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-                    if (step != Step.Result || preparing) {
+                    if (step != Step.Saved && (step != Step.Result || preparing)) {
                         Spacer(Modifier.height(26.dp))
                         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -124,6 +151,8 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                                     }
                                     Step.Mic -> { Text("Только на телефоне"); Text("Звук и текст не отправляются автоматически.", color = colors.onSurfaceVariant) }
                                     Step.Notifications -> Text("Разрешение не включает фон. Для этого выберите «Продолжать в фоне» во время разговора.")
+                                    Step.Voice -> Text("Образец останется на телефоне. Можно пропустить этот шаг и записать голос позже.")
+                                    Step.Saved -> Unit
                                     Step.Result -> {
                                         Text("Прошло времени")
                                         val seconds = state.npu.elapsedSeconds
@@ -134,41 +163,42 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                             }
                         }
                     }
-                    if (step == Step.Size && microphone) {
-                        Spacer(Modifier.height(16.dp))
-                        Text("Запишите свой голос, чтобы приложение отличало вас от собеседников. Это необязательно.")
-                        OutlinedButton(onClick = { actions.recordOwner(state) }, enabled = !state.busy) { Text("Мой голос") }
-                        state.error?.let { Text(it) }
-                    }
+                    if (step == Step.Voice) state.error?.let { Text(it) }
                     if (step == Step.Result && preparing) {
                         Spacer(Modifier.height(16.dp)); Text("Не закрывайте приложение. По возможности подключите зарядку.", color = colors.onSurfaceVariant)
                     }
                 }
             }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (step != Step.Saved) Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val label = when (step) {
                     Step.Mic -> if (microphone) "Продолжить" else "Разрешить микрофон"
                     Step.Notifications -> if (granted(POST_NOTIFICATIONS)) "Продолжить" else "Разрешить уведомления"
-                    Step.Size -> if (microphone) "Начать слушать" else "Продолжить"
+                    Step.Voice -> "Записать голос"
+                    Step.Size, Step.Saved -> "Продолжить"
                     Step.Result -> if (preparing) "Сделать позже" else "Продолжить"
                     Step.Hello -> "Продолжить"
                 }
                 val hint = when {
-                    step == Step.Size && !microphone -> "Без доступа к микрофону субтитры не появятся."
                     step == Step.Result && preparing -> "Можно продолжить без подготовки и вернуться к ней в настройках."
                     step == Step.Result && status == NpuStatus.ERROR -> "Повторить подготовку можно в настройках."
                     else -> null
                 }
                 Button(modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp), shape = RoundedCornerShape(13.dp),
-                    enabled = !waiting && !leaving && !(step == Step.Size && status == NpuStatus.NOT_READY),
+                    enabled = !waiting && !leaving && !(step == Step.Size && microphone && state.contactsLoading) &&
+                        !(prepare && status == NpuStatus.NOT_READY) &&
+                        (step != Step.Voice || (offerVoice && !state.busy && enrollment == null)),
                     colors = if (step == Step.Result && preparing) ButtonDefaults.buttonColors(containerColor = colors.surface, contentColor = colors.onSurface) else ButtonDefaults.buttonColors(),
                     onClick = { when (step) {
                         Step.Hello -> step = nextStep()
                         Step.Mic -> decide(RECORD_AUDIO, true)
                         Step.Notifications -> decide(POST_NOTIFICATIONS, true)
-                        Step.Size -> if (status == NpuStatus.UNSUPPORTED) leaving = true else step = Step.Result
+                        Step.Size -> if (offerVoice) step = Step.Voice else advance()
+                        Step.Voice -> actions.recordOwner(state)
+                        Step.Saved -> Unit
                         Step.Result -> { leaving = true; if (preparing) actions.onCancelNpu() }
                     } }) { Text(label, fontSize = 18.sp) }
+                if (step == Step.Voice) TextButton(onClick = { advance() }, enabled = !leaving && enrollment == null && !state.busy,
+                    modifier = Modifier.fillMaxWidth()) { Text("Пропустить") }
                 val name = when (step) {
                     Step.Mic -> RECORD_AUDIO
                     Step.Notifications -> POST_NOTIFICATIONS

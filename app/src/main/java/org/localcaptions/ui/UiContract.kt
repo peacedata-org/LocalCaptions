@@ -91,6 +91,7 @@ data class AppUiState(
     val status: String = "Готово к разговору",
     val error: String? = null,
     val captions: List<UiCaption> = emptyList(),
+    val contactsLoading: Boolean = false,
     val contacts: List<Contact> = emptyList(),
     val profileCounts: Map<String, Int> = emptyMap(),
     val inputs: List<UiAudioInput> = emptyList(),

@@ -310,7 +310,7 @@ internal class CaptionRuntime(private val app: Application) {
         }
     }
     private val contactRefresh = Mutex()
-    private val mutable = MutableStateFlow(AppUiState(busy = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
+    private val mutable = MutableStateFlow(AppUiState(busy = true, contactsLoading = true, loading = LoadStage.BUNDLED, status = "Подготовка локальных моделей…"))
     val state: StateFlow<AppUiState> = mutable.asStateFlow()
     private val reports = SupportReports(app) { showError("Не удалось записать отчёт. Проверьте свободное место.") }
     @Volatile private var contacts = emptyList<Contact>()
@@ -470,7 +470,7 @@ internal class CaptionRuntime(private val app: Application) {
         }
         scope.launch {
             repository.contactChanges.onEach { refreshContacts() }.catch { logFailure("VM.contacts", it)
-                update { it.copy(error = "Не удалось открыть защищённые контакты. Данные не отправляются в сеть.") }
+                update { it.copy(contactsLoading = false, error = "Не удалось открыть защищённые контакты. Данные не отправляются в сеть.") }
             }.collect()
         }
         scope.launch {
@@ -487,7 +487,7 @@ internal class CaptionRuntime(private val app: Application) {
         val (c, p) = repository.snapshot()
         pipeline.updateContacts(c, p)
         contacts = c; profiles = p
-        update { it.copy(contacts = c, profileCounts = profileCounts(it.g2Enabled)) }
+        update { it.copy(contactsLoading = false, contacts = c, profileCounts = profileCounts(it.g2Enabled)) }
     }
     private fun profileCounts(glasses: Boolean, prefs: AppPreferences = state.value.preferences): Map<String, Int> {
         val model = prefs.voiceModel(glasses)
@@ -632,8 +632,11 @@ internal class CaptionRuntime(private val app: Application) {
             }.onFailure { logFailure("VM.deleteContact", it); showError("Не удалось удалить контакт") }
         } } },
         onSaveAndEnroll = { contact -> scope.launch {
-            runCatching { repository.upsert(contact) }
-                .onSuccess { id -> requestMicrophone { startEnrollment(id) } }
+            val onboarding = !state.value.preferences.onboardingComplete
+            if (onboarding) update { it.copy(busy = true) }
+            val result = try { runCatching { repository.upsert(contact) } }
+                finally { if (onboarding) update { it.copy(busy = false) } }
+            result.onSuccess { id -> requestMicrophone { startEnrollment(id) } }
                 .onFailure { logFailure("VM.saveContact", it); showError("Не удалось сохранить контакт") }
         } },
         onStartEnrollment = { id -> requestMicrophone { startEnrollment(id) } },

@@ -180,7 +180,8 @@ private fun ReadingPrompt(enrollment: UiEnrollment) {
 
 @Composable
 internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actions: AppActions, reportRecording: Boolean = false) {
-    Dialog(onDismissRequest = actions.onCancelEnrollment, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val saving = enrollment.busy && !enrollment.recording && !enrollment.isProbe
+    Dialog(onDismissRequest = { if (!saving) actions.onCancelEnrollment() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -221,7 +222,7 @@ internal fun EnrollmentDialog(enrollment: UiEnrollment, contact: Contact?, actio
                 if (enrollment.retry) Button(onClick = actions.onRetryPhrase) { Text("Ещё раз") }
                 if (!enrollment.isProbe && !enrollment.busy && !enrollment.recording && !enrollment.saved && contact != null)
                     Button(onClick = { actions.onStartEnrollment(contact.id) }) { Text("Записать заново") }
-                TextButton(onClick = actions.onCancelEnrollment, modifier = Modifier.fillMaxWidth()) {
+                if (!saving) TextButton(onClick = actions.onCancelEnrollment, modifier = Modifier.fillMaxWidth()) {
                     Text(if (enrollment.recording) "Отмена" else if (enrollment.saved || enrollment.isProbe) "Готово" else "Закрыть")
                 }
             }
