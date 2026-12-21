@@ -1,10 +1,10 @@
 package org.localcaptions.ui
 
 import android.Manifest.permission.RECORD_AUDIO
-import android.content.Intent
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.Context
 import android.content.pm.PackageManager.PERMISSION_GRANTED
-import android.net.Uri
-import android.provider.Settings
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,19 +31,39 @@ import androidx.compose.ui.unit.sp
 import org.localcaptions.R
 import org.localcaptions.core.NpuStatus
 
-private enum class Step { Hello, Mic, Size, Result }
+private enum class Step { Hello, Mic, Notifications, Size, Result }
 
 @Composable
 internal fun Onboarding(state: AppUiState, actions: AppActions) {
-    var step by rememberSaveable { mutableStateOf(Step.Hello) }
-    var denied by rememberSaveable { mutableStateOf(false) }
-    var leaving by rememberSaveable { mutableStateOf(false) }
     val activity = checkNotNull(LocalActivity.current)
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) step = Step.Size else denied = true
+    val choices = remember(activity) { activity.getPreferences(Context.MODE_PRIVATE) }
+    fun granted(name: String) = activity.checkSelfPermission(name) == PERMISSION_GRANTED
+    fun nextStep() = when {
+        !choices.contains(RECORD_AUDIO) -> Step.Mic
+        !choices.contains(POST_NOTIFICATIONS) && !state.preferences.g2Enabled -> Step.Notifications
+        else -> Step.Size
     }
-    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (activity.checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED) step = Step.Size
+    var step by rememberSaveable { mutableStateOf(if (choices.contains(RECORD_AUDIO)) nextStep() else Step.Hello) }
+    var waiting by rememberSaveable { mutableStateOf(false) }
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    var microphone by remember { mutableStateOf(granted(RECORD_AUDIO)) }
+    LifecycleResumeEffect(Unit) {
+        microphone = granted(RECORD_AUDIO)
+        onPauseOrDispose { }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        waiting = false
+        microphone = granted(RECORD_AUDIO)
+        step = nextStep()
+    }
+    fun decide(name: String, ask: Boolean) {
+        if (waiting || choices.contains(name)) return
+        val launch = ask && !granted(name)
+        choices.edit().putBoolean(name, launch).apply()
+        if (launch) {
+            waiting = true
+            permission.launch(name)
+        } else step = nextStep()
     }
     val status = state.npu.status
     val preparing = status == NpuStatus.PREPARING
@@ -55,7 +75,8 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
     val colors = MaterialTheme.colorScheme
     val (title, description) = when (step) {
         Step.Hello -> "Читайте, что говорят рядом" to "Телефон показывает речь крупным текстом даже без интернета."
-        Step.Mic -> "Доступ к микрофону" to "Чтобы показать речь текстом, приложению нужно её услышать."
+        Step.Mic -> "Доступ к микрофону" to "Микрофон нужен, чтобы превращать речь рядом в субтитры."
+        Step.Notifications -> "Уведомления" to "Если вы продолжите разговор в фоне, в уведомлении будет видно, что микрофон включён. Там же можно нажать «Пауза»."
         Step.Size -> "Размер субтитров" to "Выберите, как вам удобнее читать."
         Step.Result -> when (status) {
             NpuStatus.PREPARING -> "Готовим распознавание" to "После этой разовой настройки телефон будет быстрее распознавать речь и тратить меньше заряда."
@@ -102,6 +123,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                                         }
                                     }
                                     Step.Mic -> { Text("Только на телефоне"); Text("Звук и текст не отправляются автоматически.", color = colors.onSurfaceVariant) }
+                                    Step.Notifications -> Text("Разрешение не включает фон. Для этого выберите «Продолжать в фоне» во время разговора.")
                                     Step.Result -> {
                                         Text("Прошло времени")
                                         val seconds = state.npu.elapsedSeconds
@@ -112,7 +134,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                             }
                         }
                     }
-                    if (step == Step.Size) {
+                    if (step == Step.Size && microphone) {
                         Spacer(Modifier.height(16.dp))
                         Text("Запишите свой голос, чтобы приложение отличало вас от собеседников. Это необязательно.")
                         OutlinedButton(onClick = { actions.recordOwner(state) }, enabled = !state.busy) { Text("Мой голос") }
@@ -124,30 +146,37 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                 }
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val openSettings = denied && !activity.shouldShowRequestPermissionRationale(RECORD_AUDIO)
                 val label = when (step) {
-                    Step.Mic -> if (openSettings) "Открыть настройки" else if (denied) "Запросить ещё раз" else "Разрешить микрофон"
-                    Step.Size -> "Начать слушать"
+                    Step.Mic -> if (microphone) "Продолжить" else "Разрешить микрофон"
+                    Step.Notifications -> if (granted(POST_NOTIFICATIONS)) "Продолжить" else "Разрешить уведомления"
+                    Step.Size -> if (microphone) "Начать слушать" else "Продолжить"
                     Step.Result -> if (preparing) "Сделать позже" else "Продолжить"
                     Step.Hello -> "Продолжить"
                 }
                 val hint = when {
-                    step == Step.Mic && denied -> "Без доступа к микрофону субтитры не появятся."
+                    step == Step.Size && !microphone -> "Без доступа к микрофону субтитры не появятся."
                     step == Step.Result && preparing -> "Можно продолжить без подготовки и вернуться к ней в настройках."
                     step == Step.Result && status == NpuStatus.ERROR -> "Повторить подготовку можно в настройках."
                     else -> null
                 }
                 Button(modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp), shape = RoundedCornerShape(13.dp),
-                    enabled = !leaving && !(step == Step.Size && status == NpuStatus.NOT_READY),
+                    enabled = !waiting && !leaving && !(step == Step.Size && status == NpuStatus.NOT_READY),
                     colors = if (step == Step.Result && preparing) ButtonDefaults.buttonColors(containerColor = colors.surface, contentColor = colors.onSurface) else ButtonDefaults.buttonColors(),
                     onClick = { when (step) {
-                        Step.Hello -> step = Step.Mic
-                        Step.Mic -> if (activity.checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED) step = Step.Size
-                            else if (openSettings) settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")))
-                            else permission.launch(RECORD_AUDIO)
+                        Step.Hello -> step = nextStep()
+                        Step.Mic -> decide(RECORD_AUDIO, true)
+                        Step.Notifications -> decide(POST_NOTIFICATIONS, true)
                         Step.Size -> if (status == NpuStatus.UNSUPPORTED) leaving = true else step = Step.Result
                         Step.Result -> { leaving = true; if (preparing) actions.onCancelNpu() }
                     } }) { Text(label, fontSize = 18.sp) }
+                val name = when (step) {
+                    Step.Mic -> RECORD_AUDIO
+                    Step.Notifications -> POST_NOTIFICATIONS
+                    else -> null
+                }
+                if (name != null && !granted(name)) {
+                    TextButton(onClick = { decide(name, false) }, enabled = !waiting, modifier = Modifier.fillMaxWidth()) { Text("Не сейчас") }
+                }
                 hint?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
         }

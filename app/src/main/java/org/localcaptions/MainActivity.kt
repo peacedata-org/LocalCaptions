@@ -1,6 +1,11 @@
 package org.localcaptions
 
 import android.Manifest
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.provider.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import android.content.Intent
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -30,12 +35,27 @@ class MainActivity : ComponentActivity() {
     private val model: CaptionsViewModel by viewModels()
     private var pendingMicrophone: (() -> Unit)? = null
     private var resumed by mutableStateOf(false)
-    private var requestedAutomatically = false
+    private var offerSettings by mutableStateOf(false)
     private var pendingBluetooth: (() -> Unit)? = null
-    private val phoneNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        startVisiblePhone()
+    private val phoneNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVisiblePhone() else offerSettings = true
+    }
+    private fun requestPhoneBackground() {
+        val choices = getPreferences(MODE_PRIVATE)
+        when {
+            checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED -> startVisiblePhone()
+            choices.getBoolean(POST_NOTIFICATIONS, false) && !shouldShowRequestPermissionRationale(POST_NOTIFICATIONS) -> offerSettings = true
+            else -> {
+                choices.edit().putBoolean(POST_NOTIFICATIONS, true).apply()
+                phoneNotifications.launch(POST_NOTIFICATIONS)
+            }
+        }
     }
     private fun startVisiblePhone() {
+        if (!runCatching { PhoneCaptionService.prepareChannel(this) }.getOrDefault(false)) {
+            offerSettings = true
+            return
+        }
         if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) model.startPhone(this)
     }
     private fun withMicrophone(action: () -> Unit) {
@@ -96,7 +116,9 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) model.debugInputWav = intent.getStringExtra("debugInputWav")
         val notice = ReleaseNotice(getSharedPreferences("release-notice", MODE_PRIVATE))
         val info = packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
-        val pending = notice.pending(BuildConfig.VERSION_CODE, info.lastUpdateTime > info.firstInstallTime)
+        val updated = info.lastUpdateTime > info.firstInstallTime
+        val pending = notice.pending(BuildConfig.VERSION_CODE, updated)
+        offerSettings = savedInstanceState?.getBoolean("offerSettings") == true
         setContent {
             var showNews by remember { mutableStateOf(pending) }
             val state by model.state.collectAsStateWithLifecycle()
@@ -123,7 +145,7 @@ class MainActivity : ComponentActivity() {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { ModelLoading() }
                 return@setContent
             }
-            if (!state.preferences.onboardingComplete && !(BuildConfig.DEBUG && model.debugInputWav != null)) {
+            if (!updated && !state.preferences.onboardingComplete && !(BuildConfig.DEBUG && model.debugInputWav != null)) {
                 MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) { Onboarding(state, actions) }
                 return@setContent
             }
@@ -137,17 +159,27 @@ class MainActivity : ComponentActivity() {
                 }
                 return@setContent
             }
+            if (offerSettings) MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) {
+                AlertDialog(
+                    onDismissRequest = { offerSettings = false },
+                    title = { Text("Для работы в фоне нужны уведомления") },
+                    text = { Text("Разрешите уведомления «Разговор с микрофона», затем снова выберите «Продолжать в фоне».") },
+                    confirmButton = { TextButton(onClick = {
+                        offerSettings = false
+                        runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+                            .onFailure { model.showError("Не удалось открыть настройки уведомлений.") }
+                    }) { Text("Открыть настройки") } },
+                    dismissButton = { TextButton(onClick = { offerSettings = false }) { Text("Не сейчас") } },
+                )
+            }
             CaptionsApp(state, actions.copy(onDevicePlayback = ::requestPlayback,
                 onReportBackground = {
                     if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
                         model.enableBackgroundReport()
                     else reportNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
-                onPhoneBackground = {
-                    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
-                        startVisiblePhone()
-                    else phoneNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                },
+                onPhoneBackground = ::requestPhoneBackground,
                 onStart = if (state.devicePlayback) ::requestPlayback else actions.onStart, onShareReport = { minutes, parts ->
                 lifecycleScope.launch {
                     val send = model.report(minutes, parts) ?: return@launch
@@ -162,14 +194,15 @@ class MainActivity : ComponentActivity() {
                     model.blockAutoMic && !state.preferences.g2Enabled -> Unit
                     BuildConfig.DEBUG && model.debugInputWav != null -> model.autoStart()
                     checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> model.autoStart()
-                    !requestedAutomatically && pendingMicrophone == null -> {
-                        requestedAutomatically = true
-                        pendingMicrophone = { model.autoStart() }
-                        request.launch(Manifest.permission.RECORD_AUDIO)
-                    }
+                    // Missing permission: only an explicit capture action may ask again.
+                    else -> Unit
                 }
             })
         }
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("offerSettings", offerSettings)
+        super.onSaveInstanceState(outState)
     }
     override fun onResume() { super.onResume(); model.onForeground(); resumed = true }
     override fun onPause() { resumed = false; super.onPause() }

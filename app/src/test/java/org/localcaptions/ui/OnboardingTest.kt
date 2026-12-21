@@ -1,7 +1,16 @@
 package org.localcaptions.ui
 
 import android.Manifest.permission.RECORD_AUDIO
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -37,9 +46,64 @@ class OnboardingTest {
         click("Продолжить")
         compose.onNodeWithText("Доступ к микрофону").assertIsDisplayed()
         assertEquals(0, started)
-        click("Разрешить микрофон")
+        click("Продолжить")
+        compose.onNodeWithText("Уведомления").assertIsDisplayed()
+        click("Не сейчас")
         compose.onNodeWithText("Размер субтитров").assertIsDisplayed()
         assertFalse(finished)
+    }
+    @Test fun deniedRequestsStaySequentialAcrossRotation() {
+        shadowOf(compose.activity.application).denyPermissions(RECORD_AUDIO, POST_NOTIFICATIONS)
+        status(NpuStatus.UNSUPPORTED)
+        val requests = mutableListOf<String>()
+        var code = 0
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    code = requestCode
+                    requests += input as String
+                }
+            }
+        }
+        val restore = StateRestorationTester(compose)
+        restore.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                Onboarding(state.value, AppActions(onFinishOnboarding = { finished = true }))
+            }
+        }
+        click("Продолжить")
+        click("Разрешить микрофон")
+        restore.emulateSavedInstanceStateRestore()
+        compose.runOnIdle {
+            assertEquals(listOf(RECORD_AUDIO), requests)
+            owner.activityResultRegistry.dispatchResult(code, false)
+        }
+        click("Разрешить уведомления")
+        restore.emulateSavedInstanceStateRestore()
+        compose.runOnIdle {
+            assertEquals(listOf(RECORD_AUDIO, POST_NOTIFICATIONS), requests)
+            owner.activityResultRegistry.dispatchResult(code, false)
+        }
+        compose.onNodeWithText("Размер субтитров").assertIsDisplayed()
+        click("Продолжить")
+        compose.runOnIdle { assertTrue(finished) }
+    }
+    @Test fun skippingBothSurvivesReopeningBeforeSetupCompletes() {
+        shadowOf(compose.activity.application).denyPermissions(RECORD_AUDIO, POST_NOTIFICATIONS)
+        status(NpuStatus.UNSUPPORTED)
+        val visible = mutableStateOf(true)
+        compose.setContent { if (visible.value) Onboarding(state.value, AppActions(onFinishOnboarding = { finished = true })) }
+        click("Продолжить")
+        click("Не сейчас")
+        compose.onNodeWithText("Разрешить уведомления").assertIsDisplayed()
+        click("Не сейчас")
+        compose.runOnIdle { visible.value = false }
+        compose.runOnIdle { visible.value = true }
+        compose.onNodeWithText("Размер субтитров").assertIsDisplayed()
+        compose.onNodeWithText("Начать слушать").assertDoesNotExist()
+        assertFalse(compose.activity.getPreferences(Context.MODE_PRIVATE).getBoolean(POST_NOTIFICATIONS, true))
+        click("Продолжить")
+        compose.runOnIdle { assertTrue(finished) }
     }
     @Test fun unsupportedGoesStraightToConversation() {
         chooseSize(NpuStatus.UNSUPPORTED)
