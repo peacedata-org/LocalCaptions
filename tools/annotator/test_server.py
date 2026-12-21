@@ -55,6 +55,17 @@ class EditorTest(unittest.TestCase):
         for spec in ['10-', '2-1', '-0', '1-2,4-5']:
             self.request(path, 416, Range='bytes=' + spec)
 
+    def test_draft_reuses_only_audio_and_peaks(self):
+        data = dict(version=1, speakers=[], segments=[])
+        self.request('/api/labels/01-draft', 404)
+        (self.root / '01-draft.labels.json').write_text(json.dumps(data))
+        self.assertEqual(len(json.loads(self.request('/api/recordings')[0])), 2)
+        self.assertEqual(self.request('/api/audio/01-draft')[0], self.request('/api/audio/01')[0])
+        self.assertEqual(self.request('/api/peaks/01-draft')[0], self.request('/api/peaks/01')[0])
+        self.request('/api/labels/01-draft', 200, data, **{'X-Local-Editor': '1'})
+        self.assertEqual(json.loads(self.request('/api/labels/01')[0]), {})
+        self.assertEqual(json.loads(self.request('/api/labels/01-draft')[0]), data)
+
     def test_access(self):
         self.request('/api/recordings', 403, Host='example.org')
         self.request('/api/recordings', 403, Origin='https://example.org')

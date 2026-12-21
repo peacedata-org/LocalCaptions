@@ -24,7 +24,7 @@ button, input, select, textarea {
 }
 button, select { background: #303e50; cursor: pointer }
 button:hover:enabled { background: #465870 }
-button:disabled, input:disabled, textarea:disabled { opacity: .53; cursor: default }
+button:disabled, select:disabled, input:disabled, textarea:disabled { opacity: .53; cursor: default }
 :focus-visible { outline: 2px solid #ffd587; outline-offset: 2px }
 #play, #loop[aria-pressed=true] { color: #09241f; background: var(--accent); font-weight: 650 }
 #clock { font: bold 21px monospace; color: var(--accent) }
@@ -47,7 +47,7 @@ b { width: 2px; background: #ffbd71 }
 #scroll { width: 100%; margin: 0 }
 #assign { max-width: min(185px, 60vw) }
 input[type=number] { width: 110px }
-.text { flex: 1 1 360px }
+.text { flex: 1 1 100% }
 textarea { flex: 1; resize: vertical }
 @media (max-width: 640px) {
   :root { --wave: 112px }

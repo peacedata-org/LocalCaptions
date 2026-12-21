@@ -187,16 +187,24 @@ class Handler(BaseHTTPRequestHandler):
                 or post and self.headers.get_all('X-Local-Editor') != ['1']):
             return self.send_error(403)
         route = '/index.html' if self.path == '/' else self.path
+        if not post and route == '/favicon.ico':
+            self.send_response(204)
+            return self.end_headers()
         if not post and route in STATIC:
             return self.stream(Path(__file__).with_name(route[1:]), STATIC[route])
-        records = self.server.records
+        # A draft reuses the same recording and peaks, never the original label file.
+        records = self.server.records.copy()
+        for key, row in self.server.records.items():
+            draft = key + '-draft'
+            if (self.server.root / (draft + '.labels.json')).is_file():
+                records[draft] = dict(row, id=draft, name=row['name'] + ' · Черновик')
         if not post and route == '/api/recordings':
             return self.reply(list(records.values()))
-        match = re.fullmatch('/api/(audio|peaks|labels)/([0-9]{2})', route)
+        match = re.fullmatch('/api/(audio|peaks|labels)/([0-9]{2}(?:-draft)?)', route)
         if not match or match[2] not in records or post and match[1] != 'labels':
             return self.send_error(404)
         kind, key = match.groups()
-        base = self.server.root / key
+        base = self.server.root / (key if kind == 'labels' else key[:2])
         if kind == 'audio':
             return self.stream(base.with_suffix('.m4a'), 'audio/mp4')
         if kind == 'peaks':
@@ -224,6 +232,9 @@ class Handler(BaseHTTPRequestHandler):
                     backup.write(previous)
             with atomic(path) as out:
                 out.write(encoded)
+            for old in sorted(self.server.root.glob(key + '.labels.[0-9]*.bak'), reverse=True)[40:]:
+                if old.name.split('.')[-2].isdigit():
+                    old.unlink(missing_ok=True)
         self.reply({'ok': True})
 
     def do_GET(self):

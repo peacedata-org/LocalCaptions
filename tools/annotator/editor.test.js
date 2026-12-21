@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {validate, toTSV, fromTSV, dragRange, autosave, stamp} = require('./editor.js');
+const {validate, toTSV, fromTSV, dragRange, autosave, stamp, splitAt, nextVoiceSegment, mergeInto} = require('./editor.js');
 
 const sample = {
   version: 1,
@@ -57,6 +57,44 @@ test('Переключение ждёт последнюю редакцию бе
   assert.deepEqual(await Promise.all([first,second]),[true,true]);
   assert.deepEqual(writes,[1,2]);
   assert.equal(queue.dirty(),false);
+});
+
+test('Разрез пропорционален времени, сохраняет все слова и не создаёт нулевых интервалов', () => {
+  const s = {...sample.segments[0],text:'раз два три четыре'};
+  for (const t of [1,2,2.0001,4,5]) assert.equal(splitAt(s,t),null);
+  const [a,b] = splitAt(s,3.5);
+  assert.deepEqual(a,{...s,end:3.5,text:'раз два три'});
+  assert.equal(b.start,a.end);
+  assert.equal(b.text,'четыре');
+  validate({...sample,segments:[a,b]},4);
+  for (const text of ['', 'один', '  раз,  два!\nтри']) {
+    for (const time of [2.01,3,3.99]) {
+      const parts = splitAt({...s,text},time);
+      assert.deepEqual(parts.flatMap(p => p.text.match(/\S+/g) || []),text.match(/\S+/g) || []);
+    }
+  }
+});
+
+test('Склейка пропускает чужой голос и не укорачивает вложенные интервалы', () => {
+  const [s,other] = structuredClone(sample.segments);
+  const nested = {...s,id:3,start:3.1,end:3.8,text:'три'};
+  const later = {...s,id:4,start:5,end:6};
+  const rows = [later,other,nested,s];
+  assert.equal(nextVoiceSegment(rows,s),nested);
+  assert.equal(nextVoiceSegment(rows,other),undefined);
+  mergeInto(s,nested);
+  assert.equal(s.end,4);
+  assert.equal(s.text,'раз: два три');
+});
+
+test('Сохранение 3000 реплик после ручной правки и смены голоса', async () => {
+  const segments = Array.from({length:3000},(_,id) => ({...sample.segments[0],id}));
+  let body;
+  const queue = autosave(() => { body = JSON.stringify({...sample,segments}); }, () => {});
+  segments[2999].text = 'Правка'; queue.change();
+  segments[2999].speaker = 'b'; queue.change();
+  assert.ok(await queue.flush());
+  assert.deepEqual(validate(JSON.parse(body),4).segments[2999],segments[2999]);
 });
 
 test('Сбой не снимает защиту от ухода; повтор сохраняет данные', async () => {

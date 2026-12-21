@@ -52,12 +52,30 @@ function dragRange(s, mode, anchor, time, duration) {
   const start = clamp(round(s.start + t - anchor), 0, Math.max(0,duration - length));
   return {start, end: Math.min(duration, length < .001 ? start + length : round(start + length))};
 }
+function splitAt(s, time) {
+  const end = round(time);
+  if (!(s.start < end && end < s.end)) return null;
+  const words = [...s.text.matchAll(/\S+/gu)];
+  const count = Math.round(words.length * (end-s.start)/(s.end-s.start));
+  const n = words.length > 1 ? clamp(count,1,words.length-1) : count;
+  const cut = words[n]?.index ?? s.text.length;
+  return [{...s,end,text:s.text.slice(0,cut).trimEnd()},
+    {...s,id:uid(),start:end,text:s.text.slice(cut)}];
+}
+function nextVoiceSegment(rows, s) {
+  const ordered = rows.filter(r => r.speaker === s.speaker).sort((a,b) => a.start-b.start);
+  return ordered[ordered.indexOf(s)+1];
+}
+function mergeInto(s, next) {
+  s.end = Math.max(s.end,next.end);
+  s.text = [s.text,next.text].filter(Boolean).join(' ');
+}
 // One in-flight write. A switch waits for every revision, including edits made during POST.
 function autosave(write, report, delay = 650) {
-  let revision = 0, saved = 0, pending, timer;
+  let revision = 0, saved = 0, pending, timer, deadline;
   const dirty = () => revision !== saved;
   async function flush() {
-    clearTimeout(timer);
+    clearTimeout(timer); clearTimeout(deadline); deadline = null;
     while (dirty()) {
       if (!pending) {
         const target = revision;
@@ -76,6 +94,7 @@ function autosave(write, report, delay = 650) {
     report('Есть изменения');
     clearTimeout(timer);
     timer = setTimeout(flush, delay);
+    deadline ??= setTimeout(flush, 5000); // Continuous editing must also reach disk.
   }
   return {flush, change, dirty};
 }
@@ -85,7 +104,7 @@ function stamp(t, decimals = 0) {
   return [pad(Math.floor(n/3600)), pad(Math.floor(n/60)%60),
     (n%60).toFixed(decimals).padStart(decimals ? decimals+3 : 2,'0')].join(':');
 }
-if (typeof module !== 'undefined') module.exports = {validate, toTSV, fromTSV, dragRange, autosave, stamp};
+if (typeof module !== 'undefined') module.exports = {validate, toTSV, fromTSV, dragRange, autosave, stamp, splitAt, nextVoiceSegment, mergeInto};
 else init();
 
 function init() {
@@ -93,7 +112,7 @@ function init() {
   const audio = document.querySelector('audio'), main = document.querySelector('main');
   const plot = $('plot'), wave = $('wave'), mini = $('mini'), files = $('files');
   let recordings, retryTarget, rec, data, peaks, active, selected, left, span, drag, loop = false;
-  let history = [], busy = false, lane, signal, frame;
+  let history = [], busy = false, lane, signal, frame, previewEnd;
   const segment = () => data.segments.find(s => s.id === selected);
   const width = () => plot.clientWidth;
   const x = t => (t-left)*width()/span;
@@ -123,7 +142,7 @@ function init() {
   async function load(target) {
     if (busy || drag) { if (rec) files.value = rec.id; return; }
     lock(true);
-    audio.pause();
+    previewEnd = null; audio.pause();
     if (rec && !await save.flush()) { files.value = rec.id; lock(false); return; }
     report('Загрузка…');
     try {
@@ -132,7 +151,7 @@ function init() {
         if (!recordings.length) { recordings = null; report('Нет записей',true); return; }
         files.replaceChildren(...recordings.map(r => new Option(r.name,r.id)));
       }
-      target ||= recordings[0]; retryTarget = target;
+      target ||= recordings.find(r => r.id === location.hash.slice(1)) || recordings[0]; retryTarget = target;
       const [labels, buf] = await Promise.all([
         request(url('labels',target)).then(r => r.json()), request(url('peaks',target)).then(r => r.arrayBuffer())
       ]);
@@ -141,6 +160,7 @@ function init() {
         ? {version:1,speakers:[voice(0),voice(1)],segments:[]} : validate(labels,target.duration);
       rec = target; data = next; peaks = new Int16Array(buf);
       files.value = rec.id;
+      window.history.replaceState(null, '', '#' + rec.id);
       audio.src = url('audio',rec);
       $('error').textContent = '';
       $('duration').textContent = '/ ' + stamp(rec.duration);
@@ -157,15 +177,20 @@ function init() {
   $('save').onclick = save.flush;
 
   function checkpoint() {
-    history.push({data:structuredClone(data), active, selected});
+    // Rows are flat; keep large transcript strings shared across undo steps.
+    const copy = rows => rows.map(row => ({...row}));
+    history.push({data:{...data,speakers:copy(data.speakers),segments:copy(data.segments)}, active, selected});
     if (history.length > 40) history.shift();
     $('undo').disabled = false;
   }
   function edit(action) {
-    checkpoint(); action(); save.change(); refresh();
+    checkpoint(); action();
+    if (previewEnd != null) previewEnd = segment()?.end;
+    save.change(); refresh();
   }
   $('undo').onclick = () => {
     if (!history.length) return;
+    previewEnd = null;
     ({data, active, selected} = history.pop());
     save.change(); refresh();
   };
@@ -200,16 +225,34 @@ function init() {
     $('assign').replaceChildren(...data.speakers.map((v,i) => new Option(v.name,i)));
     $('assign').selectedIndex = data.speakers.findIndex(v => v.id === s?.speaker);
     for (const id of ['assign','start','end','words','remove','loop']) $(id).disabled = !s;
+    $('merge').disabled = !s || !nextVoiceSegment(data.segments,s);
     if (!s) loop = false;
     $('loop').setAttribute('aria-pressed',loop);
     $('words').value = s?.text ?? '';
     if (s) typing($('words'),s,'text');
     times(s); view(left);
   }
-  $('assign').onchange = e => edit(() => {
-    active = data.speakers[e.target.selectedIndex].id;
-    segment().speaker = active;
-  });
+  function assign(index) {
+    const s = segment(), v = data.speakers[index];
+    if (s && v && s.speaker !== v.id) edit(() => { s.speaker = active = v.id; });
+  }
+  $('assign').onchange = e => assign(e.target.selectedIndex);
+  $('split').onclick = () => {
+    const s = segment(), parts = splitAt(s,audio.currentTime);
+    if (!parts) return;
+    audio.pause();
+    edit(() => {
+      data.segments.splice(data.segments.indexOf(s),1,...parts);
+      selected = parts[1].id;
+    });
+  };
+  $('merge').onclick = () => {
+    const s = segment(), next = nextVoiceSegment(data.segments,s);
+    edit(() => {
+      mergeInto(s,next);
+      data.segments.splice(data.segments.indexOf(next),1);
+    });
+  };
   function times(s) {
     $('start').value = s?.start ?? ''; $('end').value = s?.end ?? '';
   }
@@ -239,6 +282,7 @@ function init() {
     create(start,Math.min(rec.duration,round(start+1))); reveal(start);
   };
   function navigate(step) {
+    previewEnd = null;
     const sorted = [...data.segments].sort((a,b) => a.start-b.start);
     const i = selected != null ? sorted.indexOf(segment()) : step > 0 ? -1 : 0;
     const s = sorted[(i+step+sorted.length)%sorted.length];
@@ -351,7 +395,7 @@ function init() {
     if (e.button || drag) return;
     document.activeElement.blur();
     const target = hit(e), anchor = at(e);
-    audio.pause();
+    previewEnd = null; audio.pause();
     if (target.mode === 'seek' || active == null) { audio.currentTime = anchor; return; }
     active = target.speaker ?? active; selected = target.s?.id;
     audio.currentTime = target.s?.start ?? anchor;
@@ -372,6 +416,7 @@ function init() {
   plot.onpointerup = e => {
     if (!drag || drag.id !== e.pointerId) return;
     const {preview,s} = drag; drag = null;
+    if (!preview && s) { previewEnd = s.end; play(); return; }
     if (!preview || preview.end<=preview.start) { refresh(); return; }
     if (s) edit(() => Object.assign(s,preview)); else create(preview.start,preview.end);
     audio.currentTime = preview.start;
@@ -380,17 +425,23 @@ function init() {
     const t = audio.currentTime, line = plot.querySelector('b');
     line.hidden = t<left || t>left+span; line.style.left = clamp(x(t),0,width()-2)+'px';
     $('clock').textContent = stamp(t,3);
+    const s = segment();
+    $('split').disabled = !s || round(t)<=s.start || round(t)>=s.end;
   }
   function tick() {
     cancelAnimationFrame(frame);
     if (!audio.paused) {
       const s = segment();
       if (loop && s && (audio.currentTime>=s.end || audio.currentTime<s.start)) audio.currentTime = s.start;
+      if (!loop && previewEnd != null && audio.currentTime >= previewEnd) {
+        audio.pause(); audio.currentTime = previewEnd; previewEnd = null;
+      }
       if (!drag) reveal(audio.currentTime);
       frame = requestAnimationFrame(tick);
     }
     cursor();
   }
+  $('speed').onchange = () => { audio.defaultPlaybackRate = audio.playbackRate = +$('speed').value; };
   audio.onseeked = cursor;
   audio.onplay = () => { $('play').textContent = 'Ⅱ Пауза'; tick(); };
   audio.onpause = () => { $('play').textContent = '▶ Слушать'; tick(); };
@@ -407,15 +458,20 @@ function init() {
   };
   document.onkeydown = e => {
     // Enter still activates a focused button; Space always controls transport.
-    if (!rec || busy || drag || e.target.matches('input,textarea,select') || e.altKey) return;
+    if (!rec || busy || drag || e.altKey || e.isComposing) return;
+    if (e.target.matches('input,textarea,select')) {
+      if (e.code === 'Escape') e.target.blur();
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       if (e.code !== 'KeyZ') return;
       e.preventDefault(); $('undo').click(); return;
     }
-    const button = {Space:'play',KeyL:'loop',Delete:'remove',Equal:'in',Minus:'out'}[e.code];
+    if (/^[1-5]$/.test(e.key)) { e.preventDefault(); assign(+e.key-1); return; }
+    const button = {ArrowUp:'prev',ArrowDown:'next',KeyS:'split',KeyM:'merge',Space:'play',KeyL:'loop',Delete:'remove',Equal:'in',Minus:'out'}[e.code];
     if (button) { e.preventDefault(); if (!e.repeat) $(button).click(); }
     if (['ArrowLeft','ArrowRight'].includes(e.code)) {
-      e.preventDefault(); audio.currentTime = clamp(audio.currentTime+(e.code==='ArrowLeft' ? -1 : 1),0,rec.duration);
+      e.preventDefault(); previewEnd = null; audio.currentTime = clamp(audio.currentTime+(e.code==='ArrowLeft' ? -1 : 1),0,rec.duration);
       reveal(audio.currentTime);
     }
   };

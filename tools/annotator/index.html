@@ -3,7 +3,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Разметка голосов · Пара слов</title>
-<link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script defer src="editor.js"></script>
 <header>
@@ -16,6 +15,10 @@
   <section>
     <button id="play" title="Пробел">▶ Слушать</button>
     <button id="loop" aria-pressed="false" title="Повтор выбранной реплики (L)">↻ Цикл</button>
+    <label>Скорость <select id="speed">
+      <option value="0.75">0,75×</option><option value="1" selected>1×</option>
+      <option value="1.25">1,25×</option><option value="1.5">1,5×</option>
+    </select></label>
     <strong id="clock"></strong><span id="duration"></span>
     <button id="undo" title="Ctrl+Z">↶ Отменить</button>
     <button id="out" aria-label="Отдалить">−</button><output id="span"></output><button id="in" aria-label="Приблизить">+</button>
@@ -31,9 +34,11 @@
   <section>
     <button id="prev" aria-label="Предыдущая реплика">‹</button><button id="next" aria-label="Следующая реплика">›</button>
     <output id="count"></output><button id="create">+ Реплика</button>
-    <label>Голос <select id="assign"></select></label>
+    <label>Голос реплики <select id="assign" title="Назначить голос (1–5)"></select></label>
     <label>Начало, с <input type="number" step="0.01" min="0" id="start"></label>
     <label>Конец, с <input type="number" step="0.01" min="0" id="end"></label>
+    <button id="split" title="Разрезать по курсору (S)">Разрезать</button>
+    <button id="merge" title="Со следующей репликой этого голоса (M)">Склеить</button>
     <button id="remove">Удалить</button>
     <label class="text">Текст реплики<textarea id="words" rows="2"></textarea></label>
   </section>
@@ -43,6 +48,7 @@
     <button id="save">Сохранить</button>
   </section>
   <p>Протяните по дорожке или сигналу, чтобы создать реплику. Тяните за середину для переноса, за края — для обрезки. Щелчок по шкале ставит курсор.</p>
+  <p>Щёлкните по реплике, чтобы прослушать её на выбранной скорости. ↑ / ↓ — предыдущая / следующая реплика. 1–5 — назначить голос. S — разрезать по курсору между словами, M — склеить со следующей репликой того же голоса. Для горячих клавиш выйдите из поля ввода клавишей Esc.</p>
   <p>Пробел — пуск / пауза · L — цикл · ← → — шаг 1 с · + / − — масштаб · Del — удалить · Ctrl+Z — отменить · Колесо — прокрутка, с Ctrl — масштаб.</p>
   <p>TSV: начало и конец в секундах, затем метка «Имя: текст». Одноимённые голоса объединяются, переносы строк заменяются пробелами. Для точной копии используйте JSON.</p>
 </main>
