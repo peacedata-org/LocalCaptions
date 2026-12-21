@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.sp
 import org.localcaptions.R
 import org.localcaptions.core.NpuStatus
 
+internal const val PHONE_CHOICE = "continuePhoneConversation"
+internal const val CONTINUE_PHONE = "Продолжать разговор в других приложениях"
+
 private enum class Step { Hello, Mic, Notifications, Size, Voice, Saved, Result }
 
 @Composable
@@ -43,7 +46,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
     fun granted(name: String) = activity.checkSelfPermission(name) == PERMISSION_GRANTED
     fun nextStep() = when {
         !choices.contains(RECORD_AUDIO) -> Step.Mic
-        !choices.contains(POST_NOTIFICATIONS) && !state.preferences.g2Enabled -> Step.Notifications
+        !choices.contains(PHONE_CHOICE) && !state.preferences.g2Enabled -> Step.Notifications
         else -> Step.Size
     }
     var step by rememberSaveable { mutableStateOf(if (choices.contains(RECORD_AUDIO)) nextStep() else Step.Hello) }
@@ -54,19 +57,26 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
         microphone = granted(RECORD_AUDIO)
         onPauseOrDispose { }
     }
+    var denied by rememberSaveable { mutableStateOf(false) }
+    fun choosePhone(enabled: Boolean, allowed: Boolean = true) {
+        val available = enabled && allowed && runCatching { org.localcaptions.PhoneCaptionService.prepareChannel(activity) }.getOrDefault(false)
+        choices.edit().putBoolean(PHONE_CHOICE, available).apply()
+        denied = enabled && !available
+        step = nextStep()
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         waiting = false
         microphone = granted(RECORD_AUDIO)
-        step = nextStep()
+        if (step == Step.Notifications) choosePhone(true, it) else step = nextStep()
     }
     fun decide(name: String, ask: Boolean) {
-        if (waiting || choices.contains(name)) return
+        if (waiting) return
         val launch = ask && !granted(name)
         choices.edit().putBoolean(name, launch).apply()
         if (launch) {
             waiting = true
             permission.launch(name)
-        } else step = nextStep()
+        } else if (name == POST_NOTIFICATIONS) choosePhone(ask) else step = nextStep()
     }
     val status = state.npu.status
     val preparing = status == NpuStatus.PREPARING
@@ -100,7 +110,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
     val (title, description) = when (step) {
         Step.Hello -> "Читайте, что говорят рядом" to "Телефон показывает речь крупным текстом даже без интернета."
         Step.Mic -> "Доступ к микрофону" to "Микрофон нужен, чтобы превращать речь рядом в субтитры."
-        Step.Notifications -> "Уведомления" to "Если вы продолжите разговор в фоне, в уведомлении будет видно, что микрофон включён. Там же можно нажать «Пауза»."
+        Step.Notifications -> "Уведомления" to "Если продолжить разговор в другом приложении, микрофон останется включён. В уведомлении можно нажать «Пауза»."
         Step.Size -> "Размер субтитров" to "Выберите, как вам удобнее читать."
         Step.Voice -> "Мой голос" to "Прочитайте несколько фраз вслух, чтобы приложение отличало вашу речь от речи собеседников."
         Step.Saved -> "Ваш голос сохранён" to "Теперь приложение сможет узнавать вашу речь."
@@ -150,7 +160,7 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                                         }
                                     }
                                     Step.Mic -> { Text("Только на телефоне"); Text("Звук и текст не отправляются автоматически.", color = colors.onSurfaceVariant) }
-                                    Step.Notifications -> Text("Разрешение не включает фон. Для этого выберите «Продолжать в фоне» во время разговора.")
+                                    Step.Notifications -> Text("Для этого нужны уведомления. Выбор можно изменить в меню «Собеседники».")
                                     Step.Voice -> Text("Образец останется на телефоне. Можно пропустить этот шаг и записать голос позже.")
                                     Step.Saved -> Unit
                                     Step.Result -> {
@@ -172,13 +182,14 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
             if (step != Step.Saved) Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val label = when (step) {
                     Step.Mic -> if (microphone) "Продолжить" else "Разрешить микрофон"
-                    Step.Notifications -> if (granted(POST_NOTIFICATIONS)) "Продолжить" else "Разрешить уведомления"
+                    Step.Notifications -> CONTINUE_PHONE
                     Step.Voice -> "Записать голос"
                     Step.Size, Step.Saved -> "Продолжить"
                     Step.Result -> if (preparing) "Сделать позже" else "Продолжить"
                     Step.Hello -> "Продолжить"
                 }
                 val hint = when {
+                    step == Step.Size && denied -> "Уведомления отключены. Разговор будет идти только на экране приложения. Изменить это можно в меню «Собеседники»."
                     step == Step.Result && preparing -> "Можно продолжить без подготовки и вернуться к ней в настройках."
                     step == Step.Result && status == NpuStatus.ERROR -> "Повторить подготовку можно в настройках."
                     else -> null
@@ -204,8 +215,8 @@ internal fun Onboarding(state: AppUiState, actions: AppActions) {
                     Step.Notifications -> POST_NOTIFICATIONS
                     else -> null
                 }
-                if (name != null && !granted(name)) {
-                    TextButton(onClick = { decide(name, false) }, enabled = !waiting, modifier = Modifier.fillMaxWidth()) { Text("Не сейчас") }
+                if (name != null && (name == POST_NOTIFICATIONS || !granted(name))) {
+                    TextButton(onClick = { decide(name, false) }, enabled = !waiting, modifier = Modifier.fillMaxWidth()) { Text(if (name == POST_NOTIFICATIONS) "Только на экране" else "Не сейчас") }
                 }
                 hint?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }

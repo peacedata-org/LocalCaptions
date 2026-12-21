@@ -158,6 +158,23 @@ class G2ControlsTest {
         compose.onNodeWithText("Открыть историю").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun phoneChoiceCanBeChangedWhilePausedWithoutStartingCapture() {
+        val state = androidx.compose.runtime.mutableStateOf(AppUiState(paused = true))
+        compose.setContent { CaptionsApp(state.value, AppActions(
+            onPhoneBackground = { state.value = state.value.copy(continuePhone = !state.value.continuePhone) },
+            onStart = { error("Changing the preference must not resume capture") })) }
+        compose.onNodeWithTag("reader-menu").performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeBy(1000)
+        val choice = compose.onNodeWithText(CONTINUE_PHONE)
+        choice.assertIsDisplayed().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
+        choice.assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
+        choice.assertIsOff()
+        compose.runOnIdle { state.value = AppUiState(devicePlayback = true) }
+        choice.assertDoesNotExist()
+        compose.runOnIdle { state.value = AppUiState(g2Enabled = true) }
+        choice.assertDoesNotExist()
+    }
+
     @Test fun unboundGlassesOwnerIsNotANewContact() {
         val own = UiCaption("1", org.localcaptions.core.G2Owner.SELF, "Я", "Это говорю я", isSelf = true)
         compose.setContent { CaptionsApp(AppUiState(g2Enabled = true, listening = true, captions = listOf(own)), AppActions()) }

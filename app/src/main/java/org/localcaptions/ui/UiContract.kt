@@ -86,6 +86,7 @@ data class AppUiState(
     val npu: org.localcaptions.core.NpuPreparation = org.localcaptions.core.NpuPreparation(org.localcaptions.core.NpuStatus.UNSUPPORTED),
     val preferences: AppPreferences = AppPreferences(),
     val listening: Boolean = false,
+    val continuePhone: Boolean = false,
     val phoneBackground: Boolean = false,
     val busy: Boolean = false,
     val status: String = "Готово к разговору",

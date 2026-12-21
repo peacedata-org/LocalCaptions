@@ -56,6 +56,7 @@ class CaptionsViewModel(app: Application) : AndroidViewModel(app) {
     fun consumePlaybackRequest() = awaitingPlayback.also { awaitingPlayback = false }
     fun enableBackgroundReport() = runtime.enableBackgroundReport()
     fun autoStart() = runtime.autoStart()
+    fun disablePhoneBackground() = runtime.releasePhoneService()
     fun startPhone(activity: MainActivity) = runtime.startPhone(activity)
     private val owner = Any()
     fun onForeground() = runtime.onForeground(owner)

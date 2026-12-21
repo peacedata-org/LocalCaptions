@@ -789,7 +789,7 @@ internal class CaptionRuntime(private val app: Application) {
     fun startPhone(activity: MainActivity) {
         val current = state.value
         if (!screenVisible || !current.listening || current.busy || current.paused || stopping || manuallyPaused ||
-            glassesActive || playback != null || current.devicePlayback || current.enrollment != null ||
+            glassesActive || current.preferences.g2Enabled || playback != null || current.devicePlayback || current.enrollment != null ||
             phoneRequest != null || debugInputWav != null) return
         runCatching {
             check(activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
@@ -807,7 +807,7 @@ internal class CaptionRuntime(private val app: Application) {
         pause(null)
     }
 
-    private fun releasePhoneService() {
+    fun releasePhoneService() {
         if (phoneRequest == null) return
         phoneRequest = null
         phoneReady = false

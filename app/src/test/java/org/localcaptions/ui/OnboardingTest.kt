@@ -56,7 +56,7 @@ class OnboardingTest {
         assertEquals(0, started)
         click("Продолжить")
         compose.onNodeWithText("Уведомления").assertIsDisplayed()
-        click("Не сейчас")
+        click("Только на экране")
         compose.onNodeWithText("Размер субтитров").assertIsDisplayed()
         compose.onNodeWithText("Записать голос").assertDoesNotExist()
         assertFalse(finished)
@@ -107,6 +107,17 @@ class OnboardingTest {
         click("Пропустить")
         compose.runOnIdle { assertTrue(finished) }
     }
+    @Test fun notificationPermissionIsNotConsent() {
+        shadowOf(compose.activity.application).grantPermissions(RECORD_AUDIO, POST_NOTIFICATIONS)
+        val prefs = compose.activity.getPreferences(Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(RECORD_AUDIO, true).putBoolean(POST_NOTIFICATIONS, true).apply()
+        compose.setContent { Onboarding(state.value, AppActions()) }
+        compose.onNodeWithText("Только на экране").assertIsDisplayed()
+        assertFalse(prefs.contains(PHONE_CHOICE))
+        click(CONTINUE_PHONE)
+        compose.onNodeWithText("Размер субтитров").assertIsDisplayed()
+        assertTrue(prefs.getBoolean(PHONE_CHOICE, false))
+    }
     @Test fun deniedRequestsStaySequentialAcrossRotation() {
         shadowOf(compose.activity.application).denyPermissions(RECORD_AUDIO, POST_NOTIFICATIONS)
         status(NpuStatus.UNSUPPORTED)
@@ -133,12 +144,13 @@ class OnboardingTest {
             assertEquals(listOf(RECORD_AUDIO), requests)
             owner.activityResultRegistry.dispatchResult(code, false)
         }
-        click("Разрешить уведомления")
+        click(CONTINUE_PHONE)
         restore.emulateSavedInstanceStateRestore()
         compose.runOnIdle {
             assertEquals(listOf(RECORD_AUDIO, POST_NOTIFICATIONS), requests)
             owner.activityResultRegistry.dispatchResult(code, false)
         }
+        assertFalse(compose.activity.getPreferences(Context.MODE_PRIVATE).getBoolean(PHONE_CHOICE, true))
         compose.onNodeWithText("Размер субтитров").assertIsDisplayed()
         click("Продолжить")
         compose.runOnIdle { assertTrue(finished) }
@@ -150,8 +162,8 @@ class OnboardingTest {
         compose.setContent { if (visible.value) Onboarding(state.value, AppActions(onFinishOnboarding = { finished = true })) }
         click("Продолжить")
         click("Не сейчас")
-        compose.onNodeWithText("Разрешить уведомления").assertIsDisplayed()
-        click("Не сейчас")
+        compose.onNodeWithText(CONTINUE_PHONE).assertIsDisplayed()
+        click("Только на экране")
         compose.runOnIdle { visible.value = false }
         compose.runOnIdle { visible.value = true }
         compose.onNodeWithText("Размер субтитров").assertIsDisplayed()

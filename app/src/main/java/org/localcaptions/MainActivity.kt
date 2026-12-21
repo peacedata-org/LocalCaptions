@@ -26,6 +26,7 @@ import org.localcaptions.core.ThemeMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.localcaptions.ui.CaptionsApp
 import org.localcaptions.ui.Onboarding
+import org.localcaptions.ui.PHONE_CHOICE
 import org.localcaptions.ui.ReleaseNotice
 import org.localcaptions.ui.WhatsNew
 import org.localcaptions.ui.calmColors
@@ -37,13 +38,19 @@ class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var offerSettings by mutableStateOf(false)
     private var pendingBluetooth: (() -> Unit)? = null
+    private var phoneChoice by mutableStateOf<Boolean?>(null)
+    private fun savePhoneChoice(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PHONE_CHOICE, enabled).apply()
+        phoneChoice = enabled
+        if (!enabled) model.disablePhoneBackground()
+    }
     private val phoneNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startVisiblePhone() else offerSettings = true
+        if (granted) enablePhone() else offerSettings = true
     }
     private fun requestPhoneBackground() {
         val choices = getPreferences(MODE_PRIVATE)
         when {
-            checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED -> startVisiblePhone()
+            checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED -> enablePhone()
             choices.getBoolean(POST_NOTIFICATIONS, false) && !shouldShowRequestPermissionRationale(POST_NOTIFICATIONS) -> offerSettings = true
             else -> {
                 choices.edit().putBoolean(POST_NOTIFICATIONS, true).apply()
@@ -51,12 +58,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun startVisiblePhone() {
+    private fun enablePhone() {
         if (!runCatching { PhoneCaptionService.prepareChannel(this) }.getOrDefault(false)) {
             offerSettings = true
             return
         }
-        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) model.startPhone(this)
+        savePhoneChoice(true)
     }
     private fun withMicrophone(action: () -> Unit) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
@@ -159,11 +166,20 @@ class MainActivity : ComponentActivity() {
                 }
                 return@setContent
             }
+            val continuePhone = phoneChoice ?: remember { getPreferences(MODE_PRIVATE).getBoolean(PHONE_CHOICE, false) }
+            LaunchedEffect(resumed, continuePhone, state.listening, state.busy, state.paused, state.devicePlayback, state.g2Enabled, state.enrollment != null) {
+                if (resumed && continuePhone) {
+                    if (!PhoneCaptionService.notificationsEnabled(this@MainActivity)) {
+                        savePhoneChoice(false)
+                        offerSettings = true
+                    } else model.startPhone(this@MainActivity)
+                }
+            }
             if (offerSettings) MaterialTheme(colorScheme = remember(dark) { calmColors(dark) }) {
                 AlertDialog(
                     onDismissRequest = { offerSettings = false },
                     title = { Text("Для работы в фоне нужны уведомления") },
-                    text = { Text("Разрешите уведомления «Разговор с микрофона», затем снова выберите «Продолжать в фоне».") },
+                    text = { Text("Разрешите уведомления «Разговор с микрофона», затем снова выберите «Продолжать разговор в других приложениях».") },
                     confirmButton = { TextButton(onClick = {
                         offerSettings = false
                         runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -173,13 +189,13 @@ class MainActivity : ComponentActivity() {
                     dismissButton = { TextButton(onClick = { offerSettings = false }) { Text("Не сейчас") } },
                 )
             }
-            CaptionsApp(state, actions.copy(onDevicePlayback = ::requestPlayback,
+            CaptionsApp(state.copy(continuePhone = continuePhone), actions.copy(onDevicePlayback = ::requestPlayback,
                 onReportBackground = {
                     if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
                         model.enableBackgroundReport()
                     else reportNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
-                onPhoneBackground = ::requestPhoneBackground,
+                onPhoneBackground = { if (continuePhone) savePhoneChoice(false) else requestPhoneBackground() },
                 onStart = if (state.devicePlayback) ::requestPlayback else actions.onStart, onShareReport = { minutes, parts ->
                 lifecycleScope.launch {
                     val send = model.report(minutes, parts) ?: return@launch
