@@ -136,6 +136,11 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
         OutlinedButton(onClick = onHistory, modifier = Modifier.fillMaxWidth()) { Text("Открыть историю") }
         HorizontalDivider()
         ReportControls(state, actions)
+        var showNews by remember { mutableStateOf(false) }
+        OutlinedButton(onClick = { showNews = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Что нового · " + org.localcaptions.BuildConfig.VERSION_NAME)
+        }
+        if (showNews) WhatsNew { showNews = false }
         SettingsDetails("Дополнительные настройки") {
             when (state.npu.status) {
                 NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")
