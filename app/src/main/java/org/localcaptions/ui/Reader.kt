@@ -8,6 +8,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.ClickableText
@@ -262,6 +263,21 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val context = LocalContext.current
+            if (!state.g2Enabled && !state.devicePlayback) Group {
+                Row(Modifier.fillMaxWidth().toggleable(state.continuePhone, role = androidx.compose.ui.semantics.Role.Switch,
+                    onValueChange = { actions.onPhoneBackground() }), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(CONTINUE_PHONE)
+                        Detail(when {
+                            state.phoneBackground -> "Микрофон включён. Пауза — в уведомлении."
+                            state.continuePhone -> "Включено. Во время разговора появится уведомление с кнопкой «Пауза»."
+                            else -> "Только на экране. Если включить, микрофон продолжит работать в других приложениях. Пауза — в уведомлении."
+                        })
+                    }
+                    Switch(checked = state.continuePhone, onCheckedChange = null)
+                }
+            }
             Group {
                 GlassesSwitch(state, actions)
                 HorizontalDivider()
@@ -297,15 +313,6 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                         Glyph(R.drawable.reader_right)
                     }
                     HorizontalDivider()
-                    if (state.listening && !state.busy && !state.phoneBackground) {
-                        ReaderRow({ actions.onPhoneBackground(); onClose() }) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Продолжать в фоне")
-                                Detail("Микрофон останется включён в других приложениях. Пауза — в уведомлении.")
-                            }
-                        }
-                        HorizontalDivider()
-                    }
                     ReaderRow(onMicrophone) {
                         Glyph(R.drawable.reader_mic)
                         Column(Modifier.weight(1f)) {

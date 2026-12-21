@@ -1,6 +1,7 @@
 package org.localcaptions
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.SystemClock
@@ -17,6 +18,7 @@ import org.junit.runner.RunWith
 import org.localcaptions.core.SpeakerMode
 import org.localcaptions.data.PreferenceRepository
 import org.localcaptions.ui.AppActions
+import org.localcaptions.ui.PHONE_CHOICE
 
 /** Real foreground lifecycle and microphone ownership. Never stores PCM, text, logs or screenshots. */
 @RunWith(AndroidJUnit4::class)
@@ -27,6 +29,19 @@ class MainActivityLifecycleTest {
 
     private fun exerciseConversation(notified: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val choices = context.getSharedPreferences(MainActivity::class.java.simpleName, Context.MODE_PRIVATE)
+        val original = choices.all[PHONE_CHOICE] as Boolean?
+        try {
+            choices.edit().putBoolean(PHONE_CHOICE, false).apply()
+            runConversation(context, notified)
+        } finally {
+            val editor = choices.edit()
+            if (original == null) editor.remove(PHONE_CHOICE) else editor.putBoolean(PHONE_CHOICE, original)
+            editor.apply()
+        }
+    }
+
+    private fun runConversation(context: Context, notified: Boolean) {
         // Run AudioCaptureDeviceTest first: that test uses the normal Android permission dialog.
         // This lifecycle check does not grant recording permission through shell or hidden APIs.
         assumeTrue("Run after the normal microphone permission test and allow recording in Android",
