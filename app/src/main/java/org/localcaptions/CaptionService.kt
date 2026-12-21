@@ -9,7 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.localcaptions.ui.fallbackStatus
+import org.localcaptions.ui.g2NotificationInput
 
 class CaptionService : Service() {
     companion object {
@@ -42,12 +42,12 @@ class CaptionService : Service() {
         fun show(status: String?) {
             startForeground(1, notification.setContentText(status).build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         }
-        show(null)
+        show("Ожидание звука с очков")
         val runtime = captions.acquire { CaptionRuntime(application) }
         updates = scope.launch {
             runtime.state.map { state ->
                 val report = if (state.reportBackground && state.listening) "Запись для отчёта включена" else null
-                listOfNotNull(state.fallbackStatus, report).joinToString(" · ").ifEmpty { "Пара слов · Even G2" }
+                listOfNotNull(state.g2NotificationInput, report).joinToString(" · ")
             }.distinctUntilChanged().collect { status ->
                 if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                     getSystemService(NotificationManager::class.java).notify(1, notification.setContentText(status).build())

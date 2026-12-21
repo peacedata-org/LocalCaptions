@@ -27,6 +27,7 @@ internal class CaptionRuntime(private val app: Application) {
     private val settings = PreferenceRepository(app)
     private val models = ModelRepository(app)
     private val capture = AudioCapture(app)
+    val microphone = capture.microphone.asStateFlow()
     var debugInputWav: String? = null
     private val pipeline = CaptionPipeline(models)
     private val service = android.content.Intent(app, CaptionService::class.java)
@@ -85,6 +86,7 @@ internal class CaptionRuntime(private val app: Application) {
         fun status() = device.status(charge, state.value.sound)
         val input = G2Input { frame ->
             lastConversationMs = android.os.SystemClock.elapsedRealtime()
+            if (!state.value.g2Audio) update { it.copy(g2Audio = true) }
             recovery.frame()
             val aligned = timeline.glasses(frame)
             reports.frame(aligned); features.add(aligned); pipeline.acceptExternal(aligned)
@@ -137,8 +139,10 @@ internal class CaptionRuntime(private val app: Application) {
             watching = sessionScope.launch {
                 while (isActive) {
                     delay(200)
-                    if (phoneToken == null && (device.frameAgeMs() ?: Long.MAX_VALUE) >= 1200)
+                    if (phoneToken == null && (device.frameAgeMs() ?: Long.MAX_VALUE) >= 1200) {
+                        if (state.value.g2Audio) update { it.copy(g2Audio = false) }
                         operations.withLock { checkInput() }
+                    }
                 }
             }
         }
@@ -146,7 +150,7 @@ internal class CaptionRuntime(private val app: Application) {
         suspend fun pause(value: Boolean) {
             input.pause(value)
             if (value) { blockBackup(); suspendBackup() } else blocked = false
-            update { it.copy(listening = !value && output != null, paused = value,
+            update { it.copy(listening = !value && output != null, paused = value, g2Audio = false,
                 status = when {
                     value -> "Субтитры на паузе · очки подключены"
                     phoneToken != null -> "Микрофон телефона"
@@ -211,7 +215,7 @@ internal class CaptionRuntime(private val app: Application) {
             pipeline.store.clear()
             summaryBuffer.clear()
             features.clear()
-            update { it.copy(listening = false, captions = emptyList(), mutedVoices = emptySet(),
+            update { it.copy(listening = false, g2Audio = false, captions = emptyList(), mutedVoices = emptySet(),
                 status = "Ожидание звука с очков") }
         }
 
@@ -331,7 +335,8 @@ internal class CaptionRuntime(private val app: Application) {
     private var pauseAtMs = 0L
     private val foreground = ForegroundOwner()
     private val screenVisible get() = foreground.visible
-    private var manuallyPaused = false
+    private val sourcePrefs = app.getSharedPreferences("audio-source", 0)
+    private var manuallyPaused = sourcePrefs.getBoolean("phoneClosed", false)
     private val power = app.getSystemService(PowerManager::class.java)
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
         if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
@@ -751,7 +756,6 @@ internal class CaptionRuntime(private val app: Application) {
     }
     private var playback: PlaybackSource? = null
     // Keep auto-start disarmed even if Android kills the process during consent or capture.
-    private val sourcePrefs = app.getSharedPreferences("audio-source", 0)
     val blockAutoMic get() = sourcePrefs.getBoolean("playback", false)
     fun preparePlayback(): Boolean {
         val current = state.value
@@ -801,6 +805,14 @@ internal class CaptionRuntime(private val app: Application) {
         }.onFailure { phoneUnavailable() }
     }
 
+    fun closePhone(id: String) {
+        if (phoneRequest != id) return
+        manuallyPaused = true
+        // The service may own the last runtime lease when the notification is dismissed.
+        sourcePrefs.edit().putBoolean("phoneClosed", true).apply()
+        stop()
+    }
+
     fun pausePhone(id: String) {
         if (phoneRequest != id) return
         manuallyPaused = true
@@ -837,7 +849,7 @@ internal class CaptionRuntime(private val app: Application) {
         }
         if (media == null) {
             if (!screenVisible || (automatic && manuallyPaused) || state.value.listening || state.value.busy || state.value.enrollment != null) return@withLock
-            sourcePrefs.edit().remove("playback").apply()
+            sourcePrefs.edit().remove("playback").remove("phoneClosed").apply()
         }
         update { it.copy(busy = true, error = null, loading = LoadStage.CAPTURE, status = "Запуск моделей…") }
         try {
