@@ -10,15 +10,15 @@
 ## Layout
 
 - `core/`: pure Kotlin logic and contracts (unit-tested on the JVM). Put testable logic here.
-- `asr/`: shared JVM streaming GigaAM and ASR benchmark. `eval/`: desktop CLI.
+- `asr/`: shared JVM streaming GigaAM, ReDimNet2-B3 and ASR benchmark. Keep model versions, embeddings and G2 calibration separate. `eval/`: desktop CLI.
 - `app/src/main/java/org/localcaptions/`: `audio/` (capture, pipeline), `ml/` (T-one, GigaAM-v4, CAM++, Silero, Nemotron), `data/` (Room plus Keystore encryption), `ui/` (Compose).
 - `app/src/androidTest/`: device tests and benchmarks; `AsrEvalBenchmark` measures ASR quality.
-- `tools/`: Python helpers using only the standard library (`provision_models.py`, `asr_eval.py`); `quantize_gigaam.py` needs `.venv-quant`.
+- `tools/`: model provisioning, evaluation, [G2 desktop input](docs/g2-desktop.md), [offline annotation](docs/annotator.md) and release checks. Keep private fixtures outside tracked paths.
 - `docs/`: `specification.md` (source spec), `models.md`, `evaluation.md`, `validation.md`, `acceptance.md`. `CONTRACTS.md`: interfaces between modules.
 
 ## Toolchain: Docker only
 
-Do not install a JDK or Android SDK on the host. The host needs only Docker, `adb` and Python 3.11+.
+Do not install a JDK or Android SDK on the host. Use Docker, Git and Python 3.11+ for local CI. Only device checks need `adb`; publishing uses authenticated `gh`.
 
 ```bash
 scripts/ci.sh                    # models SHA-256, unit tests, lint, debug APK + androidTest APK
@@ -28,8 +28,8 @@ scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-buil
 ```
 
 - Image: `docker/Dockerfile`. Gradle cache: the Docker volume `localcaptions-gradle`.
-- `<serial>`: from `adb devices`. The Pixel 7 Pro uses wireless debugging, so its port changes.
-- Model weights are not in Git; they live under `app/src/main/assets/models/`. Restore them from the release APK or models zip, then check with `python3 tools/provision_models.py`.
+- `<serial>`: from `adb devices`. Pixel 7 Pro is the performance baseline. Verify the selected model and serial before authorized device checks. Never interrupt a conversation, uninstall on signature mismatch or capture private audio in tests.
+- Model weights are not in Git; they live under `app/src/main/assets/models/`. Follow [README.md](README.md) for the original model archive, then run `python3 tools/provision_models.py --download`. Source-only releases lack weights, and the downloader alone cannot restore local GigaAM exports.
 
 ## Measuring changes
 
@@ -52,7 +52,7 @@ Every recognition change must report before/after tuning and held-out rows from 
 - Work in a worktree: `git fetch origin && git worktree add .worktrees/<topic> -b <topic> origin/dev`. `.worktrees/` is gitignored.
 - Make atomic commits: one logical change per commit, with a message explaining what and why. Commit as you go.
 - Feature PRs target `dev`. Only promote a verified version from `dev` to stable `main` via PR. Run `scripts/ci.sh` before merging, use merge commits, never squash. Keep both long-lived branches. Remove only finished, clean feature worktrees and branches.
-- Follow [docs/releases.md](docs/releases.md). CHANGELOG.md drives versionName, increasing versionCode, offline “Что нового” and GitHub Releases. Never move a published tag or attach local diagnostics or signing material.
+- Follow [docs/releases.md](docs/releases.md). The first [CHANGELOG.md](CHANGELOG.md) section drives versionName, increasing versionCode, offline “Что нового” and GitHub Releases. Preview with `python3 tools/release.py`. Publishing requires approval and a clean, verified main SHA. Use a new version after any published tag, including prereleases. Never move a published tag or attach local diagnostics or signing material.
 
 ## Rules
 
