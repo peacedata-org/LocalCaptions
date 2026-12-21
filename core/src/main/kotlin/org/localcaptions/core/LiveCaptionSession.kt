@@ -128,7 +128,8 @@ open class LiveCaptionSession(
         for (r in ready) {
             val cards = groups(r).flatMap { g ->
                 val shown = card(r, g)
-                if (g.name != null || namingConfig.useHybrid || shown.speakerId != null) {
+                // Avoid double clustering on glasses. Phone recordings still need anonymous attribution.
+                if (g.name != null || (g2Owner != null && namingConfig.useHybrid) || shown.speakerId != null) {
                     if (shown.speakerId != null) remember(shown, extract)
                     return@flatMap listOf(shown)
                 }
