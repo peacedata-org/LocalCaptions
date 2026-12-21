@@ -18,6 +18,8 @@ import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.acceptsEnrollmentPhrase
 import org.localcaptions.core.consistentTakes
+import org.localcaptions.core.EnrollmentAugment
+import org.localcaptions.core.consistentTakesMinimum
 import org.localcaptions.core.enrollmentViews
 import org.localcaptions.core.enrollmentLevel
 import org.localcaptions.core.normalizeTake
@@ -250,7 +252,7 @@ class EnrollmentRecorder(private val models: ModelRepository,
                 finally { vector.fill(0f) }
                 takes += speech
             } finally { if (takes.lastOrNull() !== speech) speech.fill(0f) }
-            accepted = consistentTakes(profiles)
+            accepted = consistentTakes(profiles, minimum = consistentTakesMinimum(extractor.modelId))
             state = state?.copy(usableSeconds = (accepted.sumOf { profiles[it].quality.cleanSpeechMs } / 1000).toInt())
             resetPhrase()
             if (profiles.size == enrollmentPhrases.size) finish() else {
@@ -263,7 +265,25 @@ class EnrollmentRecorder(private val models: ModelRepository,
         accepting.set(false)
         if (state!!.usableSeconds < 20) { end("Не набралось 20 секунд похожей речи одного человека. Попробуйте ещё раз."); return }
         state = state?.copy(busy = true, qualityMessage = "Запись окончена. Запоминаем голос…"); publish()
-        result = enrollmentViews(profiles, takes, accepted, checkNotNull(engine)::extract)
+        val extractor = checkNotNull(engine)
+        val views = enrollmentViews(profiles, takes, accepted, extractor::extract).toMutableList()
+        val longestIdx = accepted.maxByOrNull { takes[it].size }
+        if (longestIdx != null && takes[longestIdx].size >= 24_000) {
+            val aug = EnrollmentAugment.farFieldGlasses(takes[longestIdx])
+            try {
+                val vec = extractor.extract(aug)
+                try {
+                    views += VoiceProfile(
+                        contactId = profiles[longestIdx].contactId,
+                        modelId = extractor.modelId,
+                        modelVersion = extractor.modelVersion,
+                        embedding = vec,
+                        quality = profiles[longestIdx].quality,
+                    )
+                } finally { vec.fill(0f) }
+            } finally { aug.fill(0f) }
+        }
+        result = views
         end("Сохраняем голос…")
     }
     private fun end(message: String) {

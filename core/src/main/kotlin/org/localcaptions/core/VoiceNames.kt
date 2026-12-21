@@ -14,8 +14,12 @@ private fun voiceSlot(id: String): Pair<Int, Long>? {
 /** Index of the animal used by [voiceName], or null for an invalid track id. */
 fun voiceIcon(id: String): Int? = voiceSlot(id)?.first?.rem(animals.size)
 
-/** A permutation of 900 pairs per conversation. A second lap remains unambiguous. */
+/** A permutation of 900 pairs per conversation. Neutral labels for promoted HybridVoiceTracker guests. */
 fun voiceName(id: String): String {
+    if (id.startsWith("guest:")) {
+        val num = id.substringAfter("guest:").toIntOrNull()
+        if (num != null && num > 0) return "Собеседник $num"
+    }
     val (slot, n) = voiceSlot(id) ?: return "Речь"
     val size = animals.size * adjectives.size
     val a = slot % animals.size

@@ -106,8 +106,9 @@ open class LiveCaptionSession(
     }
 
     private fun card(r: AsrResult, g: Group): Caption {
+        val guest = if (g.name == null) voiceTrack.guestNumber(g.start, g.end) else null
         val speakerId = g.name?.let { registry.resolve("named:$it") }
-            ?: voiceTrack.guestNumber(g.start, g.end)?.let { registry.resolve("guest:$it") }
+            ?: guest?.let { "guest:$it" }
         return Caption("${r.segmentId}:${g.words.first}", g.start, g.end, text(r, g),
             speakerId, g.name, isFinal = r.isFinal, uncertain = speakerId == null)
     }
@@ -127,8 +128,10 @@ open class LiveCaptionSession(
         for (r in ready) {
             val cards = groups(r).flatMap { g ->
                 val shown = card(r, g)
-                if (g.name != null) { remember(shown, extract); return@flatMap listOf(shown) }
-                if (shown.speakerId != null) return@flatMap listOf(shown)
+                if (g.name != null || namingConfig.useHybrid || shown.speakerId != null) {
+                    if (shown.speakerId != null) remember(shown, extract)
+                    return@flatMap listOf(shown)
+                }
                 val unsure = voiceTrack.leaning(g.start, g.end) != null
                 val part = r.copy(segmentId = shown.id, startMs = g.start, endMs = g.end, text = shown.text,
                     words = if (r.validWordTimes()) r.words.slice(g.words) else emptyList())
@@ -187,7 +190,7 @@ open class LiveCaptionSession(
         val vector = decision.vector
         // A debug-only observation: explain high scores vetoed before naming, without updating any slot.
         if (decision.verifiedContact == null) vetoTrace?.let { trace ->
-            ContactMatcher().identify(vector, modelId, modelVersion, contacts, profiles,
+            ContactMatcher(MatchThresholds.forModel(modelId)).identify(vector, modelId, modelVersion, contacts, profiles,
                 decision.speechMs, chunk.endMs, automaticRecognition = preferences.automaticRecognition,
                 trace = trace)
         }

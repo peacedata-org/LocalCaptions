@@ -9,6 +9,7 @@ import org.localcaptions.core.AudioChunk
 import org.localcaptions.core.VoiceModel
 import org.localcaptions.core.Contact
 import org.localcaptions.core.ContactMatcher
+import org.localcaptions.core.MatchThresholds
 import org.localcaptions.core.EnrollmentIssue
 import org.localcaptions.core.EnrollmentQualityEvaluator
 import org.localcaptions.core.SpeechSpan
@@ -56,7 +57,7 @@ class VoiceProbe(private val models: ModelRepository, private val voiceModel: Vo
                     val window = 24_000 // 1.5 s of VAD-positive speech, with no duplicated evidence.
                     if (speech.size < 2 * window)
                         return "Недостаточно чистой речи. Говорите новую фразу все шесть секунд; остальные пусть помолчат."
-                    val matcher = ContactMatcher()
+                    val matcher = ContactMatcher(MatchThresholds.forModel(engine.modelId))
                     var targetStable = false
                     var otherStable = false
                     var checked = 0

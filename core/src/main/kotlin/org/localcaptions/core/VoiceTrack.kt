@@ -20,7 +20,51 @@ data class NameTracking(
     val emissionLagMs: Long = 0,
     val uncertainHoldMs: Long = 0,
     val wearerCalibration: WearerCalibration? = null,
-)
+    val verifyPoolTh: Double = 0.68,
+    val verifySegTh: Double = 0.48,
+    val directVeto: Float = 0.35f,
+    val trackJoin: Double = 0.48,
+    val trackNewMax: Double = 0.34,
+) {
+    companion object {
+        const val REDIMNET_MODEL = "redimnet2-b3"
+
+        /** Model-specific thresholds: ReDimNet2-B3 produces lower raw cosines than CAM++. */
+        fun forModel(
+            modelId: String,
+            useHybrid: Boolean = true,
+            glassesMode: Boolean = false,
+            hideWearer: Boolean = false,
+            emissionLagMs: Long = 0,
+            uncertainHoldMs: Long = 0,
+            wearerCalibration: WearerCalibration? = null,
+        ): NameTracking = if (modelId == REDIMNET_MODEL) {
+            NameTracking(
+                floor = 0.40f,
+                useHybrid = useHybrid,
+                glassesMode = glassesMode,
+                hideWearer = hideWearer,
+                emissionLagMs = emissionLagMs,
+                uncertainHoldMs = uncertainHoldMs,
+                wearerCalibration = wearerCalibration,
+                verifyPoolTh = 0.65,
+                verifySegTh = 0.45,
+                directVeto = 0.30f,
+                trackJoin = 0.45,
+                trackNewMax = 0.34,
+            )
+        } else {
+            NameTracking(
+                useHybrid = useHybrid,
+                glassesMode = glassesMode,
+                hideWearer = hideWearer,
+                emissionLagMs = emissionLagMs,
+                uncertainHoldMs = uncertainHoldMs,
+                wearerCalibration = wearerCalibration,
+            )
+        }
+    }
+}
 
 /**
  * Who is speaking, per 100 ms: one short voice reading every 500 ms, smoothed by a small HMM over

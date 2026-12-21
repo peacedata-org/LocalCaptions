@@ -190,7 +190,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             }
             val eff = direct.copyOf()
             for (ci in 0 until k) {
-                if (trScores[ci] > 0f && direct[ci] >= DIRECT_VETO) {
+                if (trScores[ci] > 0f && direct[ci] >= tuning.directVeto) {
                     var comp = otherTrMax
                     for (cj in 0 until k) if (cj != ci && trScores[cj] > comp) comp = trScores[cj]
                     if (trScores[ci] >= comp + 0.06f) {
@@ -312,7 +312,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
             if (s > bestSim) { bestSim = s; bestTr = i }
         }
         val trId = when {
-            bestTr >= 0 && bestSim >= TRACK_JOIN -> {
+            bestTr >= 0 && bestSim >= tuning.trackJoin -> {
                 val tr = tracks[bestTr]
                 tr.hits++
                 if (isPure && (tr.times.isEmpty() || centre2 - tr.times.last() >= 15)) {
@@ -324,8 +324,8 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                 }
                 bestTr
             }
-            // Dead-zone [TRACK_NEW_MAX .. TRACK_JOIN]: neither corrupts centroids nor spawns phantom speakers.
-            bestSim < TRACK_NEW_MAX && (isPure || tracks.size < 2) -> {
+            // Dead-zone [trackNewMax .. trackJoin]: neither corrupts centroids nor spawns phantom speakers.
+            bestSim < tuning.trackNewMax && (isPure || tracks.size < 2) -> {
                 if (tracks.size >= MAX_TRACKS) {
                     val stale = tracks.indexOfFirst { it.guestNum == null && it.bound < 0 && it.hits == 1 }
                     if (stale >= 0) tracks.removeAt(stale)
@@ -397,7 +397,7 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
                     val segAgree = segScores.count { it.indices.maxBy { j -> it[j] } == top }.toDouble() / segScores.size
                     val otherSc = tracks.filter { o -> o !== tr && o.vecs.size >= 2 && !o.isWearer }
                         .maxOfOrNull { o -> contactScore(o.cent, top, profiles) } ?: 0.0
-                    if (topSc >= VERIFY_POOL_TH && segMed >= VERIFY_SEG_TH && segAgree >= 0.80 &&
+                    if (topSc >= tuning.verifyPoolTh && segMed >= tuning.verifySegTh && segAgree >= 0.80 &&
                         topSc - secSc >= VERIFY_MARGIN && topSc - otherSc >= COHORT_MARGIN
                     ) {
                         tr.bound = top
@@ -630,8 +630,6 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         private const val STAY = 0.995
         private const val SHARPNESS = 20.0
         private const val EARLY_SURE = 0.997
-        private const val TRACK_JOIN = 0.48
-        private const val TRACK_NEW_MAX = 0.34
         private const val TRACK_MERGE = 0.56
         private const val TRACK_PURE = 0.40
         private const val MAX_TRACKS = 10
@@ -643,12 +641,9 @@ internal class HybridVoiceTracker(private val tuning: NameTracking) : VoiceTrack
         private const val GUEST_FAST_MARGIN = 0.22
         private const val EXPORT_MIN_SEGS = 6
         private const val VERIFY_MIN_SEGS = 3
-        private const val VERIFY_POOL_TH = 0.68
-        private const val VERIFY_SEG_TH = 0.48
         private const val VERIFY_MARGIN = 0.12
         private const val COHORT_MARGIN = 0.08
         private const val TRACK_WEIGHT = 0.50f
-        private const val DIRECT_VETO = 0.35f
         private const val W_LAG = 3
         private const val W_STAY = 0.97
         private const val WEARER_RMS_MID = -17.5

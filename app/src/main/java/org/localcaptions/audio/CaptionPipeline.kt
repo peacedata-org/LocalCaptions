@@ -122,7 +122,8 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
         val calibration = if (glasses && preferences.automaticRecognition) {
             preferences.glassesCalibration(profiles)
         } else null
-        configureTracking(NameTracking(useHybrid = true, glassesMode = glasses, wearerCalibration = calibration))
+        configureTracking(NameTracking.forModel(preferences.voiceModel(externalVad != null).id,
+            useHybrid = true, glassesMode = glasses, wearerCalibration = calibration))
     }
 
     private suspend fun startSession(mode: SpeakerMode, vad: ((Long, Float) -> Unit)?, onLoading: (LoadStage) -> Unit): String {
@@ -496,7 +497,7 @@ class CaptionPipeline(private val models: ModelRepository, fullIdentityFreshness
             val match = try {
                 val duration = ((run.endMs - start) * speechFraction).toLong()
                 embedding?.takeIf { preferences.saveSummaries }?.let { historySamples.offer(id, vector, duration, it.modelId, it.modelVersion) }
-                if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher() }.identify(vector,
+                if (identityRun == null || speechFraction < .8f) { matchers[id]?.reset(); null } else matchers.getOrPut(id) { ContactMatcher(MatchThresholds.forModel(embedding?.modelId ?: "campplus")) }.identify(vector,
                     embedding!!.modelId, embedding!!.modelVersion, contacts, profiles,
                     ((run.endMs - start) * speechFraction).toLong(), nowMs,
                     automaticRecognition = preferences.automaticRecognition, trace = MatchLog.full)

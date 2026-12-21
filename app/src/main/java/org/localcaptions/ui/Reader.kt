@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -118,14 +119,19 @@ internal fun CaptionReader(
             else -> openControls()
         }
     }
+    val density = LocalDensity.current
+    val cushionDp = (state.preferences.textSizeSp * 1.4f * 2.2f).dp
+    val cushionPx = with(density) { cushionDp.roundToPx() }
     LaunchedEffect(dragging) { if (dragging) followTail = false }
-    LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collectLatest { (scrolling, more) ->
+    LaunchedEffect(list, cushionPx) {
+        snapshotFlow { list.isScrollInProgress to (list.maxValue - list.value > cushionPx + 8) }.collectLatest { (scrolling, more) ->
             if (!scrolling && !more) followTail = true
         }
     }
-    LaunchedEffect(state.captions.size, state.captions.lastOrNull()?.text, followTail, list.maxValue) {
-        if (followTail && state.captions.isNotEmpty()) list.scrollTo(list.maxValue)
+    LaunchedEffect(state.captions.size, state.captions.lastOrNull()?.text, followTail, list.maxValue, cushionPx) {
+        if (!followTail || state.captions.isEmpty()) return@LaunchedEffect
+        // Advance only when new text reaches the bottom of the 2-row empty zone so 1-2 line retracts never bounce.
+        if (list.maxValue - list.value > cushionPx) list.scrollTo(list.maxValue)
     }
 
     val speakers = remember(state.captions) { state.captions.filter { it.speakerId != null }.associateBy { it.speakerId }.values.toList() }
@@ -195,7 +201,7 @@ internal fun CaptionReader(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-            ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp).testTag("reader-transcript")
+            ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp + cushionDp).testTag("reader-transcript")
                 .semantics { customActions = accessibilityActions },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
                 onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
@@ -203,7 +209,7 @@ internal fun CaptionReader(
                 } })
             }
         }
-        ReaderLocks(locked, { locked = it }, showLatest = !followTail && list.canScrollForward, onLatest = {
+        ReaderLocks(locked, { locked = it }, showLatest = !followTail && (list.maxValue - list.value > cushionPx + 8), onLatest = {
             scope.launch { list.animateScrollTo(list.maxValue); followTail = true }
         })
         }
