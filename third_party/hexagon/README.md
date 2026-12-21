@@ -1,6 +1,6 @@
 # Комплект Hexagon HTP
 
-Сборка для конкретной SoC включает перечисленные Android AAR; универсальная сборка исключает QAIRT; бинарные AAR не хранятся в Git и не распространяются отдельно от приложения. Лицензии и неизменённые уведомления из AAR включаются также в assets соответствующего APK.
+Универсальная сборка и сборки для конкретных SoC включают QAIRT; бинарные AAR не хранятся в Git и не распространяются отдельно от приложения. Лицензии и неизменённые уведомления из AAR включаются также в assets соответствующего APK.
 
 | Maven | SHA-256 AAR | Лицензия / уведомления |
 |---|---|---|
@@ -10,6 +10,6 @@
 | `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1` | `bcdb085afef54baea3624fa6effc98c0535a06aad97e969f7e87b25303e8599d` | `litert-qualcomm/` |
 | `com.qualcomm.qti:qnn-runtime:2.53.0` | `19145be81c2a0d9d067a8b9570dbda29686946757f482337cff25fd8126bccb7` | `qairt/LICENSE.pdf`, `qairt/NOTICE.txt` |
 
-Три первых AAR содержат побайтово одинаковые LICENSE и THIRD_PARTY_NOTICE, поэтому сохранена одна копия. LiteRT — Apache-2.0; лицензию LiteRT нельзя переносить на QAIRT. В QAIRT AAR находится Qualcomm AI Stack License: §1 разрешает распространение объектного кода только как составной части приложения, §2(b) требует сохранить уведомления, §2(c) — соблюдать сторонние лицензии. В опубликованном POM (`qairt/qnn-runtime-2.53.0.pom`) указана другая лицензия ([AI Model Hub License](https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf)); это расхождение не устранено. В эксперименте сохранены именно документы из AAR. Перед публичным распространением подтвердить у Qualcomm применимые условия сублицензии, экспорт и расхождение документов. QAIRT проприетарен; FLOSS/F-Droid-вариант должен оставаться без него.
+**Включаем QAIRT в APK «Пары слов».** §1 Qualcomm AI Stack License из AAR разрешает распространять объектный код в составе приложения. Не публикуем библиотеки отдельно. Сохраняем лицензии и уведомления из AAR в `assets/` (§2(b)) и соблюдаем лицензии сторонних компонентов (§2(c)). Для трёх первых AAR достаточно одной копии: их LICENSE и THIRD_PARTY_NOTICE побайтово совпадают. Лицензия Apache-2.0 для LiteRT не распространяется на QAIRT.
 
 FP16 AOT-графы для SM8550/SM8650/SM8750/SM8850 создаёт `scripts/hexagon-aot.sh`. Это веса Nemotron (OpenMDW-1.1, `models/licenses/NEMOTRON-*`), скомпилированные хостовым QAIRT SDK 2.52.0.261104 по той же Qualcomm AI Stack License. Сам SDK не распространяется и в APK не входит. Из AAR в APK попадают только `libLiteRtDispatch_Qualcomm.so`, `libQnnHtp.so`, `libQnnSystem.so` и одна пара `libQnnHtpV<N>{Stub,Skel}.so` (N = 73, 75, 79 или 81).

@@ -59,4 +59,5 @@ Every recognition change must report before/after tuning and held-out rows from 
 - Privacy: never commit user audio, transcripts, voice profiles or device diagnostics. `eval-data/` and `artifacts/` are gitignored; only public corpora (Golos, RuLS) go in `eval-data/`.
 - Keep it simple: small single-purpose classes, plain functions over frameworks.
 - INTERNET is exclusively for the loopback bridge (127.0.0.1) while the device is enabled. No outbound connections or cloud dependencies.
+- Ship Qualcomm QAIRT inside the Android APK with its original licenses and notices, never as standalone libraries. Keep it enabled in universal builds.
 - Credit third-party data and models (licenses in `third_party/`, Golos in `docs/evaluation.md`).
