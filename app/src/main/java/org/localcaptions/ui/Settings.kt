@@ -1,5 +1,6 @@
 package org.localcaptions.ui
 
+import org.localcaptions.audio.PHONE_MIC
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -261,12 +262,15 @@ internal fun MicrophoneSheet(state: AppUiState, actions: AppActions, onClose: ()
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Микрофон для субтитров", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text("Фактически: ${state.actualInput}", style = MaterialTheme.typography.titleMedium)
-            Text("Выбор запрашивает маршрут у Android. После начала записи проверяем реальный вход.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Для разговора рядом оставьте «Микрофон телефона». Если хотите говорить через гарнитуру, выберите её в списке.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (state.inputs.isEmpty()) Text("Доступных входов пока нет. Дайте разрешение на микрофон при начале разговора и обновите список.")
+            val phone = state.inputs.filter { it.name == PHONE_MIC }
+            val preferPhone = state.preferences.preferBuiltInInput || phone.any { it.id == state.preferences.preferredInputId }
             state.inputs.forEach { input ->
+                if (input.name == PHONE_MIC && input !== phone.first()) return@forEach
                 Row(Modifier.fillMaxWidth().clickable(enabled = input.available) { select(input) }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RadioButton(selected = state.preferences.preferredInputId == input.id,
+                    RadioButton(selected = if (preferPhone) input.name == PHONE_MIC else state.preferences.preferredInputId == input.id,
                         onClick = { select(input) }, enabled = input.available,
                         modifier = Modifier.semantics { contentDescription = input.name })
                     Column(Modifier.weight(1f)) {
