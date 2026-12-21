@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import wave
+import zipfile
 from contextlib import contextmanager
 
 
@@ -53,7 +54,7 @@ def display(snapshot, elapsed, state):
     if isinstance(snapshot.get('sound'), str):
         header += '  ' + snapshot['sound']
     lines = [header]
-    for row in snapshot.get('captions', [])[-8:]:
+    for row in snapshot.get('captions', [])[-7:]:
         label = row.get('speakerName') or row.get('speaker', {}).get('kind', '—')
         flags = ''.join(mark for key, mark in [('uncertain', '?'), ('overlap', ' ∥'), ('muted', ' ×')] if row.get(key))
         lines.append(f"{label}{flags}: {row['text']}" + ('' if row.get('isFinal') else '…'))
@@ -152,8 +153,41 @@ async def run(args, port):
         await writer.wait_closed()
 
 
+def check_report(path):
+    """One isolated conversation, one fallback, LOG-only export. Never print log data."""
+    events = []
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if item.filename == 'report.txt':
+                continue
+            if not (item.filename.startswith('LOG/') and item.filename.endswith('.log')):
+                raise ValueError('Нужен только журнал')
+            for line in archive.read(item).splitlines():
+                stamp, _, message = line.partition(b' ')
+                if message.startswith((b'G2 control=Start', b'G2 control=Stop', b'fallback phone requested',
+                                       b'fallback phone stopped', b'G2 transport lost')):
+                    events.append((int(stamp), b' '.join(message.split()[:3])))
+                elif message.startswith(b'listening=true ') and b' backup=true ' in message:
+                    events.append((int(stamp), b'active'))
+    sequence = [event for _, event in sorted(events, key=lambda pair: pair[0])]
+    if sequence and sequence[-1] == b'G2 transport lost':
+        sequence.pop()
+    if (sequence[:2] != [b'G2 control=Start', b'fallback phone requested']
+            or sequence[-2:] != [b'fallback phone stopped', b'G2 control=Stop']
+            or set(sequence[2:-2]) != {b'active'}):
+        raise ValueError('Не подтверждено переключение')
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog='Без adb: %(prog)s --check-report LOG.zip')
+    if sys.argv[1:2] == ['--check-report']:
+        parser.add_argument('--check-report', required=True)
+        try:
+            check_report(parser.parse_args().check_report)
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+            parser.exit(1, 'Не удалось подтвердить переключение по журналу.\n')
+        print('Start → резервный микрофон → отключение резерва → Stop')
+        return
     parser.add_argument('--serial', required=True)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--wav')

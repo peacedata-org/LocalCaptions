@@ -4,6 +4,7 @@ import json
 import struct
 import unittest
 import wave
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -47,7 +48,25 @@ class DesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed[20:], (b'c' * 200).ljust(1600, b'\0'))
         self.assertEqual(frames[-1], (136, b'\x03\xe8'))
 
+    def test_report(self):
+        def archive(active=True, audio=False):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, 'w') as out:
+                out.writestr('LOG/1.log', '1 G2 control=Start\n2 fallback phone requested ageMs=1300\n')
+                out.writestr('LOG/3.log', ('3 listening=true backup=true playback=false\n' if active else '') +
+                             '4 fallback phone stopped\n5 G2 control=Stop\n6 G2 transport lost\n')
+                if audio:
+                    out.writestr('TALK/test.wav', b'')
+            return data
+
+        g2.check_report(archive())
+        for invalid in [archive(active=False), archive(audio=True), archive(False, True)]:
+            with self.assertRaises(ValueError):
+                g2.check_report(invalid)
+
     def test_view(self):
+        rows = [{'text': str(i)} for i in range(10)]
+        self.assertEqual(len(g2.display({'captions': rows}, 0, 'PCM').splitlines()), 8)
         snapshot = {'phoneBattery': 0, 'sound': 'Шум', 'captions': [{'speakerName': 'А', 'text': 'Да\x1b'}]}
         screen = g2.display(snapshot, 2.5, 'PCM')
         self.assertIn('0%  Шум', screen)
