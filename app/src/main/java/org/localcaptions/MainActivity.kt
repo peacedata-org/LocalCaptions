@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
                 }
                 return@setContent
             }
+            org.localcaptions.ui.CheckOnOpen(resumed, state)
             val continuePhone = phoneChoice ?: remember { getPreferences(MODE_PRIVATE).getBoolean(PHONE_CHOICE, false) }
             LaunchedEffect(resumed, continuePhone, state.listening, state.busy, state.paused, state.devicePlayback, state.g2Enabled, state.enrollment != null) {
                 if (resumed && continuePhone) {

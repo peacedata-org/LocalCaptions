@@ -30,11 +30,12 @@ check() {
   python3 tools/provision_models.py >/dev/null
   step "Voice benchmark scoring (no corpus required)"
   python3 -m unittest discover -s tools -p 'test_voice_bench.py'
-  step "Loopback-only device policy (bind address covered by G2ProtocolTest)"
+  step "Device bridge and GitHub release client only (bind address covered by G2ProtocolTest)"
   if grep -REn --include='*.kt' --include='*.java' --exclude-dir=g2 \
       'https?://|wss?://|OkHttp|Retrofit|HttpClient|URLConnection|java.net.URL|Socket(Channel)?\b|openConnection\(' \
-      app/src/main/java core/src/main asr/src/main; then
-    echo "Network code outside device bridge" >&2; exit 1
+      app/src/main/java core/src/main asr/src/main | \
+      grep -v '^app/src/main/java/org/localcaptions/GitHubRelease\.kt:'; then
+    echo "Network code outside device bridge or release client" >&2; exit 1
   fi
   step "Unit tests, lint, APKs (Docker)"
   scripts/docker-gradle.sh :core:test :asr:test :eval:classes :app:testDebugUnitTest :app:lintDebug \

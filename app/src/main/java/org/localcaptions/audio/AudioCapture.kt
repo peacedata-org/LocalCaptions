@@ -19,7 +19,7 @@ data class AudioInput(val id: Int?, val name: String, val detail: String, val bl
 class AudioCapture(private val context: Context) : Closeable {
     private val manager = context.getSystemService(AudioManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
-    private var recorder: AudioRecord? = null
+    @Volatile private var recorder: AudioRecord? = null
     private var thread: Thread? = null
     private val running = AtomicBoolean(false)
     private var preferredId: Int? = null
@@ -29,6 +29,7 @@ class AudioCapture(private val context: Context) : Closeable {
     @Volatile private var nextSample = 0L
     var onBluetoothFallback: () -> Unit = {}
     var onDevices: () -> Unit = {}
+    internal val microphone = kotlinx.coroutines.flow.MutableStateFlow(microphoneLabel(null, null))
     var onRoute: (String) -> Unit = {}
     var onLevel: (Float) -> Unit = {}
     var onError: (String) -> Unit = {}
@@ -68,7 +69,9 @@ class AudioCapture(private val context: Context) : Closeable {
         }
     }
     private val routeListener = AudioRouting.OnRoutingChangedListener { routing ->
+        if (routing !== recorder || !running.get()) return@OnRoutingChangedListener
         val actual = runCatching { routing.routedDevice }.getOrNull()
+        microphone.value = microphoneLabel(actual?.type, actual?.let(::input))
         val requested = preferredId
         onRoute(if (actual == null) "Фактический вход пока неизвестен" else {
             val name = label(actual)
@@ -161,9 +164,7 @@ class AudioCapture(private val context: Context) : Closeable {
             nextSample = startSample
             resumeCapture = { id -> startAt(sessionId, id, nextSample, onChunk) }
             running.set(true)
-            val actual = r.routedDevice
-            onRoute(if (actual == null) "Фактический вход определяется…" else if (differentInput(requestedInput, actual))
-                "${label(actual)} · система выбрала другой вход" else label(actual))
+            handler.post { routeListener.onRoutingChanged(r) }
             thread = Thread({
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
                 val data = ShortArray(1600)
@@ -246,6 +247,7 @@ class AudioCapture(private val context: Context) : Closeable {
             r.release()
         }
         recorder = null
+        microphone.value = microphoneLabel(null, null)
         resumeCapture = null
         releaseCommunication()
         onLevel(0f)
@@ -257,6 +259,13 @@ class AudioCapture(private val context: Context) : Closeable {
 
     private fun input(device: AudioDeviceInfo) = physicalInput(device.id, device.type, device.productName.toString(), android.os.Build.MODEL)
     private fun label(device: AudioDeviceInfo) = input(device)?.name ?: "Другой вход Android"
+}
+
+internal fun microphoneLabel(type: Int?, input: AudioInput?): String = when (type) {
+    AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Микрофон проводных наушников"
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Микрофон Bluetooth-наушников"
+    AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB-микрофон"
+    else -> input?.name ?: "Определяем микрофон…"
 }
 
 internal const val PHONE_MIC = "Микрофон телефона"
