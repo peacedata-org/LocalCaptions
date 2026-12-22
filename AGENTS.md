@@ -1,63 +1,53 @@
-# AGENTS.md
+# «Пара слов» · Android
 
-«Пара слов» (formerly «Рядом»): offline Android live captions for Russian speech, aimed at people with hearing loss. Kotlin/Compose, Android 14+, ARM64. Offline by default; optional loopback-only device listener and opt-in release metadata checks. Models ship inside the APK. User-facing text and README are in Russian.
+Приложение показывает русскую речь в виде субтитров для людей со сниженным слухом. Основной сценарий — разговор рядом с телефоном, в том числе на расстоянии. Распознавание, история и профили работают без сети, аккаунта и облака. Интерфейс, README и заметки к выпуску пишем по-русски.
 
-## Goals
+## Целевая платформа
 
-- **Minimize code quantity.** Prefer deleting code to adding it. Each change should leave the codebase smaller or justify its growth; no speculative abstraction, no dead code, no duplicate helpers.
-- **`core/` is shared with a future desktop app.** It must stay pure Kotlin/JVM: no `android.*`, no Compose, no Android clocks or logs (inject them). Move platform-independent logic (pipeline decisions, speaker tracking, caption assembly, scoring) into `core/`; keep `app/` a thin Android shell (audio I/O, native engines, storage, UI).
+- Kotlin и Jetpack Compose, `org.localcaptions`. Android 14+ (min SDK 34), target и compile SDK 35. Релиз — `arm64-v8a`; `-Pemu=true` для x86_64-эмулятора, не для публикации. Источник настроек — [app/build.gradle.kts](app/build.gradle.kts).
+- **Pixel 7 Pro — нижняя планка производительности.** Проверяй и путь без ускорителя Qualcomm. Успешная проверка на мощном Snapdragon не заменяет Pixel. Универсальный APK включает QAIRT с оригинальными лицензиями и уведомлениями; не распространяй библиотеки отдельно. См. [модели](docs/models.md) и [условия поставки](third_party/hexagon/README.md).
+- Субтитры должны оставаться читаемыми при системном шрифте 200%, в светлой и тёмной темах. Проверяй переносы на узких экранах, состояния паузы и отказа в разрешениях. Не считай сборку APK проверкой интерфейса.
 
-## Layout
+## Где менять код
 
-- `core/`: pure Kotlin logic and contracts (unit-tested on the JVM). Put testable logic here.
-- `asr/`: shared JVM streaming GigaAM, ReDimNet2-B3 and ASR benchmark. Keep model versions, embeddings and G2 calibration separate. `eval/`: desktop CLI.
-- `app/src/main/java/org/localcaptions/`: `audio/` (capture, pipeline), `ml/` (T-one, GigaAM-v4, CAM++, Silero, Nemotron), `data/` (Room plus Keystore encryption), `ui/` (Compose).
-- `app/src/androidTest/`: device tests and benchmarks; `AsrEvalBenchmark` measures ASR quality.
-- `tools/`: model provisioning, evaluation, [G2 desktop input](docs/g2-desktop.md), [offline annotation](docs/annotator.md) and release checks. Keep private fixtures outside tracked paths.
-- `docs/`: `specification.md` (source spec), `models.md`, `evaluation.md`, `validation.md`, `acceptance.md`. `CONTRACTS.md`: interfaces between modules.
+- `core/` — чистый Kotlin/JVM: решения конвейера, говорящие, сборка субтитров, оценка. Никаких Android API, Compose, системных часов или логов Android. Зависимости от платформы передавай снаружи.
+- `asr/` — общая потоковая часть GigaAM, ReDimNet2-B3 и замеры; `eval/` — CLI. `app/src/main/java/org/localcaptions/` — захват звука, нативные движки, Room/Keystore, службы и UI. Держи Android-часть тонкой, не дублируй логику. Предпочитай удалить лишнее, а не вводить абстракцию впрок.
+- Сверяй [требования](docs/specification.md), [контракты](CONTRACTS.md) и [сценарии приёмки](docs/acceptance.md). Если меняется поведение, обнови [руководство](docs/guide.md) и тест соответствующего сценария.
 
-## Toolchain: Docker only
+## Что нельзя потерять
 
-Do not install a JDK or Android SDK on the host. Use Docker, Git and Python 3.11+ for local CI. Only device checks need `adb`; publishing uses authenticated `gh`.
+- Сохраняй весь текст разговора, включая «Я». Скрытие реплик на экране не удаляет их из истории. В режиме «Только мой» гости анонимны: на G2 — `(o_o)` со стрелками. Не смешивай голосовые профили, эмбеддинги или калибровки разных моделей и версий.
+- Пауза допускает продолжение, завершение останавливает обработку. Не разрывай соединение с очками из-за паузы. Телефонный микрофон в фоне требует явного выбора и видимого уведомления. Это не согласие на запись для диагностики.
+- Even G2: мост только `127.0.0.1:17834`, когда функция включена. Резервный микрофон телефона — только в активном разговоре через 1,2 с после пропажи уже поступавшего звука. При его возврате освободи микрофон. Не включай резерв в ожидании первого пакета, на паузе, в диктовке или при записи образцов. [Проверка без очков](docs/g2-desktop.md) не заменяет проверку на физических G2.
 
-```bash
-scripts/ci.sh                    # models SHA-256, unit tests, lint, debug APK + androidTest APK
-scripts/ci.sh device <serial>    # + install on phone + instrumented tests
-scripts/ci.sh eval   <serial>    # + Golos WER/CER for gigaam-v4 (priority engine)
-scripts/docker-gradle.sh <tasks> # any Gradle task inside the localcaptions-build image
+## Цикл выпуска
+
+1. Корневой checkout оставляй чистым на стабильной `main` (`git pull --ff-only`). Перед новой задачей проверь `git worktree list` и `git status`. Для новой ветки: `git fetch origin && git worktree add .worktrees/<topic> -b <topic> origin/dev`. Чужие изменения не сбрасывай. Удаляй только свои завершённые чистые worktree и ветки.
+2. Одна логическая правка — один коммит с объяснением причины. Проверь staged diff и список путей. PR задачи направляй в `dev`, перед слиянием запускай `scripts/ci.sh`. Используй merge commit, не squash. Сохраняй обе постоянные ветки.
+3. Один выпуск объединяет несколько задач. Пока версия не опубликована, дополняй первый раздел [CHANGELOG.md](CHANGELOG.md), а не создавай новую версию на каждый PR. Заголовок `## X.Y.Z (N)` задаёт `versionName` и строго возрастающий `versionCode`. После любого опубликованного тега, включая предварительный, нужен новый номер. Под заголовком — короткие строки `- ` для пользователей: один текст идёт в APK и GitHub. Проверь `python3 tools/release.py`. Не переписывай старые выпуски.
+4. Перед выпуском проверь чистую установку, обновление поверх предыдущего подписанного APK без потери данных и повторный запуск. На первой установке — знакомство, при обновлении — «Что нового» один раз после подтверждения. Debug и официальный APK подписаны разными ключами. Не удаляй данные для обхода несовпадения подписи.
+5. **Только с разрешения на публикацию** продвигай проверенную `dev` в `main` через PR. Слияние запускает [Stable Android APK](.github/workflows/release.yml) без дополнительного подтверждения. Ручной запуск проверяет сборку без публикации. Не занимай тег через `tools/release.py --publish` и не передвигай существующие теги.
+6. Сверь SHA коммита, тега и релиза, доступность файлов без авторизации, сертификат, SHA-256 и манифест диапазонов именно подписанного APK. Не публикуй debug, тестовые APK, ключи или каталог сборки. Обнови `main` через fast-forward и синхронизируй её обратно в `dev` без переписывания истории. Детали и восстановление после сбоя — [docs/releases.md](docs/releases.md).
+
+## Сборка и проверки
+
+На хосте нужны Docker, Git, Python 3.11+. Не устанавливай JDK и Android SDK на хост. Gradle запускай только через `scripts/docker-gradle.sh` (образ из `docker/Dockerfile`, том `localcaptions-gradle`). Не запускай несколько сборок одновременно в одном checkout.
+
+```sh
+python3 tools/provision_models.py              # сверить файлы и SHA-256
+scripts/ci.sh                                  # версии, модели, тесты, lint, два debug APK
+scripts/docker-gradle.sh :app:assembleRelease   # локальный APK без релизной подписи
 ```
 
-- Image: `docker/Dockerfile`. Gradle cache: the Docker volume `localcaptions-gradle`.
-- `<serial>`: from `adb devices`. Pixel 7 Pro is the performance baseline. Verify the selected model and serial before authorized device checks. Never interrupt a conversation, uninstall on signature mismatch or capture private audio in tests.
-- Model weights are not in Git; they live under `app/src/main/assets/models/`. Follow [the build guide](docs/guide.md) for the original model archive, then run `python3 tools/provision_models.py --download`. Source-only releases lack weights, and the downloader alone cannot restore local GigaAM exports.
+Веса не в Git. `scripts/ci.sh` копирует недостающие файлы из основного checkout. Для свежего клона восстанови их по [инструкции выпуска](docs/releases.md) из совместимого APK через `python3 scripts/release-models.py restore-apk <файл.apk>` или из проверенного ZIP. Старый архив и `--download` сами по себе не восстанавливают актуальный экспорт GigaAM. Лицензии поставщиков сохраняй в `third_party/` и в APK.
 
-## Measuring changes
+- **Любая правка распознавания:** до и после на одинаковых данных выполни `python3 tools/voice_bench.py --label "описание"`. В [docs/bench-progress.md](docs/bench-progress.md) нужны результаты tuning и held-out. `--quick` — только для итераций. Не подбирай параметры по held-out.
+- **ASR**, включая квантизацию, размеры блоков и состояние потока: дополнительно `python3 tools/asr_eval.py run --host --set golos-quick --label "описание"` до и после на одном корпусе. Для варианта есть `--tag` и `--model-dir`. Приоритет — GigaAM-v4, T-one на паузе. В PR укажи WER/CER, задержку, стабильность и RTF. [Методика и атрибуция корпусов](docs/evaluation.md).
+- На телефоне проверяй UX, нагрузку и нагрев. Для FULL фиксируй длительность, переходы в LITE и отдельно `asrDrops` и `speakerDrops`. Не выдавай тест на WAV за проверку микрофона. В отчёте различай, что собрано, что проверено на устройстве и что осталось непроверенным.
 
-Every ASR change (model, quantization, chunking, streaming state) needs a before/after accuracy run on the same corpus; use the host by default. GigaAM-v4 is the priority engine (far-field speech is the main use case); T-one is on hold:
+## Устройства и приватность
 
-```bash
-python3 tools/asr_eval.py run --host --set golos-quick --label "what changed"
-python3 tools/asr_eval.py run --host --tag <variant> --model-dir <dir>
-# Device RTF, thermal, app and microphone behaviour; T-one accuracy:
-python3 tools/asr_eval.py run --set golos-quick --serial <serial>
-```
-
-Results go to `eval-data/results/` and the printed Δ compares with the previous run. For ASR changes, report WER/CER plus latency, stability and RTF in the PR. Details: `docs/evaluation.md`.
-
-Every recognition change must report before/after tuning and held-out rows from `python3 tools/voice_bench.py --label "what changed"` in `docs/bench-progress.md`. Use `--quick` only for iteration, not acceptance. Speaker and ASR accuracy are host tests; phones are for performance and UX. See `docs/evaluation.md#voice-bench`.
-
-## Git workflow (mandatory)
-
-- The root checkout stays on `main`, clean and up to date (`git pull --ff-only`). Never develop there.
-- Work in a worktree: `git fetch origin && git worktree add .worktrees/<topic> -b <topic> origin/dev`. `.worktrees/` is gitignored.
-- Make atomic commits: one logical change per commit, with a message explaining what and why. Commit as you go.
-- Feature PRs target `dev`. Only promote a verified version from `dev` to stable `main` via PR. Run `scripts/ci.sh` before merging, use merge commits, never squash. Keep both long-lived branches. Remove only finished, clean feature worktrees and branches.
-- Follow [docs/releases.md](docs/releases.md). The first [CHANGELOG.md](CHANGELOG.md) section drives versionName, increasing versionCode, offline “Что нового” and GitHub Releases. Preview with `python3 tools/release.py`. Publishing requires approval and a clean, verified main SHA. Use a new version after any published tag, including prereleases. Never move a published tag or attach local diagnostics or signing material.
-
-## Rules
-
-- Privacy: never commit user audio, transcripts, voice profiles or device diagnostics. `eval-data/` and `artifacts/` are gitignored; only public corpora (Golos, RuLS) go in `eval-data/`.
-- Keep it simple: small single-purpose classes, plain functions over frameworks.
-- INTERNET is only for the enabled loopback bridge (127.0.0.1) and `app/src/main/java/org/localcaptions/GitHubRelease.kt`: after explicit consent, GET https://api.github.com/repos/peacedata-org/paraslov/releases/latest (bounded metadata only, no redirects or personal payload). Automatic checks require separate opt-in, at most daily on idle foreground entry. No APK downloads, other outbound connections or cloud dependencies.
-- Ship Qualcomm QAIRT inside the Android APK with its original licenses and notices, never as standalone libraries. Keep it enabled in universal builds.
-- Credit third-party data and models (licenses in `third_party/`, Golos in `docs/evaluation.md`).
+- Установка, использование настоящего микрофона и удаление данных требуют разрешения для конкретного устройства и действия. Перед проверкой сверь `adb devices -l`, модель и серийный номер, указывай `adb -s <serial>`; при Wi-Fi адрес меняется. Не прерывай разговор. `scripts/ci.sh device <serial>` и `scripts/ci.sh eval <serial>` **устанавливают APK**. Для замеров без захвата используй публичный пример.
+- Не выводи и не публикуй аудио, расшифровки, голосовые профили, диагностику, секреты и личные скриншоты. `eval-data/` и `artifacts/` игнорируются Git. Не перезаписывай частные записи, черновики или ручную разметку [редактора](docs/annotator.md). Сбор звука — по согласию; отправка диагностического ZIP — только вручную пользователем.
+- Кроме локального моста G2 сеть разрешена только в `app/src/main/java/org/localcaptions/GitHubRelease.kt` для обновлений. По умолчанию выключено. После согласия — ограниченный GET `https://api.github.com/repos/peacedata-org/paraslov/releases/latest` без редиректов и личных данных. Автопроверка включается отдельно, в простое при открытии, не чаще раза в сутки.
+- Получение манифеста и загрузка частей APK — отдельные действия пользователя. Только HTTPS с `github.com/peacedata-org/paraslov/releases/download/` и `release-assets.githubusercontent.com`. Требуй точный HTTP 206 и диапазон. Не подменяй частичную загрузку полной без согласия. Проверяй размер, SHA-256, пакет, рост версии и подпись. Установка — только с подтверждением Android, вне разговора. Не вводи другие внешние соединения.
