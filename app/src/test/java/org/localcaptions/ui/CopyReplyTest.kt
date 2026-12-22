@@ -217,19 +217,21 @@ class CopyReplyTest {
         line("3", "a", "Анна", "Третья.", 8_000),
     )
 
-    /** Holds the second reply and applies [update] before the long press fires. */
-    private fun holdSecondWhile(update: (AppUiState) -> AppUiState) {
+    /** Holds the second reply and draws each update in turn before the long press fires. */
+    private fun holdSecondWhile(vararg earlier: (AppUiState) -> AppUiState, last: (AppUiState) -> AppUiState) {
         state = state.copy(captions = three)
         showReader()
         compose.mainClock.autoAdvance = false
         press("Вторая.", action = { down(it) })
         compose.mainClock.advanceTimeBy(100)
         compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
-        compose.runOnUiThread { state = update(state); Snapshot.sendApplyNotifications() }
-        repeat(2) { compose.mainClock.advanceTimeByFrame() }
-        // The feed really has been laid out anew while the finger is still down.
-        assertEquals(state.captions.joinToString("\n\n") { it.text }, shownTranscript())
-        compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
+        (earlier.toList() + last).forEach { update ->
+            compose.runOnUiThread { state = update(state); Snapshot.sendApplyNotifications() }
+            repeat(2) { compose.mainClock.advanceTimeByFrame() }
+            // The feed really has been laid out anew while the finger is still down.
+            assertEquals(state.captions.joinToString("\n\n") { it.text }, shownTranscript())
+            compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
+        }
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithTag("reader-transcript").performTouchInput { up() }
         compose.mainClock.autoAdvance = true
@@ -250,6 +252,14 @@ class CopyReplyTest {
     @Test fun losingTheHeldReplyCancelsTheGesture() {
         holdSecondWhile { it.copy(captions = listOf(three[0], three[2])) }
         assertNothingOffered()
+    }
+
+    @Test fun aHeldReplyThatVanishesAndReturnsStaysCancelled() {
+        holdSecondWhile({ it.copy(captions = listOf(three[0], three[2])) }) { it.copy(captions = three) }
+        assertNothingOffered()
+        // Only that gesture is dropped: the returned line can be held again.
+        press("Вторая.")
+        preview("Вторая.")
     }
 
     @Test fun endingTheConversationCancelsTheHeldGesture() {

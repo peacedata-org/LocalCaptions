@@ -230,10 +230,17 @@ internal fun CaptionReader(
                     (captionIdAt(offset) ?: captionIdAt((offset - 1).coerceAtLeast(0)))?.let { PressedReply(state.conversation, it) }
                 }
             }
+            var pressed by remember { mutableStateOf<PressedReply?>(null) }
+            // A target that leaves the feed cancels the hold for good, even if the same line returns before it fires.
+            SideEffect {
+                pressed?.let { held ->
+                    if (held.conversation != state.conversation || state.captions.none { it.id == held.captionId }) pressed = null
+                }
+            }
             // Lines may move while the finger is held: a target that is gone is never replaced by its neighbour.
-            val longPress by rememberUpdatedState { pressed: PressedReply ->
-                val index = paragraphs.indexOfFirst { paragraph -> paragraph.any { it.id == pressed.captionId } }
-                if (pressed.conversation == state.conversation && index >= 0) {
+            val longPress by rememberUpdatedState { target: PressedReply ->
+                val index = paragraphs.indexOfFirst { paragraph -> paragraph.any { it.id == target.captionId } }
+                if (target.conversation == state.conversation && index >= 0) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress); offerCopy(index)
                 }
             }
@@ -241,7 +248,6 @@ internal fun CaptionReader(
             Text(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp + cushionDp).testTag("reader-transcript")
                 .semantics { customActions = accessibilityActions }
                 .pointerInput(Unit) {
-                    var pressed: PressedReply? = null
                     detectTapGestures(onPress = { position -> pressed = replyAt(position) },
                         onLongPress = { pressed?.let(longPress) },
                         onTap = { position -> layout?.let { tap(it.getOffsetForPosition(position)) } })
