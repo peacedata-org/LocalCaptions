@@ -175,8 +175,7 @@ internal class CaptionRuntime(private val app: Application) {
             } finally {
                 pipeline.store.clear(); pipeline.takeHistorySamples()
                 features.clear(); summaryBuffer.clear()
-                update { it.copy(captions = emptyList(), mutedVoices = emptySet(), canUndoBinding = false,
-                    busy = false, status = "Разговор завершён") }
+                clearTranscript { it.copy(canUndoBinding = false, busy = false, status = "Разговор завершён") }
             }
         }
 
@@ -215,8 +214,7 @@ internal class CaptionRuntime(private val app: Application) {
             pipeline.store.clear()
             summaryBuffer.clear()
             features.clear()
-            update { it.copy(listening = false, g2Audio = false, captions = emptyList(), mutedVoices = emptySet(),
-                status = "Ожидание звука с очков") }
+            clearTranscript { it.copy(listening = false, g2Audio = false, status = "Ожидание звука с очков") }
         }
 
         fun start(restarted: Boolean, stop: () -> Unit) = sessionScope.launch {
@@ -231,6 +229,13 @@ internal class CaptionRuntime(private val app: Application) {
                     if (session === this@G2Session) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
                 } }
                 device.onSent = reports::sent
+                device.onDiagnostic = { reports.log(it) }
+                sessionScope.launch(Dispatchers.Default) {
+                    while (isActive) {
+                        delay(10_000)
+                        device.diagnostics()?.let { reports.log(it) }
+                    }
+                }
                 sessionScope.launch {
                     while (isActive) {
                         charge = runCatching { battery() }.getOrNull()
@@ -518,6 +523,8 @@ internal class CaptionRuntime(private val app: Application) {
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
     private var preview: Job? = null
+    fun logDeviceEvent(event: String) = reports.log(event)
+
     private fun previewReport(minutes: Int) {
         preview?.cancel()
         update { it.copy(reportPreviewMinutes = 0, reportCounts = emptyMap()) }
@@ -558,6 +565,7 @@ internal class CaptionRuntime(private val app: Application) {
         if (state.value.reportBusy || parts.isEmpty()) return null
         update { it.copy(reportBusy = true) }
         return try {
+            if (ReportPart.LOG in parts) session?.device?.diagnostics()?.let { reports.log(it) }
             reports.share(minutes, parts).also { if (it == null) showError("За это время нет выбранных записей.") }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -710,6 +718,14 @@ internal class CaptionRuntime(private val app: Application) {
         if (isOwnVoice(speaker)) return
         summaryBuffer.bindManual(speaker, contact); pipeline.bind(speaker, contact)
     }
+    // Captions are computed off the main thread. Publishing and clearing share this short lock, so a result
+    // that outlived its conversation reaches neither the screen, the glasses nor the report.
+    private val publication = Any()
+    private fun clearTranscript(then: (AppUiState) -> AppUiState) = synchronized(publication) {
+        update { then(it.clearConversation()) }
+    }
+    /** Test seam: captions are computed and not yet published. */
+    internal var beforePublication: () -> Unit = {}
     @Synchronized private fun refreshCaptions() {
         recordSummaryCaptions()
         val byId = contacts.associateBy { it.id }
@@ -730,22 +746,29 @@ internal class CaptionRuntime(private val app: Application) {
                 "%02d:%02d".format(caption.startMs / 60_000, caption.startMs / 1000 % 60), contactId = contact?.id,
                 startMs = caption.startMs, endMs = caption.endMs, isSelf = owner)
         }
-        if (current.reportRecording && current.listening && !current.devicePlayback && current.enrollment == null &&
-            (reports.foreground || reports.backgroundActive) && current.captions != visible) {
-            phoneTextChanges(current.captions, visible)?.let(reports::text)
+        beforePublication()
+        synchronized(publication) {
+            if (state.value.conversation != current.conversation) return
+            if (current.reportRecording && current.listening && !current.devicePlayback && current.enrollment == null &&
+                (reports.foreground || reports.backgroundActive) && current.captions != visible) {
+                phoneTextChanges(current.captions, visible)?.let(reports::text)
+            }
+            glasses?.output?.let { sink ->
+                val muted = visible.mapNotNull { caption ->
+                    val contact = byId[caption.contactId]
+                    caption.speakerId?.takeIf { id ->
+                        if (contact != null) contact.type == ContactType.EXCLUDED else id in state.value.mutedVoices
+                    }
+                }.toSet()
+                sink.publish(glasses.tracks.build(visible, muted, ownerOnly = current.activeMode == SpeakerMode.OWNER) {
+                    glasses.features.direction(it.startMs, it.endMs)
+                })
+            }
+            update {
+                if (it.conversation != current.conversation) it
+                else it.copy(captions = visible, canUndoBinding = pipeline.store.canUndo)
+            }
         }
-        glasses?.output?.let { sink ->
-            val muted = visible.mapNotNull { caption ->
-                val contact = byId[caption.contactId]
-                caption.speakerId?.takeIf { id ->
-                    if (contact != null) contact.type == ContactType.EXCLUDED else id in state.value.mutedVoices
-                }
-            }.toSet()
-            sink.publish(glasses.tracks.build(visible, muted, ownerOnly = current.activeMode == SpeakerMode.OWNER) {
-                glasses.features.direction(it.startMs, it.endMs)
-            })
-        }
-        update { it.copy(captions = visible, canUndoBinding = pipeline.store.canUndo) }
     }
     private fun recordSummaryCaptions() = synchronized(summaryBuffer) {
         summaryBuffer.record(pipeline.store.summarySnapshot(), pipeline::speakerName)
@@ -974,8 +997,8 @@ internal class CaptionRuntime(private val app: Application) {
                 summaryBuffer.clear()
                 conversationStartedAt = null
                 activeSession = null
-                update { it.copy(listening = false, paused = false, busy = false, savingSummary = false, devicePlayback = false,
-                    captions = emptyList(), mutedVoices = emptySet(), signalLevel = 0f,
+                clearTranscript { it.copy(listening = false, paused = false, busy = false, savingSummary = false, devicePlayback = false,
+                    signalLevel = 0f,
                     status = if (savedSummary) "Разговор завершён · текст сохранён в истории" else "Разговор завершён · текст очищен") }
                 stopping = false
             }

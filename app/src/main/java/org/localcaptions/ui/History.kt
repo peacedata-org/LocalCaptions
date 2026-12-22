@@ -1,7 +1,8 @@
 package org.localcaptions.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import org.localcaptions.core.Contact
 import org.localcaptions.core.SummaryUtterance
@@ -135,10 +136,12 @@ private fun historyLabel(line: SummaryUtterance): String {
     return if (voice != null && name.substringBefore(" · ") in listOf(voice, legacy)) voice else name
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, actions: AppActions, onBack: () -> Unit, onDelete: () -> Unit) {
     val lines by remember(summary.id) { actions.transcript(summary.id) }.collectAsState(emptyList())
     var selected by remember(summary.id) { mutableStateOf<SummaryUtterance?>(null) }
+    var copying by remember(summary.id) { mutableStateOf<CopyChoice?>(null) }
     val speakers = remember(lines) { lines.filter { it.speakerId != null }.distinctBy { it.speakerId } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -147,6 +150,7 @@ private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, ac
             Text(timing.date + " · " + timing.interval, style = MaterialTheme.typography.titleLarge)
             Text(summary.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             summary.coverageNote?.let { Text(it) }
+            if (lines.isNotEmpty()) Text("Удерживайте реплику, чтобы скопировать.")
             if (speakers.isNotEmpty()) {
                 Text("Коснитесь голоса или реплики, чтобы подписать.")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -155,7 +159,12 @@ private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, ac
             }
         }
         items(lines, key = { it.id }) { line ->
-            Column(Modifier.fillMaxWidth().clickable(enabled = line.speakerId != null) { selected = line }.padding(8.dp)) {
+            val copy = { copying = CopyChoice(listOf(line.text)) }
+            // A line without a voice has nothing to sign, so a tap offers the copy as well.
+            Column(Modifier.fillMaxWidth().combinedClickable(
+                onClickLabel = if (line.speakerId != null) "Подписать голос" else COPY_REPLY, onLongClickLabel = COPY_REPLY,
+                onLongClick = copy, onClick = { if (line.speakerId != null) selected = line else copy() },
+            ).padding(8.dp)) {
                 Text(historyLabel(line),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Text(line.text, style = MaterialTheme.typography.bodyLarge)
@@ -163,6 +172,7 @@ private fun TranscriptDetail(summary: ConversationSummary, state: AppUiState, ac
         }
         item { OutlinedButton(onClick = onDelete) { Text("Удалить разговор") } }
     }
+    copying?.let { choice -> CopyReplyDialog(choice) { copying = it } }
     selected?.let { line ->
         var name by remember { mutableStateOf("") }
         fun bind(contact: Contact, create: Boolean) {

@@ -99,7 +99,20 @@ internal class ReportJournal(
             fun entry(path: String, bytes: ByteArray) {
                 zip.putNextEntry(ZipEntry(path)); zip.write(bytes); zip.closeEntry()
             }
-            entry("report.txt", info.toByteArray())
+            // Keep report.txt first for streaming readers. Only LOG needs a second pass.
+            val summary = DiagnosticSummary()
+            for (file in files) {
+                if (file.reportPart != ReportPart.LOG) continue
+                val plain = decrypt(file.readBytes(), "report-v1:${file.name}")
+                try {
+                    if (DataInputStream(plain.inputStream()).readInt() == 0) {
+                        plain.inputStream(4, plain.size - 4).bufferedReader().useLines { lines ->
+                            lines.forEach(summary::accept)
+                        }
+                    }
+                } finally { plain.fill(0) }
+            }
+            entry("report.txt", (info + summary.render()).toByteArray())
             for (file in files) {
                 val (at, kind, source) = file.name.split('-')
                 val base = "$kind/$at-$source-${file.name.substringAfter("$source-").take(8)}"

@@ -16,11 +16,14 @@ class CaptionService : Service() {
         internal const val CHANNEL = "captions"
     }
     private val scope = MainScope()
+    private var diagnostics: G2DeviceObserver? = null
     private var updates: Job? = null
     private var session: CaptionRuntime.G2Session? = null
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
+            diagnostics?.stop(requested = true)
+            diagnostics = null
             updates?.cancel()
             val active = session
             session = null
@@ -44,6 +47,9 @@ class CaptionService : Service() {
         }
         show("Ожидание звука с очков")
         val runtime = captions.acquire { CaptionRuntime(application) }
+        diagnostics = G2DeviceObserver(this, runtime::logDeviceEvent).also {
+            it.start(scope, stickyRestart = intent == null)
+        }
         updates = scope.launch {
             runtime.state.map { state ->
                 val report = if (state.reportBackground && state.listening) "Запись для отчёта включена" else null
@@ -56,7 +62,13 @@ class CaptionService : Service() {
         session = runtime.G2Session().also { it.start(intent == null) { stopSelf(startId) } }
         return START_STICKY
     }
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        diagnostics?.taskRemoved()
+        super.onTaskRemoved(rootIntent)
+    }
     override fun onDestroy() {
+        diagnostics?.stop(requested = false)
+        diagnostics = null
         scope.cancel()
         session?.finish(disable = false) { captions.release() }
         session = null

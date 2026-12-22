@@ -116,7 +116,11 @@ data class AppUiState(
     val mutedVoices: Set<String> = emptySet(),
     val startedAt: Long? = null,
     val activeMode: SpeakerMode? = null,
+    val conversation: Int = 0,
 )
+
+/** Drops a finished conversation. The new number tells the reader to forget what it picked from the old one. */
+internal fun AppUiState.clearConversation() = copy(captions = emptyList(), mutedVoices = emptySet(), conversation = conversation + 1)
 
 internal const val G2_NOTICE = "Очки заменят микрофон телефона. Если во время разговора пропадёт связь с очками, автоматически включится микрофон телефона. Пока очки включены, другие приложения на телефоне могут получить субтитры и имена без пароля."
 
