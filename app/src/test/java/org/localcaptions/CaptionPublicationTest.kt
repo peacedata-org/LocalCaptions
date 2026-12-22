@@ -108,7 +108,10 @@ class CaptionPublicationTest {
 
         val computed = CountDownLatch(1)
         val release = CountDownLatch(1)
-        runtime.beforePublication = { computed.countDown(); release.await(10, TimeUnit.SECONDS) }
+        runtime.beforePublication = {
+            computed.countDown()
+            assertTrue("Timed out waiting for the new conversation", release.await(10, TimeUnit.SECONDS))
+        }
         recognize("2", "Старый номер.")
         assertTrue(computed.await(10, TimeUnit.SECONDS))
         runtime.beforePublication = {}
