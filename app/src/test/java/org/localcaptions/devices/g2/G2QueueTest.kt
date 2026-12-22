@@ -64,6 +64,41 @@ class G2QueueTest {
         assertTrue(events.isEmpty())
     }
 
+    @Test(timeout = 30_000) fun diagnosticAckAndPrivateCloseReasonOverLoopback() {
+        val bridge = G2Bridge(0)
+        val log = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val snapshots = java.util.concurrent.LinkedBlockingQueue<Int>()
+        val gap = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        bridge.onDiagnostic = { log.add(it) }
+        bridge.onControl = { if (it == G2Control.Gap) gap.countDown() }
+        bridge.onTransportLost = { closed.countDown() }
+        bridge.start()
+        try {
+            assertTrue(bridge.ready.await(5, TimeUnit.SECONDS))
+            val client = object : WebSocketClient(URI("ws://127.0.0.1:${bridge.port}")) {
+                override fun onOpen(handshake: ServerHandshake) {}
+                override fun onClose(code: Int, reason: String, remote: Boolean) {}
+                override fun onError(ex: Exception) {}
+                override fun onMessage(message: String) { snapshots.add(JSONObject(message).getInt("diagId")) }
+            }
+            assertTrue(client.connectBlocking(5, TimeUnit.SECONDS))
+            val id = requireNotNull(snapshots.poll(5, TimeUnit.SECONDS))
+            client.send("""{"type":"start","mode":"conversation"}""")
+            client.send(frame(0))
+            client.send("""{"type":"diag","ack":$id,"frames":1,"retries":1,"displayErrors":0,"visible":false}""")
+            client.send("""{"type":"gap"}""")
+            assertTrue(gap.await(5, TimeUnit.SECONDS))
+            assertTrue(bridge.diagnostics()!!.contains(" ack=$id "))
+            client.close(1000, "PRIVATE")
+            assertTrue(closed.await(5, TimeUnit.SECONDS))
+            assertNull(bridge.diagnostics())
+            assertTrue(log.any { it.contains("rx=1 ") && it.contains("frames=1 retries=1") })
+            assertTrue(log.any { it.startsWith("G2 close conn=1 code=1000 remote=true") })
+            assertFalse(log.any { it.contains("PRIVATE") })
+        } finally { stop(bridge) }
+    }
+
     private fun frame(sequence: Int): ByteArray = ByteBuffer.allocate(1620).order(ByteOrder.LITTLE_ENDIAN).apply {
         put(1); put(1); put(0); put(0); putInt(sequence); putLong(sequence * 800L)
         putShort(Short.MIN_VALUE); putShort(800); repeat(800) { putShort(0) }

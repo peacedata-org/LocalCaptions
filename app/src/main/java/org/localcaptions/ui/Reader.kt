@@ -11,8 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -25,9 +26,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -110,7 +115,20 @@ internal fun CaptionReader(
     var locked by rememberSaveable { mutableStateOf(false) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     val openControls: () -> Unit = { onCloseSpeaker(); scope.launch { drawer.open() } }
-    val accessibilityActions = listOf(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
+    // A reply is the paragraph the user sees: neighbouring segments of one voice without a long pause.
+    val paragraphs = remember(state.captions, state.g2Enabled, state.dictation) {
+        readerParagraphs(state.captions, state.g2Enabled && !state.dictation)
+    }
+    // The offered text must not outlive its conversation, even while this reader stays composed.
+    val ended = state.captions.isEmpty() && !state.listening && !state.paused
+    var copying by remember(state.conversation, ended) { mutableStateOf<CopyChoice?>(null) }
+    fun offerCopy(index: Int = paragraphs.lastIndex) {
+        if (index in paragraphs.indices) copying = CopyChoice(paragraphs.map { it.replyText() }, index)
+    }
+    val accessibilityActions = buildList {
+        add(CustomAccessibilityAction("Открыть управление разговором") { openControls(); true })
+        if (paragraphs.isNotEmpty()) add(CustomAccessibilityAction(COPY_REPLY) { onCloseSpeaker(); offerCopy(); true })
+    }
 
     BackHandler {
         locked = false // System Back remains an intentional escape to conversation controls.
@@ -155,6 +173,7 @@ internal fun CaptionReader(
     ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !locked, drawerContent = {
         ModalDrawerSheet(windowInsets = safeContent, drawerContainerColor = MaterialTheme.colorScheme.background, drawerTonalElevation = 0.dp) {
             ReaderControlsPanel(state, actions, highlight, onHighlight, onClose = close, onSettings, onContacts, onMicrophone,
+                onCopy = { close(); offerCopy() },
                 people = {
                     if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) identified.forEach { c ->
                         ReaderRow(onClick = if (c.isSelf) null else ({ close(); onSpeaker(c) })) {
@@ -185,29 +204,56 @@ internal fun CaptionReader(
             val foreground = MaterialTheme.colorScheme.onSurface
             val gray = MaterialTheme.colorScheme.onSurfaceVariant
             val transcript = buildAnnotatedString {
-                state.captions.forEachIndexed { index, caption ->
-                    if (index > 0) {
-                        val previous = state.captions[index - 1]
-                        val speechOnly = state.g2Enabled && !state.dictation && (!caption.hasSpeaker || !previous.hasSpeaker)
-                        val paragraph = startsReaderParagraph(previous.personKey().takeUnless { speechOnly }, caption.personKey().takeUnless { speechOnly },
-                            previous.text, previous.isFinal, caption.startMs - previous.endMs)
-                        append(if (paragraph) "\n\n" else " ")
+                paragraphs.forEachIndexed { paragraphIndex, paragraph ->
+                    if (paragraphIndex > 0) append("\n\n")
+                    paragraph.forEachIndexed { index, caption ->
+                        if (index > 0) append(" ")
+                        pushStringAnnotation("caption", caption.id)
+                        val quiet = muted(caption)
+                        withStyle(SpanStyle(fontSize = if (quiet) (state.preferences.textSizeSp * .8f).sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                            color = if (quiet || caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
+                            background = if (!quiet && !caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
+                        pop()
                     }
-                    pushStringAnnotation("caption", caption.id)
-                    val quiet = muted(caption)
-                    withStyle(SpanStyle(fontSize = if (quiet) (state.preferences.textSizeSp * .8f).sp else androidx.compose.ui.unit.TextUnit.Unspecified,
-                        color = if (quiet || caption.isSelf) gray else foreground, fontStyle = if (caption.isSelf) FontStyle.Italic else null,
-                        background = if (!quiet && !caption.isSelf && highlight != SpeakerMode.TEXT_ONLY && (highlight == SpeakerMode.FULL || caption.bound)) marker(caption) else Color.Transparent)) { append(caption.text) }
-                    pop()
+                }
+            }
+            var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+            fun captionIdAt(offset: Int) = transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.item
+            val tap by rememberUpdatedState { offset: Int ->
+                captionIdAt(offset)?.let { id -> state.captions.firstOrNull { it.id == id && it.hasSpeaker && !it.isSelf }?.let(onSpeaker) }
+                Unit
+            }
+            val haptic = LocalHapticFeedback.current
+            val replyAt by rememberUpdatedState { position: Offset ->
+                layout?.getOffsetForPosition(position)?.let { offset ->
+                    // A press to the right of a short line lands just past its last character.
+                    (captionIdAt(offset) ?: captionIdAt((offset - 1).coerceAtLeast(0)))?.let { PressedReply(state.conversation, it) }
+                }
+            }
+            var pressed by remember { mutableStateOf<PressedReply?>(null) }
+            // A target that leaves the feed cancels the hold for good, even if the same line returns before it fires.
+            SideEffect {
+                pressed?.let { held ->
+                    if (held.conversation != state.conversation || state.captions.none { it.id == held.captionId }) pressed = null
+                }
+            }
+            // Lines may move while the finger is held: a target that is gone is never replaced by its neighbour.
+            val longPress by rememberUpdatedState { target: PressedReply ->
+                val index = paragraphs.indexOfFirst { paragraph -> paragraph.any { it.id == target.captionId } }
+                if (target.conversation == state.conversation && index >= 0) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress); offerCopy(index)
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-            ClickableText(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp + cushionDp).testTag("reader-transcript")
-                .semantics { customActions = accessibilityActions },
+            Text(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp + cushionDp).testTag("reader-transcript")
+                .semantics { customActions = accessibilityActions }
+                .pointerInput(Unit) {
+                    detectTapGestures(onPress = { position -> pressed = replyAt(position) },
+                        onLongPress = { pressed?.let(longPress) },
+                        onTap = { position -> layout?.let { tap(it.getOffsetForPosition(position)) } })
+                },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
-                onClick = { offset -> transcript.getStringAnnotations("caption", offset, offset).firstOrNull()?.let { annotation ->
-                    state.captions.firstOrNull { it.id == annotation.item && it.hasSpeaker && !it.isSelf }?.let(onSpeaker)
-                } })
+                onTextLayout = { layout = it })
             }
         }
         ReaderLocks(locked, { locked = it }, showLatest = !followTail && (list.maxValue - list.value > cushionPx + 8), onLatest = {
@@ -220,7 +266,27 @@ internal fun CaptionReader(
         if (selected == null) LaunchedEffect(speaker) { onCloseSpeaker() }
         else ReaderSpeakerPanel(selected, marker(selected), state.contacts, actions, onCloseSpeaker)
     }
+    copying?.let { choice -> CopyReplyDialog(choice) { copying = it } }
 }
+
+/** What lay under the finger when it landed. */
+private data class PressedReply(val conversation: Int, val captionId: String)
+
+/** Groups segments the way the transcript breaks them into paragraphs. */
+private fun readerParagraphs(captions: List<UiCaption>, speechBreaks: Boolean): List<List<UiCaption>> {
+    val paragraphs = mutableListOf<MutableList<UiCaption>>()
+    captions.forEach { caption ->
+        val previous = paragraphs.lastOrNull()?.last()
+        val speechOnly = previous != null && speechBreaks && (!caption.hasSpeaker || !previous.hasSpeaker)
+        if (previous == null || startsReaderParagraph(previous.personKey().takeUnless { speechOnly }, caption.personKey().takeUnless { speechOnly },
+                previous.text, previous.isFinal, caption.startMs - previous.endMs)) paragraphs.add(mutableListOf(caption))
+        else paragraphs.last().add(caption)
+    }
+    return paragraphs
+}
+
+/** Exactly the words on screen: no name, no time. */
+private fun List<UiCaption>.replyText() = joinToString(" ") { it.text }.trim()
 
 @Composable
 private fun Detail(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -247,7 +313,7 @@ private fun ReaderRow(onClick: (() -> Unit)? = null, content: @Composable RowSco
 
 @Composable
 private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highlight: SpeakerMode, onHighlight: (SpeakerMode) -> Unit, onClose: () -> Unit,
-    onSettings: () -> Unit, onContacts: () -> Unit, onMicrophone: () -> Unit,
+    onSettings: () -> Unit, onContacts: () -> Unit, onMicrophone: () -> Unit, onCopy: () -> Unit,
     people: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().testTag("reader-controls-panel").padding(12.dp)) {
         ReaderRow {
@@ -289,6 +355,12 @@ private fun ReaderControlsPanel(state: AppUiState, actions: AppActions, highligh
                 else state.glasses?.let { GlassesHint(it) }
             }
             Group(people)
+            if (state.captions.isNotEmpty()) Group {
+                ReaderRow(onCopy) {
+                    Column(Modifier.weight(1f)) { Text(COPY_REPLY); Detail("Или удерживайте реплику в тексте") }
+                    Glyph(R.drawable.reader_right)
+                }
+            }
             Detail("Чьи голоса узнавать")
             VoiceModes(state, actions)
             Detail("Разговор")

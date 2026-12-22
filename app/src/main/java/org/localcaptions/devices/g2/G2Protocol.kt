@@ -11,7 +11,11 @@ internal const val G2_MESSAGE_LIMIT = 12_288
 
 internal data class G2Audio(val sequence: Long, val frame: ExternalFrame)
 internal enum class G2Mode { DICTATION, CONVERSATION }
-internal sealed interface G2Control {
+internal sealed interface G2Message
+internal data class G2Ack(val ack: Int, val frames: Int, val retries: Int, val displayErrors: Int,
+    val visible: Boolean) : G2Message
+
+internal sealed interface G2Control : G2Message {
     data class Start(val mode: G2Mode) : G2Control
     data class Head(val sample: Long, val motion: String, val roll: Int) : G2Control {
         val weight: Double get() {
@@ -38,11 +42,20 @@ internal fun parseAudio(data: ByteBuffer): G2Audio? {
     return G2Audio(seq, ExternalFrame(start, ShortArray(G2_SAMPLES) { b.short }, direction, role))
 }
 
-internal fun parseControl(text: String): G2Control? {
+internal fun parseControl(text: String): G2Control? = parseMessage(text) as? G2Control
+
+internal fun parseMessage(text: String): G2Message? {
     if (text.length > G2_MESSAGE_LIMIT) return null
     return try {
         val json = JSONObject(text)
         when (json.optString("type")) {
+            "diag" -> {
+                // getInt/getBoolean coerce strings and silently truncate overflowing numbers.
+                fun counter(key: String) = (json.opt(key) as? Int)?.takeIf { it >= 0 }
+                G2Ack(counter("ack")?.takeIf { it > 0 } ?: return null,
+                    counter("frames") ?: return null, counter("retries") ?: return null,
+                    counter("displayErrors") ?: return null, json.opt("visible") as? Boolean ?: return null)
+            }
             "start" -> when (json.optString("mode")) {
                 "dictation" -> G2Control.Start(G2Mode.DICTATION)
                 "conversation" -> G2Control.Start(G2Mode.CONVERSATION)
@@ -84,7 +97,8 @@ internal fun snapshotJson(snapshot: CaptionSnapshot, phoneBattery: Int? = null, 
         caption.direction?.takeIf { it in -90..90 }?.let { obj.put("direction", it) }
         obj.toString()
     }
-    var length = prefix.length + suffix.length + rows.sumOf { it.length + 1 } - 1
+    // Reserve the largest id; compare cached snapshots without the per-send field.
+    var length = "\"diagId\":2147483647,".length + prefix.length + suffix.length + rows.sumOf { it.length + 1 } - 1
     return rows.filterIndexed { index, row ->
         if (length <= G2_MESSAGE_LIMIT || index == current) true else {
             length -= row.length + 1
