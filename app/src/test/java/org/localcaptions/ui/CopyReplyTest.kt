@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
@@ -21,7 +22,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.flowOf
@@ -57,18 +60,27 @@ class CopyReplyTest {
 
     private fun showReader() = compose.setContent { CaptionsApp(state, AppActions()) }
 
-    /** Touches the first character of [word], or the empty space to the right of its line. */
-    private fun press(word: String, long: Boolean = true, pastLineEnd: Boolean = false) {
-        val node = compose.onNodeWithTag("reader-transcript")
+    private fun transcriptLayout(): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
-        node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
-        val layout = layouts.single()
+        compose.onNodeWithTag("reader-transcript").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        return layouts.single()
+    }
+
+    private fun shownTranscript() = transcriptLayout().layoutInput.text.text
+
+    /** Touches the first character of [word], or the empty space to the right of its line. */
+    private fun press(word: String, long: Boolean = true, pastLineEnd: Boolean = false,
+        action: (TouchInjectionScope.(Offset) -> Unit)? = null) {
+        val node = compose.onNodeWithTag("reader-transcript")
+        val layout = transcriptLayout()
         val offset = layout.layoutInput.text.text.indexOf(word)
         val box = layout.getBoundingBox(offset)
         // The node includes the scroll container, so its origin lies outside the transcript padding.
         val inset = with(compose.density) { Offset(14.dp.toPx(), 4.dp.toPx()) }
         val inText = if (pastLineEnd) box.center.copy(x = layout.size.width - 2f) else box.center
-        node.performTouchInput { if (long) longClick(inText + inset) else click(inText + inset) }
+        node.performTouchInput {
+            if (action != null) action(inText + inset) else if (long) longClick(inText + inset) else click(inText + inset)
+        }
     }
 
     private fun preview(text: String) = compose.onNodeWithTag("copy-reply-text").assertTextEquals(text)
@@ -156,6 +168,107 @@ class CopyReplyTest {
 
         compose.onNodeWithContentDescription("Заблокировать касания").performClick()
         compose.onRoot().performTouchInput { longClick(onText) }
+        compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
+    }
+
+    private fun assertNothingOffered() {
+        compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
+        compose.onNodeWithText("Копировать").assertDoesNotExist()
+        assertNull(clipboard.primaryClip)
+    }
+
+    @Test fun endingTheConversationDropsTheOpenChoice() {
+        showReader()
+        press("дом")
+        state = state.copy(listening = false, paused = false, captions = emptyList())
+        assertNothingOffered()
+        assertTrue(compose.onNodeWithTag("reader-transcript").fetchSemanticsNode().config
+            .getOrNull(SemanticsActions.CustomActions).orEmpty().none { it.label == COPY_REPLY })
+        // The old choice does not come back with the next captions.
+        state = state.copy(listening = true, captions = conversation)
+        assertNothingOffered()
+    }
+
+    @Test fun quickChangeOfConversationDropsTheOpenChoice() {
+        showReader()
+        press("дом")
+        // The reader never sees the empty state in between.
+        state = state.clearConversation().copy(captions = conversation)
+        assertNothingOffered()
+        press("Да.")
+        preview("Да.")
+    }
+
+    @Test fun pauseAndOngoingRecognitionKeepTheOpenChoice() {
+        showReader()
+        press("Да.")
+        state = state.copy(listening = false, paused = true)
+        preview("Да.")
+        // A retracted partial can leave the feed empty for a moment inside one conversation.
+        state = state.copy(listening = true, paused = false, captions = emptyList())
+        preview("Да.")
+        state = state.copy(listening = false, paused = true)
+        preview("Да.")
+    }
+
+    private val three = listOf(
+        line("1", "a", "Анна", "Первая.", 0),
+        line("2", "b", "Борис", "Вторая.", 4_000),
+        line("3", "a", "Анна", "Третья.", 8_000),
+    )
+
+    /** Holds the second reply and applies [update] before the long press fires. */
+    private fun holdSecondWhile(update: (AppUiState) -> AppUiState) {
+        state = state.copy(captions = three)
+        showReader()
+        compose.mainClock.autoAdvance = false
+        press("Вторая.", action = { down(it) })
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
+        compose.runOnUiThread { state = update(state); Snapshot.sendApplyNotifications() }
+        repeat(2) { compose.mainClock.advanceTimeByFrame() }
+        // The feed really has been laid out anew while the finger is still down.
+        assertEquals(state.captions.joinToString("\n\n") { it.text }, shownTranscript())
+        compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithTag("reader-transcript").performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+    }
+
+    @Test fun heldReplyIsStillOfferedAfterALineAboveItDisappears() {
+        holdSecondWhile { it.copy(captions = three.drop(1)) }
+        // The third reply now lies where the finger is.
+        preview("Вторая.")
+    }
+
+    @Test fun heldReplyIsStillOfferedWithItsLatestWords() {
+        holdSecondWhile { it.copy(captions = listOf(three[0], three[1].copy(text = "Вторая, уточнённая."), three[2])) }
+        preview("Вторая, уточнённая.")
+    }
+
+    @Test fun losingTheHeldReplyCancelsTheGesture() {
+        holdSecondWhile { it.copy(captions = listOf(three[0], three[2])) }
+        assertNothingOffered()
+    }
+
+    @Test fun endingTheConversationCancelsTheHeldGesture() {
+        holdSecondWhile { it.copy(listening = false, paused = false, captions = emptyList()) }
+        assertNothingOffered()
+    }
+
+    @Test fun quickChangeOfConversationCancelsTheHeldGesture() {
+        // Even a line with the same id and words belongs to another conversation.
+        holdSecondWhile { it.clearConversation().copy(captions = three) }
+        assertNothingOffered()
+    }
+
+    @Test fun draggingScrollsTheFeedWithoutOfferingACopy() {
+        state = state.copy(captions = (1..40).map { line("$it", if (it % 2 == 0) "a" else "b", "Голос", "Реплика номер $it.", it * 4_000L) })
+        showReader()
+        compose.onNodeWithContentDescription("К новым репликам").assertDoesNotExist()
+        compose.onRoot().performTouchInput { swipeDown(startY = centerY / 2, endY = centerY * 3 / 2, durationMillis = 1_000) }
+        compose.onNodeWithContentDescription("К новым репликам").assertExists()
         compose.onNodeWithTag("copy-reply-text").assertDoesNotExist()
     }
 

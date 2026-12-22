@@ -175,8 +175,7 @@ internal class CaptionRuntime(private val app: Application) {
             } finally {
                 pipeline.store.clear(); pipeline.takeHistorySamples()
                 features.clear(); summaryBuffer.clear()
-                update { it.copy(captions = emptyList(), mutedVoices = emptySet(), canUndoBinding = false,
-                    busy = false, status = "Разговор завершён") }
+                update { it.clearConversation().copy(canUndoBinding = false, busy = false, status = "Разговор завершён") }
             }
         }
 
@@ -215,8 +214,7 @@ internal class CaptionRuntime(private val app: Application) {
             pipeline.store.clear()
             summaryBuffer.clear()
             features.clear()
-            update { it.copy(listening = false, g2Audio = false, captions = emptyList(), mutedVoices = emptySet(),
-                status = "Ожидание звука с очков") }
+            update { it.clearConversation().copy(listening = false, g2Audio = false, status = "Ожидание звука с очков") }
         }
 
         fun start(restarted: Boolean, stop: () -> Unit) = sessionScope.launch {
@@ -984,8 +982,8 @@ internal class CaptionRuntime(private val app: Application) {
                 summaryBuffer.clear()
                 conversationStartedAt = null
                 activeSession = null
-                update { it.copy(listening = false, paused = false, busy = false, savingSummary = false, devicePlayback = false,
-                    captions = emptyList(), mutedVoices = emptySet(), signalLevel = 0f,
+                update { it.clearConversation().copy(listening = false, paused = false, busy = false, savingSummary = false, devicePlayback = false,
+                    signalLevel = 0f,
                     status = if (savedSummary) "Разговор завершён · текст сохранён в истории" else "Разговор завершён · текст очищен") }
                 stopping = false
             }

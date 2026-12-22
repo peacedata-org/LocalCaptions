@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -118,7 +119,9 @@ internal fun CaptionReader(
     val paragraphs = remember(state.captions, state.g2Enabled, state.dictation) {
         readerParagraphs(state.captions, state.g2Enabled && !state.dictation)
     }
-    var copying by remember { mutableStateOf<CopyChoice?>(null) }
+    // The offered text must not outlive its conversation, even while this reader stays composed.
+    val ended = state.captions.isEmpty() && !state.listening && !state.paused
+    var copying by remember(state.conversation, ended) { mutableStateOf<CopyChoice?>(null) }
     fun offerCopy(index: Int = paragraphs.lastIndex) {
         if (index in paragraphs.indices) copying = CopyChoice(paragraphs.map { it.replyText() }, index)
     }
@@ -221,17 +224,26 @@ internal fun CaptionReader(
                 Unit
             }
             val haptic = LocalHapticFeedback.current
-            val longPress by rememberUpdatedState { offset: Int ->
-                // A press to the right of a short line lands just past its last character.
-                val id = captionIdAt(offset) ?: captionIdAt((offset - 1).coerceAtLeast(0))
-                val index = paragraphs.indexOfFirst { paragraph -> paragraph.any { it.id == id } }
-                if (index >= 0) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); offerCopy(index) }
+            val replyAt by rememberUpdatedState { position: Offset ->
+                layout?.getOffsetForPosition(position)?.let { offset ->
+                    // A press to the right of a short line lands just past its last character.
+                    (captionIdAt(offset) ?: captionIdAt((offset - 1).coerceAtLeast(0)))?.let { PressedReply(state.conversation, it) }
+                }
+            }
+            // Lines may move while the finger is held: a target that is gone is never replaced by its neighbour.
+            val longPress by rememberUpdatedState { pressed: PressedReply ->
+                val index = paragraphs.indexOfFirst { paragraph -> paragraph.any { it.id == pressed.captionId } }
+                if (pressed.conversation == state.conversation && index >= 0) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress); offerCopy(index)
+                }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
             Text(transcript, Modifier.fillMaxWidth().verticalScroll(list).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp + cushionDp).testTag("reader-transcript")
                 .semantics { customActions = accessibilityActions }
                 .pointerInput(Unit) {
-                    detectTapGestures(onLongPress = { position -> layout?.let { longPress(it.getOffsetForPosition(position)) } },
+                    var pressed: PressedReply? = null
+                    detectTapGestures(onPress = { position -> pressed = replyAt(position) },
+                        onLongPress = { pressed?.let(longPress) },
                         onTap = { position -> layout?.let { tap(it.getOffsetForPosition(position)) } })
                 },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = state.preferences.textSizeSp.sp, lineHeight = (state.preferences.textSizeSp * 1.4f).sp),
@@ -250,6 +262,9 @@ internal fun CaptionReader(
     }
     copying?.let { choice -> CopyReplyDialog(choice) { copying = it } }
 }
+
+/** What lay under the finger when it landed. */
+private data class PressedReply(val conversation: Int, val captionId: String)
 
 /** Groups segments the way the transcript breaks them into paragraphs. */
 private fun readerParagraphs(captions: List<UiCaption>, speechBreaks: Boolean): List<List<UiCaption>> {
