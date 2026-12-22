@@ -1,6 +1,6 @@
 # AGENTS.md
 
-«Пара слов» (formerly «Рядом»): offline Android live captions for Russian speech, aimed at people with hearing loss. Kotlin/Compose, Android 14+, ARM64. No outbound connections; optional loopback-only device listener. Models ship inside the APK. User-facing text and README are in Russian.
+«Пара слов» (formerly «Рядом»): offline Android live captions for Russian speech, aimed at people with hearing loss. Kotlin/Compose, Android 14+, ARM64. Offline by default; optional loopback-only device listener and opt-in release metadata checks. Models ship inside the APK. User-facing text and README are in Russian.
 
 ## Goals
 
@@ -58,6 +58,6 @@ Every recognition change must report before/after tuning and held-out rows from 
 
 - Privacy: never commit user audio, transcripts, voice profiles or device diagnostics. `eval-data/` and `artifacts/` are gitignored; only public corpora (Golos, RuLS) go in `eval-data/`.
 - Keep it simple: small single-purpose classes, plain functions over frameworks.
-- INTERNET is exclusively for the loopback bridge (127.0.0.1) while the device is enabled. No outbound connections or cloud dependencies.
+- INTERNET is only for the enabled loopback bridge (127.0.0.1) and `app/src/main/java/org/localcaptions/GitHubRelease.kt`: after explicit consent, GET https://api.github.com/repos/peacedata-org/paraslov/releases/latest (bounded metadata only, no redirects or personal payload). Automatic checks require separate opt-in, at most daily on idle foreground entry. No APK downloads, other outbound connections or cloud dependencies.
 - Ship Qualcomm QAIRT inside the Android APK with its original licenses and notices, never as standalone libraries. Keep it enabled in universal builds.
 - Credit third-party data and models (licenses in `third_party/`, Golos in `docs/evaluation.md`).
