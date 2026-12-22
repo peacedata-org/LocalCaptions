@@ -4,7 +4,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Optional Even G2 loopback listener only. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Optional Even G2 loopback listener and GitHub version checks with user-initiated downloads. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <!-- Local file-based LiteRT inference has no model-download foreground service. -->
@@ -20,6 +21,10 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.reports"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/report_paths" />
+        </provider>
+        <provider android:name=".UpdateProvider" android:authorities="${applicationId}.updates"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
         </provider>
         <service android:name=".PlaybackService" android:foregroundServiceType="mediaProjection" android:exported="false" />
         <service android:name=".PhoneCaptionService" android:foregroundServiceType="microphone" android:exported="false" />

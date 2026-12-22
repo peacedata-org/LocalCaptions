@@ -35,7 +35,7 @@ class PlaybackService : Service() {
             val stop = PendingIntent.getService(this, 0, Intent(this, PlaybackService::class.java).setAction("stop"),
                 PendingIntent.FLAG_IMMUTABLE)
             val notification = Notification.Builder(this, channel).setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Пара слов · Звук устройства").setOngoing(true)
+                .setContentTitle("Пара слов").setContentText("Звук устройства").setOngoing(true)
                 .addAction(Notification.Action.Builder(null, "Остановить", stop).build()).build()
             startForeground(2, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val grant = checkNotNull(intent?.getParcelableExtra("grant", Intent::class.java))

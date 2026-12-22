@@ -142,6 +142,7 @@ internal fun SettingsScreen(state: AppUiState, actions: AppActions, onHistory: (
             Text("Что нового · " + org.localcaptions.BuildConfig.VERSION_NAME)
         }
         if (showNews) WhatsNew { showNews = false }
+        UpdateSettings(state)
         SettingsDetails("Дополнительные настройки") {
             when (state.npu.status) {
                 NpuStatus.UNSUPPORTED -> Text("Нейропроцессор не поддерживается")

@@ -1,10 +1,11 @@
 name: Stable Android APK
 on:
+  workflow_dispatch: {} # Build only, including already published versions
   push:
     branches: [main]
 permissions: {}
 concurrency:
-  group: stable-android
+  group: stable-android-${{ github.event_name }}
   cancel-in-progress: false
 
 defaults:
@@ -29,6 +30,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: version
+        if: github.event_name == 'push'
         name: Require a new version above all published tags
         run: |
           python3 - <<'PY'
@@ -48,13 +50,18 @@ jobs:
                   print(f'tag=v{name}\ncode={code}\nnotes={json.dumps(notes)}', file=out)
           PY
       - id: build
-        if: steps.version.outputs.tag != ''
+        if: github.event_name == 'workflow_dispatch' || steps.version.outputs.tag != ''
         env:
           MODELS_URL: ${{ vars.ANDROID_MODELS_URL }}
         run: |
+          mode=restore
+          if [[ -z $MODELS_URL ]]; then
+            MODELS_URL=https://github.com/peacedata-org/paraslov/releases/download/v0.1.6/paraslov-v0.1.6.apk
+            mode=restore-apk
+          fi
           curl --globoff --proto '=https' --proto-redir '=https' --fail --location --retry 3 \
             --max-filesize 1073741824 --output "$RUNNER_TEMP/models.zip" -- "${MODELS_URL:?}"
-          python3 scripts/release-models.py restore "$RUNNER_TEMP/models.zip"
+          python3 scripts/release-models.py "$mode" "$RUNNER_TEMP/models.zip"
           rm "$RUNNER_TEMP/models.zip"
           scripts/ci.sh
           scripts/docker-gradle.sh :app:assembleRelease -Psoc=universal --max-workers=2
@@ -73,7 +80,7 @@ jobs:
 
   sign:
     needs: build
-    if: needs.build.outputs.tag != ''
+    if: github.event_name == 'push' && needs.build.outputs.tag != ''
     runs-on: ubuntu-24.04
     environment: android-release
     outputs:
@@ -95,10 +102,10 @@ jobs:
           tools="$ANDROID_HOME/build-tools/35.0.0"
           echo "$tools" >> "$GITHUB_PATH"
           "$tools/zipalign" -c 4 unsigned.apk
-          "$tools/aapt" dump badging unsigned.apk > badging
-          grep -Fq "package: name='org.localcaptions' versionCode='$CODE' versionName='${TAG#v}'" badging
+          "$tools/aapt" dump badging unsigned.apk > badging.txt
+          grep -Fq "package: name='org.localcaptions' versionCode='$CODE' versionName='${TAG#v}'" badging.txt
           "$tools/aapt" dump xmltree unsigned.apk AndroidManifest.xml > manifest
-          if grep -Eq '^application-debuggable' badging ||
+          if grep -Eq '^application-debuggable' badging.txt ||
              grep -Eq 'E: instrumentation |A: android:testOnly' manifest; then exit 1; fi
           echo "APK=paraslov-$TAG.apk" >> "$GITHUB_ENV"
       - name: Sign on a fresh runner without checkout
@@ -116,9 +123,9 @@ jobs:
             --out "$APK" unsigned.apk
       - id: verify
         env:
-          EXPECTED: ${{ vars.ANDROID_CERT_SHA256 }}
+          CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
-          expected=${EXPECTED//:/}
+          expected=${CERT_SHA256//:/}
           [[ $expected =~ ^[[:xdigit:]]{64}$ ]]
           apksigner verify --verbose --print-certs "$APK" > verified
           actual=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' verified)
@@ -136,8 +143,38 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  publish:
+  manifest:
     needs: [build, sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      json: ${{ steps.index.outputs.json }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/signed
+      - id: index
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          CODE: ${{ needs.build.outputs.code }}
+          DIGEST: ${{ needs.sign.outputs.digest }}
+        run: |
+          apk="$RUNNER_TEMP/signed/paraslov-$TAG.apk"
+          [[ $(sha256sum "$apk" | cut -d' ' -f1) == "$DIGEST" ]]
+          python3 -m unittest discover -s scripts -p test_update_manifest.py
+          json=$(python3 scripts/update_manifest.py "$apk" "${TAG#v}" "$CODE")
+          printf 'json=%s\n' "$json" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [build, sign, manifest]
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -146,9 +183,11 @@ jobs:
         with:
           artifact-ids: ${{ needs.sign.outputs.artifact }}
           merge-multiple: true
-      - name: Reserve a new tag atomically and release only the verified pair
+      - name: Reserve a new tag atomically and release the verified APK, checksum and manifest
         env:
           GH_TOKEN: ${{ github.token }}
+          INDEX: ${{ needs.manifest.outputs.json }}
+          CODE: ${{ needs.build.outputs.code }}
           TAG: ${{ needs.build.outputs.tag }}
           NOTES: ${{ fromJSON(needs.build.outputs.notes) }}
           DIGEST: ${{ needs.sign.outputs.digest }}
@@ -157,8 +196,15 @@ jobs:
           apk="paraslov-$TAG.apk"
           [[ $(sha256sum "$apk") == "$DIGEST  $apk" ]]
           sha256sum "$apk" | cmp - "$apk.sha256"
+          manifest="paraslov-$TAG.manifest.json"
+          printf '%s\n' "$INDEX" > "$manifest"
+          jq -e --arg sha "$DIGEST" --arg version "${TAG#v}" --argjson code "$CODE" \
+            --argjson size "$(stat -c %s "$apk")" '
+            .schema == 1 and .packageName == "org.localcaptions" and .version == $version and
+            .versionCode == $code and .size == $size and .sha256 == $sha and (.models | length > 0)
+          ' "$manifest" | grep -qx true
           repo="repos/$GITHUB_REPOSITORY"
           [[ $(gh api "$repo/git/ref/heads/main" --jq .object.sha) == "$GITHUB_SHA" ]]
           gh api "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
-          gh release create "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "$apk" "$apk.sha256" "$manifest" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Пара слов ${TAG#v}" --notes-file - <<< "$NOTES"

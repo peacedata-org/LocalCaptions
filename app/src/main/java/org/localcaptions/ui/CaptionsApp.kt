@@ -96,6 +96,16 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
 
         Column(Modifier.fillMaxSize()) {
             if (state.reportRecording) ReportBanner(actions)
+            if (reading && resumed && state.updateIdle) {
+                val updates = androidx.lifecycle.viewmodel.compose.viewModel<Updates>()
+                updates.offer?.let { release ->
+                    UpdateOffer(release, updates::postpone) {
+                        updates.measure(release)
+                        updates.postpone()
+                        screen = 4
+                    }
+                }
+            }
             Surface(Modifier.fillMaxWidth().weight(1f), color = MaterialTheme.colorScheme.background) {
                 if (reading) {
                     if (state.loading != null) ModelLoading()
@@ -127,6 +137,11 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
                                 onOwner = { actions.recordOwner(state) }, onEdit = { editingContact = it; editVisible = true }, onEnroll = { actions.onStartEnrollment(it.id) }, onProbe = actions.onTestVoice)
                             2 -> settingsState.SaveableStateProvider("settings") {
                                 SettingsScreen(state.copy(glasses = glasses), actions, onHistory = { screen = 3 })
+                            }
+                            4 -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                                val updates = androidx.lifecycle.viewmodel.compose.viewModel<Updates>()
+                                if (updates.release == null) UpdateSettings(state, updates)
+                                else UpdateDetails(state, updates)
                             }
                             3 -> HistoryScreen(state, actions, onReader = { screen = 0 })
                         }
