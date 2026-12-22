@@ -76,9 +76,9 @@ const chain=(u,list)=>{let i=0;while(i<list.length-1&&u>=list[i+1][0])i++;const[
 const stage=$('#stage'),copy=$('#copy'),top=$('.top'),said=$('#said'),mine=$('#mine'),dev=$('#dev'),lens=$('#lens');let talkNow='';const words=s=>s?s.split(' '):[];
 function openTalk(n){if(talkNow===n)return;talkNow=n;said.$w=mine.$w=said.$h=mine.$h=0;const s=TALKS[n];said.innerHTML=`<small>${s.label}</small>`+words(s.pre).map(w=>`<span>${w}</span>`).join('')+words(s.pair).map(w=>`<span class="gap">${w}</span>`).join('')+words(s.post).map(w=>`<span>${w}</span>`).join('');
 dev.style.setProperty('--v',s.v);$('#prev').innerHTML=s.prev.map(([c,x])=>c?`<p class="cap"><mark style="background:${c}">${x}</mark></p>`:`<p class="cap"><em>${x}</em></p>`).join('');$('#name').textContent=s.name;$('#ptime').textContent=s.time;$('#net').textContent=s.air?'Нет сети':''}
-const place2=()=>{for(const e of notes){const[n,x,y]=(view.narrow?e.dataset.m:e.dataset.at).split(' ');e.style.left=(n==='hero'&&!view.narrow?Math.min(+x,view.w/view.s-860):X(n,+x))+'px';e.style.top=at[n].y+ +y+'px'}};
+const place2=()=>{for(const e of notes){const[n,x,y]=(view.narrow?e.dataset.m:e.dataset.at).split(' ');e.style.left=(n==='hero'&&!view.narrow?Math.min(+x,view.w/view.s-860):X(n,+x))+'px';e.style.top=at[n].y+(view.narrow?+y:Math.max(+y,74/view.s))+'px'}};
 /* q — запас чёткости: слой рисуется чуть крупнее, чтобы не мылить при наезде камеры. u — пикселей слоя в единице рисунка */
-let view={};function measure(){const h=innerHeight,w=innerWidth,narrow=w/h<1.05,H=narrow?1150:900,s=h/H,q=devicePixelRatio>1.4?1:1.25;view={h,w,s,H,narrow,q,u:s*q};
+let view={};function measure(){const h=stage.clientHeight,w=stage.clientWidth,narrow=w/h<1.05,H=narrow?1150:900,s=h/H,q=devicePixelRatio>1.4?1:1.25;view={h,w,s,H,narrow,q,u:s*q};
 for(const e of document.querySelectorAll('.l')){e.style.width=e.dataset.w*view.u+'px';e.style.height=900*view.u+'px';e.$transform=null;if(e.dataset.x)move(e,+e.dataset.x,+e.dataset.y)}
 $('#ride').style.height=TOTAL+h+'px';document.body.classList.toggle('narrow',narrow);place2();said.$w=mine.$w=0}
 const bubble=(el,wx,wy,o,cam,al=.5,dock=0)=>{el.style.opacity=o;el.style.visibility=o>.01?'visible':'hidden';if(o<=.01)return;const sx=(wx-cam.x)*view.k,sy=(wy-cam.y)*view.k,w=el.$w||=el.offsetWidth,h=el.$h=el.$w&&el.$h||el.offsetHeight,x=mix(clamp(sx-w*al,16,view.w-w-16),view.narrow?16:40,dock),y=mix(Math.max(70,sy-h-26),view.narrow?66:84,dock);el.style.setProperty('--tail',clamp(sx-x,34,w-34)+'px');el.style.setProperty('--ta',1-clamp(dock*3));el.style.transform=`translate(${x}px,${y}px) scale(${mix(.94,1,o)})`};
@@ -132,7 +132,7 @@ for(const e of anim('train','tunnel'))set(e,'transform',`translate(${(-((t*1.4+s
  for(const v of scenes)css(v.e,'display',v.b>cam.x-vw*.35&&v.a<cam.x+vw*1.9?'block':'none');
  css(rig.air,'transform',`scale(${1/view.q})`);move(rig.far,-(cam.x*.3)%A.skyline.w,-cam.y*.9);move(rig.clouds,-(cam.x*.12+sec*6)%A.clouds.w,-cam.y*.9);
  const c=sky(x),dark=c[0]+c[1]+c[2]<360,nt=clamp((x-X('metroIn',500))/1500),m=(x-X('metroIn',0))/(X('home',0)-X('metroIn',0));css(stage,'backgroundColor',`rgb(${c})`);css(rig.far,'opacity',mix(.13,.5,nt).toFixed(2));for(const e of lights)show(e,nt);
- {const o=ramp(m,.2,.4).toFixed(2);css(rig.stars,'opacity',o);css(rig.moon,'opacity',o);css(rig.stars,'display',+o?'block':'none');move(rig.stars,-cam.x*.02,(cam.y+view.H-900)*-.9);move(rig.moon,vw*(view.narrow?.1:.5),(view.narrow?455:70)-cam.y*.9-(view.H-900)*.9);css(rig.clouds,'opacity',mix(.75,.14,ramp(m,.1,.35)).toFixed(2))}
+ {const o=ramp(m,.2,.4).toFixed(2);css(rig.stars,'opacity',o);css(rig.moon,'opacity',o);css(rig.stars,'display',+o?'block':'none');move(rig.stars,-cam.x*.02,(cam.y+view.H-900)*-.9);move(rig.moon,vw*(view.narrow?.1:.5),(view.narrow?500:70)-cam.y*.9-(view.H-900)*.9);css(rig.clouds,'opacity',mix(.75,.14,ramp(m,.1,.35)).toFixed(2))}
  for(const e of notes){const k=e.dataset.k,a=k==='hero'?1-ramp(t,T[1].t+T[1].len*.5,T[1].t+T[1].len*.8):k==='glasses'?ramp(t,WEAR.t+WEAR.len*.62,WEAR.t+WEAR.len*.72)*(1-ramp(t,NIGHT.t+NIGHT.len*.2,NIGHT.t+NIGHT.len*.5)):ramp(t,NIGHT.t+NIGHT.len*.6,HOME.t);if(e._a!==a){e._a=a;e.style.opacity=a;e.style.visibility=a>.01?'visible':'hidden'}}
  css(copy,'transform',`translate3d(${(-cam.x*view.s*k).toFixed(2)}px,${(-cam.y*view.s*k).toFixed(2)}px,0) scale(${(view.s*k).toFixed(4)})`);if(draw.dark!==dark){draw.dark=dark;top.classList.toggle('on-dark',dark)}{const h=clock(x);if(draw.h!==h)$('#clock').textContent=draw.h=h}
  view.k=view.s*k;if(inTalk){const px=X(s.n,tk.px),nr=view.narrow;bubble(said,px,s.y-(nr?640:505),q1,cam,nr?.5:.3,zoom);bubble(mine,x,s.y-500,q2,cam,nr?.3:.7)}else said.style.visibility=mine.style.visibility='hidden';
@@ -148,5 +148,8 @@ const frame=ms=>{requestAnimationFrame(frame);const dt=Math.min(ms-last,50)/1000
  /* когда ничего не крутится, хватает и половины кадров на дыхание */
  if(!gone&&(far>=.3||++tick%2||!draw.once)){draw.once=1;draw(shown,ms)}};
 const notes=[...document.querySelectorAll('#copy .note')];
-measure();addEventListener('resize',measure);window.__city={T,TOTAL,draw:(t,ms=0)=>{shown=t;draw(t,ms)}};requestAnimationFrame(frame);
+measure();addEventListener('resize',()=>{if(stage.clientHeight!==view.h||stage.clientWidth!==view.w)measure()});window.__city={T,TOTAL,draw:(t,ms=0)=>{shown=t;draw(t,ms)}};requestAnimationFrame(frame);
+/* Экран загрузки уходит, когда шрифт на месте и первые кадры уже нарисованы */
+const nap=ms=>new Promise(r=>setTimeout(r,ms)),paint=()=>new Promise(requestAnimationFrame);
+Promise.race([Promise.all([400,600,800].map(w=>document.fonts.load(w+' 40px Golos','Пара слов'))).catch(()=>{}),nap(3000)]).then(async()=>{measure();draw.once=0;for(let i=0;i<4;i++)await paint();document.body.classList.add('ready')});
 })();
