@@ -6,6 +6,7 @@ body{font:400 20px/1.45 Golos,system-ui,sans-serif;color:var(--ink);background:v
 #ride{position:relative}
 #stage{position:sticky;top:0;height:100vh;height:100svh;overflow:hidden}
 #art{position:absolute;inset:0}
+.l>svg{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible}.l>canvas{position:absolute}
 .l{position:absolute;left:0;top:0;overflow:visible;transform-origin:0 0;will-change:transform;pointer-events:none}[data-r=cam],[data-r=air]{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
 #copy{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
 .note{position:absolute;width:var(--w,460px)}.note h1,.note h2{font-weight:800;letter-spacing:-.035em;line-height:.98;text-wrap:balance}

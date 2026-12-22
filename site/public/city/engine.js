@@ -36,19 +36,21 @@ const leg=k=>`<g data-r="t${k}">${R['thigh'+k]}<g transform="translate(0 112)"><
 const v=(n,s)=>`<g data-v="${n}">${s}</g>`;
 const rita=`<g><g data-r="torsoF"><g transform="translate(12 -144)">${limb('upperF','foreF',v('handF',R.handF)+v('handPhone',R.handPhone),74,66,'F')}</g></g>${leg('F')}${leg('N')}<g data-r="torso">${R.torso}<g transform="translate(-26 -4)"><g data-r="bag">${v('flowers',R.flowers)}${v('croissant',R.croissant)}${v('bag',R.bag)}${v('bagOpen',R.bagOpen)}</g></g><g transform="translate(4 -160)"><g data-r="head">${R.head}${v('glasses',R.glasses)}</g></g><g transform="translate(-6 -146)">${limb('upperN','foreN',v('handN',R.handN)+v('handEar',R.handEar),74,66,'N')}</g></g></g>`;
 /* Каждая сцена — отдельные слои: прокрутка только двигает их, рисунок не перерисовывается.
-   Подвижные куски (ступени, пар, окна поезда) вынесены в свои слои, чтобы не трогать остальное. */
+   Подвижные куски (ступени, пар, окна поезда) и то, что появляется и пропадает, вынесены в свои слои,
+   а всё остальное raster.js превращает в картинки. */
 const layer=(html,attr,w=100)=>`<svg class="l" data-w="${w}" viewBox="0 0 ${w} 900" ${attr}>${html}</svg>`;
 const split=html=>{const out=[];let d=0,from=0,m,keep='';const re=/<(\/)?[a-zA-Z]+((?:"[^"]*"|[^">])*?)(\/)?>/g;
 while(m=re.exec(html)){if(m[1]){d--;if(!d){const e=html.slice(from,re.lastIndex);part(e)}continue}if(!d)from=m.index;if(m[3]){if(!d)part(html.slice(from,re.lastIndex))}else d++}
-function part(e){const a=/^<g[^>]*data-anim="(steps|steam|cyclist)"/.exec(e)||(/data-anim="(tunnel)"/.exec(e.slice(0,400))&&[0,'']);if(a){if(keep)out.push(['',keep]);keep='';out.push([a[1],a[1]?e.replace(/data-anim="[^"]*"/,''):e])}else keep+=e}
+function part(e){const a=/^<g[^>]*data-anim="(steps|steam|cyclist)"/.exec(e)||(/data-anim="(tunnel)"/.exec(e.slice(0,400))&&[0,'']);const live=/^<g data-anim="(croissant|flowers|terminal)"/.test(e);if(a||live){if(keep)out.push(['',keep]);keep='';out.push(live?['live',e]:[a[1]||'live',a[1]?e.replace(/data-anim="[^"]*"/,''):e])}else keep+=e}
 if(keep)out.push(['',keep]);return out};
-const place=(n,l)=>split((A[n][l]||'')+(l==='back'?signs(n):'')).filter(([m])=>m!=='cyclist').map(([m,h])=>layer(h,`data-scene="${n}" data-x="${at[n].x}" data-y="${at[n].y}" ${m?`data-move="${n}-${m}"`:''}`,A[n].w)).join('');
+const place=(n,l)=>split((A[n][l]||'')+(l==='back'?signs(n):'')).filter(([m])=>m!=='cyclist').map(([m,h])=>{const w=A[n].w,attr=`data-scene="${n}" data-x="${at[n].x}" data-y="${at[n].y}"`;return m?layer(h,`${attr} data-move="${n}-${m}"`,w):`<div class="l" data-w="${w}" data-bake ${attr}><svg viewBox="0 0 ${w} 900">${h}</svg></div>`}).join('');
 const actor=(who,n,px)=>layer(C[who].svg,`data-actor="${who}" data-in="${n}" data-x="${X(n,px)}" data-y="${at[n].y+760}"`);
 const actors=Object.entries(TALKS).map(([n,s])=>actor(s.who,n,s.px)).join('')+actor('dima','bar',1130);
 /* здесь Рита проходит перед прилавком, а не за ним */
 const INSIDE=['coffee','shop','bar'],fronts=on=>order.filter(([n])=>INSIDE.includes(n)===on).map(([n])=>place(n,'front')).join('');
 const bike=split(A.street1.back).find(([m])=>m==='cyclist')[1],tile=(o,n)=>Array.from({length:n},(_,i)=>g(o.svg,`transform="translate(${i*o.w} 0)"`)).join('');
 $('#art').innerHTML=`<div data-r="air">`+layer(Array.from({length:120},(_,i)=>`<circle cx="${(i*397)%2900}" cy="${(i*i*31+i*83)%560}" r="${i%9?1.4:2.6}" fill="#FFEDD0" opacity="${i%3?.55:.85}"/>`).join(''),'data-r="stars"')+layer('<path fill="#FFEDD0" d="M0 0a44 44 0 1 0 40 66a36 36 0 0 1-40-66Z"/>','data-r="moon"')+layer(tile(A.clouds,2),'data-r="clouds"')+layer(tile(A.skyline,2),'data-r="far"')+`</div><div data-r="cam">${order.map(([n])=>place(n,'back')).join('')}${actors}${fronts(true)}${layer(rita,'data-r="root"')}${fronts(false)}${layer(bike,'data-r="road"')}</div>`;
+const bitmaps=window.RASTER([...document.querySelectorAll('[data-bake]')]);
 const q=n=>$(`[data-r="${n}"]`),rig=Object.fromEntries([...document.querySelectorAll('[data-r]')].map(e=>[e.dataset.r,e])),vis=Object.fromEntries([...document.querySelectorAll('[data-v]')].map(e=>[e.dataset.v,e]));
 const cache={},anim=(n,a)=>cache[n+a]??=[...document.querySelectorAll(`[data-scene="${n}"] [data-anim="${a}"]`)],moves=Object.fromEntries([...document.querySelectorAll('[data-move]')].map(e=>[e.dataset.move,e]));
 const lights=[...rig.far.querySelectorAll('[data-anim="lights"]')],scenes=[...document.querySelectorAll('[data-scene]')].map(e=>({e,a:+e.dataset.x,b:+e.dataset.x+ +e.dataset.w})),people=Object.fromEntries([...document.querySelectorAll('[data-actor]')].map(e=>[e.dataset.actor,e]));
@@ -80,6 +82,8 @@ const place2=()=>{for(const e of notes){const[n,x,y]=(view.narrow?e.dataset.m:e.
 /* q — запас чёткости: слой рисуется чуть крупнее, чтобы не мылить при наезде камеры. u — пикселей слоя в единице рисунка */
 let view={};function measure(){const h=stage.clientHeight,w=stage.clientWidth,narrow=w/h<1.05,H=narrow?1150:900,s=h/H,q=devicePixelRatio>1.4?1:1.25;view={h,w,s,H,narrow,q,u:s*q};
 for(const e of document.querySelectorAll('.l')){e.style.width=e.dataset.w*view.u+'px';e.style.height=900*view.u+'px';e.$transform=null;if(e.dataset.x)move(e,+e.dataset.x,+e.dataset.y)}
+ /* картинки — под самый крупный наезд камеры, чтобы в разговоре не мылило; на плотных экранах потолок ради памяти */
+ bitmaps.size(view.u,s*Math.min(devicePixelRatio,2.5)*(narrow?1.35:1.5));
 $('#ride').style.height=TOTAL+h+'px';document.body.classList.toggle('narrow',narrow);place2();said.$w=mine.$w=0}
 const bubble=(el,wx,wy,o,cam,al=.5,dock=0)=>{el.style.opacity=o;el.style.visibility=o>.01?'visible':'hidden';if(o<=.01)return;const sx=(wx-cam.x)*view.k,sy=(wy-cam.y)*view.k,w=el.$w||=el.offsetWidth,h=el.$h=el.$w&&el.$h||el.offsetHeight,x=mix(clamp(sx-w*al,16,view.w-w-16),view.narrow?16:40,dock),y=mix(Math.max(70,sy-h-26),view.narrow?66:84,dock);el.style.setProperty('--tail',clamp(sx-x,34,w-34)+'px');el.style.setProperty('--ta',1-clamp(dock*3));el.style.transform=`translate(${x}px,${y}px) scale(${mix(.94,1,o)})`};
 const hex=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),skyAt=[['hero',0,'#F7E3B5'],['street1',200,'#CFE3EA'],['shop',900,'#CFE3EA'],['metroIn',500,'#F0C49A'],['escDown',500,'#C98F86'],['escDown',1000,'#6A6384'],['escDown',1500,'#3A4A5C'],['escUp',900,'#2A3A4E'],['bar',0,'#2A3A4E'],['home',0,'#1C2836']].map(([n,x,c])=>[X(n,x),hex(c)]);
@@ -130,6 +134,7 @@ for(const e of anim('train','tunnel'))set(e,'transform',`translate(${(-((t*1.4+s
  css(rig.cam,'transform',`translate3d(${(-cam.x*view.s*k).toFixed(2)}px,${(-cam.y*view.s*k).toFixed(2)}px,0) scale(${(k/view.q).toFixed(4)})`);
  /* за кадром слои выключены; следующая сцена включается заранее */
  for(const v of scenes)css(v.e,'display',v.b>cam.x-vw*.35&&v.a<cam.x+vw*1.9?'block':'none');
+ bitmaps.see(cam.x,vw);
  css(rig.air,'transform',`scale(${1/view.q})`);move(rig.far,-(cam.x*.3)%A.skyline.w,-cam.y*.9);move(rig.clouds,-(cam.x*.12+sec*6)%A.clouds.w,-cam.y*.9);
  const c=sky(x),dark=c[0]+c[1]+c[2]<360,nt=clamp((x-X('metroIn',500))/1500),m=(x-X('metroIn',0))/(X('home',0)-X('metroIn',0));css(stage,'backgroundColor',`rgb(${c})`);css(rig.far,'opacity',mix(.13,.5,nt).toFixed(2));for(const e of lights)show(e,nt);
  {const o=ramp(m,.2,.4).toFixed(2);css(rig.stars,'opacity',o);css(rig.moon,'opacity',o);css(rig.stars,'display',+o?'block':'none');move(rig.stars,-cam.x*.02,(cam.y+view.H-900)*-.9);move(rig.moon,vw*(view.narrow?.1:.5),(view.narrow?500:70)-cam.y*.9-(view.H-900)*.9);css(rig.clouds,'opacity',mix(.75,.14,ramp(m,.1,.35)).toFixed(2))}
@@ -148,8 +153,8 @@ const frame=ms=>{requestAnimationFrame(frame);const dt=Math.min(ms-last,50)/1000
  /* когда ничего не крутится, хватает и половины кадров на дыхание */
  if(!gone&&(far>=.3||++tick%2||!draw.once)){draw.once=1;draw(shown,ms)}};
 const notes=[...document.querySelectorAll('#copy .note')];
-measure();addEventListener('resize',()=>{if(stage.clientHeight!==view.h||stage.clientWidth!==view.w)measure()});window.__city={T,TOTAL,draw:(t,ms=0)=>{shown=t;draw(t,ms)}};requestAnimationFrame(frame);
+measure();addEventListener('resize',()=>{if(stage.clientHeight!==view.h||stage.clientWidth!==view.w)measure()});window.__city={T,TOTAL,ready:bitmaps.ready,draw:(t,ms=0)=>{shown=t;draw(t,ms)}};requestAnimationFrame(frame);
 /* Экран загрузки уходит, когда шрифт на месте и первые кадры уже нарисованы */
 const nap=ms=>new Promise(r=>setTimeout(r,ms)),paint=()=>new Promise(requestAnimationFrame);
-Promise.race([Promise.all([400,600,800].map(w=>document.fonts.load(w+' 40px Golos','Пара слов'))).catch(()=>{}),nap(3000)]).then(async()=>{measure();draw.once=0;for(let i=0;i<4;i++)await paint();document.body.classList.add('ready')});
+Promise.race([Promise.all([400,600,800].map(w=>document.fonts.load(w+' 40px Golos','Пара слов'))).catch(()=>{}),nap(3000)]).then(async()=>{measure();draw.once=0;for(let i=0;i<2;i++)await paint();await Promise.race([bitmaps.ready(),nap(3000)]);for(let i=0;i<2;i++)await paint();document.body.classList.add('ready')});
 })();
