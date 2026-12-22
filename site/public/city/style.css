@@ -38,3 +38,4 @@ body{font:400 20px/1.45 Golos,system-ui,sans-serif;color:var(--ink);background:v
 .what{max-width:1280px;margin:0 auto 90px}.what p{font-size:clamp(22px,2.1vw,30px);line-height:1.42;max-width:32em}.after{scroll-margin-top:0}.after summary h3{font-size:22px;margin:0;display:inline}.after details p{font-size:20px}
 .trap{position:absolute!important;left:-9999px;width:1px!important;height:1px!important}.beta .say{font-size:21px;line-height:1.35;margin:0;min-height:0}.beta .say:empty{display:none}.beta.sent label,.beta.sent input,.beta.sent .btn{display:none}.beta .btn:disabled{opacity:.6}
 .top a{white-space:nowrap}@media(max-width:480px){.top{padding:14px}.top a{font-size:17px!important;gap:7px}.top svg{width:28px}.right{gap:14px}.top .get{padding:9px 14px}.top .faq,.top .get{font-size:16px!important}}
+#faq{scroll-margin-top:48px}
