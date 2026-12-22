@@ -22,10 +22,11 @@ const op = o => `opacity="${o}"`;
 const shade = o => `opacity="${o}"`;
 
 /* общая земля: тротуар, бордюр, дорога. Полоса одинакова во всех сценах, стык без шва */
+/* запас в 3 единицы с краёв: соседние сцены ложатся внахлёст */
 function ground(w) {
-  let s = `<path fill="${G}" d="M0 760H${w}V816H0Z"/><path fill="${L}" opacity=".55" d="M0 760H${w}V766H0Z"/>`;
+  let s = `<path fill="${G}" d="M-3 760H${w + 3}V816H-3Z"/><path fill="${L}" opacity=".55" d="M-3 760H${w + 3}V766H-3Z"/>`;
   for (let x = 0; x < w; x += 100) s += St(`M${x + 58} 768L${x + 34} 812`, D, 2, op(.45));
-  s += `<path fill="${D}" d="M0 814H${w}V830H0Z"/><path fill="#6F655C" d="M0 830H${w}V1100H0Z"/>`;
+  s += `<path fill="${D}" d="M-3 814H${w + 3}V830H-3Z"/><path fill="#6F655C" d="M-3 830H${w + 3}V1100H-3Z"/>`;
   for (let x = 0; x < w; x += 200) s += P(`M${x + 30} 868q45-3 90 0l-2 9q-44 2-90 0Z`, L, op(.6));
   return s;
 }
