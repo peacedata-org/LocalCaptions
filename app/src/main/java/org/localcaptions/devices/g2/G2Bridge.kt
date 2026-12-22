@@ -39,7 +39,30 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private var stopped = false
     @Volatile var onFailure: () -> Unit = {}
     @Volatile var onSent: (String) -> Unit = {}
+    @Volatile var onDiagnostic: (String) -> Unit = {}
     private var lastFrameNs: Long? = null
+    private var diag = G2Diagnostics(0)
+
+    fun diagnostics(): String? = synchronized(lock) {
+        if (client == null) null else diag.stats(System.nanoTime())
+    }
+
+    private fun finish(code: Int, remote: Boolean, cause: String) {
+        onDiagnostic(diag.stats(System.nanoTime()))
+        onDiagnostic("G2 close conn=${diag.conn} code=$code remote=$remote cause=$cause")
+    }
+
+    private fun sendSnapshot(conn: WebSocket) {
+        val wire = diag.wire(snapshot)
+        try {
+            conn.send(wire)
+        } catch (_: Exception) {
+            onDiagnostic("G2 error conn=${diag.conn} kind=send")
+            return
+        }
+        diag.sent(System.nanoTime())
+        onSent(wire)
+    }
 
     // null: no client; MAX_VALUE: client has not sent audio yet.
     fun frameAgeMs(): Long? = synchronized(lock) {
@@ -85,17 +108,20 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             val previous = synchronized(lock) {
                 if (stopped) return
                 val old = client
+                if (old != null) finish(1000, false, "replaced")
+                diag = G2Diagnostics(diag.conn + 1)
                 client = conn
+                onDiagnostic("G2 open conn=${diag.conn} replaced=${old != null}")
                 disconnect()
-                conn.send(snapshot); onSent(snapshot)
+                sendSnapshot(conn)
                 old
             }
             previous?.close(1000, "replaced")
         }
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
-            android.util.Log.i("G2", "closed code=$code remote=$remote reason=$reason")
             synchronized(lock) {
                 if (client !== conn) return
+                finish(code, remote, "socket")
                 client = null
                 disconnect()
             }
@@ -103,9 +129,14 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         override fun onMessage(conn: WebSocket, message: String) {
             if (synchronized(lock) { client !== conn }) return
             // Ignore malformed or unknown control messages: a stray head reading must not drop the session.
-            val control = parseControl(message) ?: return android.util.Log.w("G2", "ignored control: ${message.take(120)}").let { }
+            val control = parseMessage(message) ?: return
             synchronized(lock) {
                 if (client !== conn) return
+                if (control is G2Ack) {
+                    diag.acknowledge(control, System.nanoTime())
+                    return
+                }
+                if (control !is G2Control) return
                 when (control) {
                     is G2Control.Head -> {
                         if (streaming) {
@@ -116,7 +147,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                     }
                     is G2Control.Start -> { discardAudio(); sequence = null; pendingGap = true; streaming = true }
                     G2Control.Stop -> { discardAudio(); sequence = null; streaming = false; pendingGap = false }
-                    G2Control.Gap -> { heads.clear(); sequence = null; pendingGap = true }
+                    G2Control.Gap -> { diag.gaps++; heads.clear(); sequence = null; pendingGap = true }
                 }
                 if (control != G2Control.Gap) clear()
                 onControl(control)
@@ -124,7 +155,13 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         }
         override fun onMessage(conn: WebSocket, message: ByteBuffer) {
             if (synchronized(lock) { client !== conn }) return
-            val parsed = parseAudio(message) ?: return conn.close(1003, "invalid audio").also { android.util.Log.w("G2", "invalid audio frame, ${message.remaining()} bytes") }
+            val parsed = parseAudio(message) ?: run {
+                synchronized(lock) {
+                    if (client !== conn) return
+                    onDiagnostic("G2 error conn=${diag.conn} kind=audio")
+                }
+                return conn.close(1003, "invalid audio")
+            }
             synchronized(lock) {
                 if (client !== conn || !streaming) return
                 val previous = sequence
@@ -133,16 +170,35 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                 val head = heads.floorEntry(parsed.frame.startSample)?.value
                 val frame = parsed.frame.copy(gapBefore = gap, directionWeight = head?.weight ?: 1.0,
                     walking = head?.motion == "walking")
-                lastFrameNs = System.nanoTime()
+                val now = System.nanoTime()
+                val firstFrame = lastFrameNs == null
+                lastFrameNs = now
+                diag.received(now)
+                if (firstFrame) onDiagnostic(diag.stats(now))
+                if (gap && previous != null) diag.gaps++
                 // Drop the oldest frame on overflow. Only snapshots go to the plugin: any other
                 // message fails its snapshot decoder and makes it reconnect.
                 if (audio.trySend(frame).isFailure) {
-                    audio.tryReceive()
-                    audio.trySend(frame)
+                    if (audio.tryReceive().isSuccess) diag.dropped++
+                    if (audio.trySend(frame).isFailure) diag.dropped++
                 }
             }
         }
-        override fun onError(conn: WebSocket?, ex: Exception) { if (conn == null) onFailure() }
+        override fun onError(conn: WebSocket?, ex: Exception) {
+            if (conn == null) {
+                onDiagnostic("G2 error conn=0 kind=server")
+                onFailure()
+            } else synchronized(lock) {
+                val kind = when (ex) {
+                    is java.net.SocketTimeoutException -> "timeout"
+                    is java.net.SocketException -> "socket"
+                    is java.io.EOFException -> "eof"
+                    is java.io.IOException -> "io"
+                    else -> "other"
+                }
+                if (client === conn) onDiagnostic("G2 error conn=${diag.conn} kind=$kind")
+            }
+        }
         override fun onStart() { connectionLostTimeout = 10; ready.countDown() }
     }
     val address: InetSocketAddress get() = server.address
@@ -152,7 +208,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         scope.launch {
             while (isActive) {
                 delay(3_000)
-                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.let { it.send(snapshot); onSent(snapshot) } } }
+                synchronized(lock) { runCatching { client?.takeUnless { it.hasBufferedData() }?.let(::sendSnapshot) } }
             }
         }
     }
@@ -162,7 +218,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             val json = snapshotJson(snapshot, battery, sound)
             if (json == this.snapshot && snapshot.captions.isNotEmpty()) return
             this.snapshot = json
-            runCatching { client?.takeUnless { it.hasBufferedData() }?.let { it.send(json); onSent(json) } }
+            runCatching { client?.takeUnless { it.hasBufferedData() }?.let(::sendSnapshot) }
         }
     }
     fun clear() = publish(CaptionSnapshot(emptyList()))
@@ -173,6 +229,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             stopped = true
             clear()
             streaming = false
+            if (client != null) finish(1000, false, "shutdown")
             client.also { client = null }
         }
         closing?.close(1000, "stopped")

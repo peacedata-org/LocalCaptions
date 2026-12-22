@@ -231,6 +231,13 @@ internal class CaptionRuntime(private val app: Application) {
                     if (session === this@G2Session) { showError("Не удалось открыть локальный порт очков"); setG2(false) }
                 } }
                 device.onSent = reports::sent
+                device.onDiagnostic = { reports.log(it) }
+                sessionScope.launch(Dispatchers.Default) {
+                    while (isActive) {
+                        delay(10_000)
+                        device.diagnostics()?.let { reports.log(it) }
+                    }
+                }
                 sessionScope.launch {
                     while (isActive) {
                         charge = runCatching { battery() }.getOrNull()
@@ -518,6 +525,8 @@ internal class CaptionRuntime(private val app: Application) {
     fun showError(message: String) = update { it.copy(error = message, loading = it.loading.settled()) }
     private fun preference(transform: (AppPreferences) -> AppPreferences) { scope.launch { settings.update(transform) } }
     private var preview: Job? = null
+    fun logDeviceEvent(event: String) = reports.log(event)
+
     private fun previewReport(minutes: Int) {
         preview?.cancel()
         update { it.copy(reportPreviewMinutes = 0, reportCounts = emptyMap()) }
@@ -558,6 +567,7 @@ internal class CaptionRuntime(private val app: Application) {
         if (state.value.reportBusy || parts.isEmpty()) return null
         update { it.copy(reportBusy = true) }
         return try {
+            if (ReportPart.LOG in parts) session?.device?.diagnostics()?.let { reports.log(it) }
             reports.share(minutes, parts).also { if (it == null) showError("За это время нет выбранных записей.") }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
