@@ -206,5 +206,6 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           [[ $(gh api "$repo/git/ref/heads/main" --jq .object.sha) == "$GITHUB_SHA" ]]
           gh api "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
-          gh release create "$TAG" "$apk" "$apk.sha256" "$manifest" --repo "$GITHUB_REPOSITORY" \
+          cp "$apk" paraslov.apk # stable name for releases/latest/download/paraslov.apk
+          gh release create "$TAG" "$apk" "$apk.sha256" "$manifest" paraslov.apk --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Пара слов ${TAG#v}" --notes-file - <<< "$NOTES"

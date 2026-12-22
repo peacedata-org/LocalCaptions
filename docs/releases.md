@@ -12,6 +12,8 @@
    python3 scripts/update_manifest.py paraslov-v0.1.7.apk 0.1.7 8 | cmp - paraslov-v0.1.7.manifest.json
    ```
 
+   Копия `paraslov.apk` в том же релизе нужна для [постоянной ссылки на последнюю версию](https://github.com/peacedata-org/paraslov/releases/latest/download/paraslov.apk), на неё ведёт сайт.
+
    Синхронизируйте `main` обратно в `dev` без переписывания истории.
 
 ## Настройка до первого слияния
