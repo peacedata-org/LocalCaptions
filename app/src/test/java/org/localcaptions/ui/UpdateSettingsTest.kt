@@ -2,6 +2,9 @@ package org.localcaptions.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -39,7 +42,7 @@ class UpdateSettingsTest {
         compose.setContent {
             AutomaticCheck(idle.value, updates) {
                 calls.incrementAndGet()
-                Release("9.0.0", "Новые возможности", 1234)
+                Release("9.0.0", "- Новые возможности\n\n- Второй пункт", 1234)
             }
             CaptionsApp(states.collectAsState().value, AppActions(), resumed = idle.value)
         }
@@ -54,12 +57,50 @@ class UpdateSettingsTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             updates.offer != null
         }
-        compose.onNodeWithText("Обновить").performClick()
+        compose.onNodeWithText("Есть обновление · 9.0.0").assertExists()
+        compose.onNodeWithText("Что нового").performClick()
+        compose.onNodeWithText("Второй пункт").assertExists()
+        compose.onNodeWithText("- Новые возможности").assertDoesNotExist()
+        compose.onNode(hasText("Обновить") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         compose.onNodeWithText("Новые возможности").assertExists()
         compose.onNodeWithText("← К чтению").performClick()
         compose.mainClock.advanceTimeBy(3000)
         compose.onNodeWithText("Позже").assertDoesNotExist()
         assertEquals(1, calls.get())
+    }
+
+    @Test fun laterAtLargeFontDefersOnlyUntilNextDailyCheck() {
+        val updates = ViewModelProvider(compose.activity)[Updates::class.java]
+        val prefs = compose.activity.getSharedPreferences("updates", 0)
+        val open = mutableStateOf(true)
+        val release = Release("9.0.0", (1..25).joinToString("\n") { "- Изменение номер $it" }, 1234)
+        compose.runOnIdle { updates.bind(MutableStateFlow(AppUiState())) }
+        compose.setContent {
+            AutomaticCheck(open.value, updates) { release }
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                updates.offer?.let { UpdateOffer(it, updates::postpone) { fail() } }
+            }
+        }
+        fun awaitOffer() {
+            compose.mainClock.advanceTimeBy(3000)
+            compose.waitUntil(5000) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                updates.offer != null
+            }
+        }
+        awaitOffer()
+        compose.onNodeWithText("Что нового").performClick()
+        compose.onNodeWithText("Изменение номер 25").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Позже") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(3000)
+        compose.onNodeWithText("Что нового").assertDoesNotExist()
+        compose.runOnIdle { open.value = false }
+        compose.runOnIdle {
+            prefs.edit().putLong("last", System.currentTimeMillis() - 86_400_001L).apply()
+            open.value = true
+        }
+        awaitOffer()
+        compose.onNodeWithText("Что нового").assertExists()
     }
 
     @Test fun disablingAutomaticCancelsPendingCheck() {

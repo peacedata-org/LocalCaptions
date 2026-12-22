@@ -8,7 +8,13 @@ import android.provider.Settings
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.AndroidViewModel
@@ -67,11 +73,10 @@ internal class Updates(app: Application) : AndroidViewModel(app) {
     private fun idle() = live?.value?.updateIdle == true
 
     private var automaticRequest = false
-    var offer by mutableStateOf<String?>(null)
+    var offer by mutableStateOf<Release?>(null)
         private set
 
     fun postpone() {
-        offer?.let { prefs.edit().putString("postponed", it).apply() }
         offer = null
     }
 
@@ -125,7 +130,7 @@ internal class Updates(app: Application) : AndroidViewModel(app) {
         ready = false
         release = null
         release = runInterruptible(Dispatchers.IO) { fetch() }
-        if (auto && automatic && idle()) offer = release?.version?.takeUnless { it == prefs.getString("postponed", null) }
+        if (auto && automatic && idle()) offer = release
         if (release == null) message = "Новых стабильных версий нет."
     }
 
@@ -216,6 +221,49 @@ internal fun AutomaticCheck(available: Boolean, updates: Updates, fetch: () -> R
 }
 
 @Composable
+private fun ReleaseChanges(release: Release) {
+    val items = remember(release.changes) {
+        release.changes.lines().map { it.trim().removePrefix("- ").trim() }.filter { it.isNotEmpty() }
+    }
+    Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Что нового в версии " + release.version, style = MaterialTheme.typography.titleMedium)
+        if (items.isEmpty()) Text("Описание изменений отсутствует.")
+        items.forEach { item ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("•")
+                Text(item)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UpdateOffer(release: Release, later: () -> Unit, update: () -> Unit) {
+    var details by remember(release) { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        FlowRow(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly) {
+            Text("Есть обновление · " + release.version, Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
+            TextButton({ details = true }) { Text("Что нового") }
+            Button(update) { Text("Обновить") }
+            TextButton(later) { Text("Позже") }
+        }
+    }
+    if (details) Dialog(onDismissRequest = { details = false }) {
+        Surface(shape = MaterialTheme.shapes.extraLarge) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
+                ReleaseChanges(release)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(update) { Text("Обновить") }
+                    TextButton(later) { Text("Позже") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PartialUpdate(updates: Updates, release: Release, idle: Boolean) {
     val context = LocalContext.current
     val activity = LocalActivity.current as? ComponentActivity
@@ -287,7 +335,7 @@ internal fun UpdateDetails(state: AppUiState, updates: Updates) {
         if (BuildConfig.DEBUG) Text("Тестовую сборку нельзя обновить до официальной версии.")
         else if (release.bytes != null) PartialUpdate(updates, release, state.updateIdle)
         else Text("Размер обновления неизвестен. Откройте страницу версии на GitHub.")
-        Text(release.changes.ifBlank { "Описание изменений отсутствует." })
+        ReleaseChanges(release)
         OutlinedButton(enabled = !updates.checking, onClick = {
             pageError = runCatching { context.startActivity(releasePage(release.version)) }.isFailure
         }) { Text("Открыть страницу версии на GitHub") }

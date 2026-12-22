@@ -98,19 +98,11 @@ fun CaptionsApp(state: AppUiState, actions: AppActions, resumed: Boolean = false
             if (state.reportRecording) ReportBanner(actions)
             if (reading && resumed && state.updateIdle) {
                 val updates = androidx.lifecycle.viewmodel.compose.viewModel<Updates>()
-                updates.offer?.let { version ->
-                    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly) {
-                            Text("Версия $version", Modifier.align(Alignment.CenterVertically))
-                            Button({
-                                updates.release?.let(updates::measure)
-                                updates.postpone()
-                                screen = 4
-                            }) { Text("Обновить") }
-                            TextButton(updates::postpone) { Text("Позже") }
-                        }
+                updates.offer?.let { release ->
+                    UpdateOffer(release, updates::postpone) {
+                        updates.measure(release)
+                        updates.postpone()
+                        screen = 4
                     }
                 }
             }
