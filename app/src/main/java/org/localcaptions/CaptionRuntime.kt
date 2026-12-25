@@ -62,9 +62,8 @@ internal class CaptionRuntime(private val app: Application) {
         } }
     }
 
-    inner class G2Session {
+    inner class G2Session(val device: G2Bridge = G2Bridge()) {
         private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val device = G2Bridge()
         private var receiver: Job? = null
         @Volatile var output: CaptionSink? = null
         var tracks = G2Snapshots()
@@ -268,9 +267,16 @@ internal class CaptionRuntime(private val app: Application) {
                         try {
                             val stopped = state.value.g2Stopped
                             if (!stopped && !continuing) startRecognition(control.mode == G2Mode.DICTATION)
+                            if (device.generation != epoch || shuttingDown) return@session
+                            val gapMs = device.takeStartGapMs(epoch)
                             if (device.generation != epoch) return@session
                             output = device.sink(epoch)
-                            if (!stopped) pause(input.paused)
+                            if (!stopped) {
+                                // The plugin sends the same Start on launch and on automatic retries.
+                                val resume = input.paused && gapMs > 30_000L
+                                pause(input.paused && !resume)
+                                if (resume) reports.log("G2 autoResume absentMs=$gapMs", true)
+                            }
                             val source: ExternalAudioSource = device
                             val frames = source.frames
                             if (device.generation != epoch) return@session
@@ -1239,6 +1245,8 @@ internal class CaptionRuntime(private val app: Application) {
     private fun pause(message: String?) {
         if (glassesActive) {
             val active = session ?: return
+            // Invalidate a queued Start before waiting for its operation lock.
+            active.device.cancelPendingResume()
             active.blockBackup()
             scope.launch { operations.withLock {
                 if (session === active && state.value.listening) {

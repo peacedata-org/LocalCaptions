@@ -1,5 +1,6 @@
 package org.localcaptions.devices.g2
 
+import android.os.SystemClock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +70,19 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         if (client == null) null else lastFrameNs?.let { (System.nanoTime() - it) / 1_000_000 } ?: Long.MAX_VALUE
     }
     private var client: WebSocket? = null
+    // Only the interval with no socket counts, not time waiting for Start or audio.
+    private var disconnectedAtMs: Long? = null
+    private var connectionGapMs = 0L
+    private var startGapMs = 0L
+
+    fun cancelPendingResume() = synchronized(lock) {
+        connectionGapMs = 0L
+        startGapMs = 0L
+    }
+
+    fun takeStartGapMs(epoch: Long): Long = synchronized(lock) {
+        if (epoch != generation) 0L else startGapMs.also { startGapMs = 0L }
+    }
     private var latest = CaptionSnapshot(emptyList())
     private var battery: Int? = null
     private var sound: String? = null
@@ -84,6 +98,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private var pendingGap = false
     private fun discardAudio() {
         lastFrameNs = null
+        startGapMs = 0L
         heads.clear()
         generation++
         nextSample = null
@@ -108,6 +123,8 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
             val previous = synchronized(lock) {
                 if (stopped) return
                 val old = client
+                connectionGapMs = disconnectedAtMs?.let { SystemClock.elapsedRealtime() - it } ?: 0L
+                disconnectedAtMs = null
                 if (old != null) finish(1000, false, "replaced")
                 diag = G2Diagnostics(diag.conn + 1)
                 client = conn
@@ -121,6 +138,7 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             synchronized(lock) {
                 if (client !== conn) return
+                disconnectedAtMs = SystemClock.elapsedRealtime()
                 finish(code, remote, "socket")
                 client = null
                 disconnect()
@@ -145,8 +163,17 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
                         }
                         return
                     }
-                    is G2Control.Start -> { discardAudio(); sequence = null; pendingGap = true; streaming = true }
-                    G2Control.Stop -> { discardAudio(); sequence = null; streaming = false; pendingGap = false }
+                    is G2Control.Start -> {
+                        discardAudio()
+                        startGapMs = connectionGapMs
+                        connectionGapMs = 0L
+                        sequence = null; pendingGap = true; streaming = true
+                    }
+                    G2Control.Stop -> {
+                        discardAudio()
+                        connectionGapMs = 0L
+                        sequence = null; streaming = false; pendingGap = false
+                    }
                     G2Control.Gap -> { diag.gaps++; heads.clear(); sequence = null; pendingGap = true }
                 }
                 if (control != G2Control.Gap) clear()
