@@ -3,6 +3,11 @@ package org.localcaptions
 import android.os.Looper
 import android.os.PowerManager
 import kotlinx.coroutines.runBlocking
+import org.java_websocket.client.WebSocketClient
+import org.java_websocket.handshake.ServerHandshake
+import org.robolectric.shadows.ShadowSystemClock
+import java.net.URI
+import java.time.Duration
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -12,6 +17,7 @@ import org.localcaptions.audio.CaptionPipeline
 import org.localcaptions.core.Caption
 import org.localcaptions.core.CaptionSink
 import org.localcaptions.core.CaptionSnapshot
+import org.localcaptions.devices.g2.G2Bridge
 import org.localcaptions.devices.g2.G2Control
 import org.localcaptions.ml.ModelRepository
 import org.robolectric.RobolectricTestRunner
@@ -62,7 +68,7 @@ class CaptionPublicationTest {
         runtime = CaptionRuntime(app)
         pipeline = CaptionRuntime::class.java.getDeclaredField("pipeline").apply { isAccessible = true }.get(runtime) as CaptionPipeline
         await { state.preferencesLoaded && !state.busy }
-        session = runtime.G2Session()
+        session = runtime.G2Session(G2Bridge(0))
         session.start(restarted = false) {}
         await { state.g2Enabled }
         listen()
@@ -87,6 +93,124 @@ class CaptionPublicationTest {
         session.output = sink
         runBlocking { session.pause(false) }
         assertTrue(state.listening)
+    }
+
+    private fun plugin(): WebSocketClient {
+        assertTrue(session.device.ready.await(5, TimeUnit.SECONDS))
+        val opened = CountDownLatch(1)
+        return object : WebSocketClient(URI("ws://127.0.0.1:${session.device.port}")) {
+            override fun onOpen(handshake: ServerHandshake) {}
+            override fun onMessage(message: String) { opened.countDown() }
+            override fun onClose(code: Int, reason: String, remote: Boolean) {}
+            override fun onError(ex: Exception) {}
+        }.apply {
+            assertTrue(connectBlocking(5, TimeUnit.SECONDS))
+            assertTrue(opened.await(5, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun WebSocketClient.startPlugin(beforeDispatch: () -> Unit = {}) {
+        val previous = session.output
+        val queued = CountDownLatch(1)
+        val handle = session.device.onControl
+        session.device.onControl = { handle(it); queued.countDown() }
+        send("""{"type":"start","mode":"conversation"}""")
+        assertTrue(queued.await(5, TimeUnit.SECONDS))
+        session.device.onControl = handle
+        beforeDispatch()
+        await { session.output != null && session.output !== previous }
+    }
+
+    private fun disconnectPlugin() {
+        val old = plugin()
+        old.startPlugin()
+        old.closeBlocking()
+        await { session.device.diagnostics() == null }
+    }
+
+    private fun reconnect(afterMs: Long): WebSocketClient {
+        disconnectPlugin()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(afterMs))
+        return plugin()
+    }
+
+    private fun pauseWhileDisconnected() {
+        disconnectPlugin()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(35))
+        assertTrue(state.listening)
+        runtime.actions {}.onPause()
+        await { state.paused }
+    }
+
+    @Test fun recentPauseWhileDisconnectedSurvivesReconnect() {
+        pauseWhileDisconnected()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        plugin().startPlugin()
+        assertTrue(state.paused && !state.listening && session.input.paused)
+    }
+
+    @Test fun longAbsenceAfterPauseWhileDisconnectedResumesCaptions() {
+        pauseWhileDisconnected()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(30_001))
+        plugin().startPlugin()
+        assertTrue(state.listening && !state.paused && !session.input.paused)
+    }
+
+    @Test fun longAbsenceResumesPausedCaptions() {
+        runtime.actions {}.onPause()
+        await { state.paused }
+        reconnect(30_001).startPlugin()
+        assertTrue(state.listening)
+        assertFalse(state.paused)
+        assertFalse(session.input.paused)
+    }
+
+    @Test fun shortBreakReplacementAndRepeatedStartKeepPause() {
+        runtime.actions {}.onPause()
+        await { state.paused }
+        val second = reconnect(30_000)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(60)) // Waiting for Start is not absence.
+        second.startPlugin()
+        assertTrue(state.paused && !state.listening)
+        val replacement = plugin()
+        replacement.startPlugin()
+        replacement.startPlugin()
+        assertTrue(state.paused && !state.listening)
+    }
+
+    @Test fun pauseRequestedWhileStartIsQueuedWins() {
+        val next = reconnect(60_000)
+        next.startPlugin { runtime.actions {}.onPause() }
+        assertTrue(state.paused && !state.listening)
+        next.startPlugin()
+        assertTrue(state.paused && !state.listening)
+    }
+
+    @Test fun staleStartCannotResumeAfterSocketReplacement() {
+        runtime.actions {}.onPause()
+        await { state.paused }
+        val next = reconnect(60_000)
+        val handle = session.device.onControl
+        val queued = CountDownLatch(1)
+        session.device.onControl = { handle(it); queued.countDown() }
+        next.send("""{"type":"start","mode":"conversation"}""")
+        assertTrue(queued.await(5, TimeUnit.SECONDS))
+        session.device.onControl = handle
+        plugin().startPlugin()
+        assertTrue(state.paused && !state.listening)
+    }
+
+    @Test fun longBreakDoesNotRestartEndedConversation() {
+        runBlocking { session.endConversation() }
+        reconnect(60_000).startPlugin()
+        assertTrue(state.g2Stopped && !state.listening && !state.paused)
+    }
+
+    @Test fun activeConversationContinuesAcrossLongBreak() {
+        val id = state.conversation
+        reconnect(60_000).startPlugin()
+        assertTrue(state.listening && !state.paused)
+        assertEquals(id, state.conversation)
     }
 
     private fun recognize(id: String, text: String) {
