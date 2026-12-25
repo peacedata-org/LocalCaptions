@@ -69,21 +69,33 @@ class CaptionPublicationTest {
         pipeline = CaptionRuntime::class.java.getDeclaredField("pipeline").apply { isAccessible = true }.get(runtime) as CaptionPipeline
         await { state.preferencesLoaded && !state.busy }
         session = runtime.G2Session(G2Bridge(0))
-        session.start(restarted = false) {}
-        await { state.g2Enabled }
+        val startup = session.start(restarted = false) {}
+        await { startup.isCompleted }
+        assertFalse(startup.isCancelled)
+        assertTrue(state.g2Enabled)
         listen()
     }
 
     @After fun disconnect() {
         runtime.beforePublication = {}
-        session.device.close()
-        runtime.close()
+        // Closing only the socket leaves the session's audio watchdog and battery
+        // timer on the main looper of the next Robolectric test.
+        try {
+            val finished = CountDownLatch(1)
+            session.finish(disable = false) { finished.countDown() }
+            await { finished.count == 0L }
+        } finally {
+            runtime.close()
+        }
     }
 
-    private fun await(condition: () -> Boolean) {
+    private inline fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!condition()) {
-            check(System.nanoTime() < deadline) { "Timed out: $state" }
+            check(System.nanoTime() < deadline) {
+                "Timed out: ready=${state.preferencesLoaded} busy=${state.busy} listening=${state.listening} " +
+                    "paused=${state.paused} conversation=${state.conversation} rows=${shown.size}"
+            }
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(5)
         }

@@ -52,7 +52,13 @@ android {
         sourceSets.getByName("main").assets.srcDir(assets)
     }
     androidResources { noCompress += listOf("onnx", "tflite", "litert") }
-    testOptions { unitTests.isIncludeAndroidResources = true; animationsDisabled = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        animationsDisabled = true
+        unitTests.all {
+            it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+    }
 }
 dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
