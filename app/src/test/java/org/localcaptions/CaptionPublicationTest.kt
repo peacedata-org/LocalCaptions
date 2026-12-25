@@ -121,13 +121,39 @@ class CaptionPublicationTest {
         await { session.output != null && session.output !== previous }
     }
 
-    private fun reconnect(afterMs: Long): WebSocketClient {
+    private fun disconnectPlugin() {
         val old = plugin()
         old.startPlugin()
         old.closeBlocking()
         await { session.device.diagnostics() == null }
+    }
+
+    private fun reconnect(afterMs: Long): WebSocketClient {
+        disconnectPlugin()
         ShadowSystemClock.advanceBy(Duration.ofMillis(afterMs))
         return plugin()
+    }
+
+    private fun pauseWhileDisconnected() {
+        disconnectPlugin()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(35))
+        assertTrue(state.listening)
+        runtime.actions {}.onPause()
+        await { state.paused }
+    }
+
+    @Test fun recentPauseWhileDisconnectedSurvivesReconnect() {
+        pauseWhileDisconnected()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        plugin().startPlugin()
+        assertTrue(state.paused && !state.listening && session.input.paused)
+    }
+
+    @Test fun longAbsenceAfterPauseWhileDisconnectedResumesCaptions() {
+        pauseWhileDisconnected()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(30_001))
+        plugin().startPlugin()
+        assertTrue(state.listening && !state.paused && !session.input.paused)
     }
 
     @Test fun longAbsenceResumesPausedCaptions() {

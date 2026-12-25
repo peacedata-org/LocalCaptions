@@ -76,6 +76,8 @@ internal class G2Bridge(port: Int = G2_PORT) : ExternalAudioSource, CaptionSink,
     private var startGapMs = 0L
 
     fun cancelPendingResume() = synchronized(lock) {
+        // A pause during fallback starts a fresh grace period, even on a long outage.
+        if (disconnectedAtMs != null) disconnectedAtMs = SystemClock.elapsedRealtime()
         connectionGapMs = 0L
         startGapMs = 0L
     }
